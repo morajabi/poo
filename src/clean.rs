@@ -9,6 +9,7 @@ use crate::procs::{self, Proc};
 use crate::providers::git;
 use crate::util::{expand, home, iso8601, now, run_capture, tilde};
 use serde::Serialize;
+use std::ffi::{OsStr, OsString};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -577,13 +578,60 @@ pub fn empty_graveyard() -> u64 {
     crate::delete::reap().freed
 }
 
-fn git_out(dir: &str, args: &[&str]) -> Result<String, String> {
+fn git_out(dir: &str, args: &[impl AsRef<OsStr>]) -> Result<String, String> {
     let out = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().map_err(|e| e.to_string())?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
     } else {
         Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
     }
+}
+
+fn copy_ignored_files(wt: &Path, dest: &Path, files: &[PathBuf], max_total: u64) -> Result<u64, String> {
+    let mut total = 0;
+    for file in files {
+        let from = wt.join(file);
+        let metadata = std::fs::symlink_metadata(&from).map_err(|e| e.to_string())?;
+        if !metadata.is_file() {
+            return Err("an ignored file changed type during backup".into());
+        }
+        if metadata.len() > max_total - total {
+            return Err("ignored files exceed the configured backup size limit".into());
+        }
+        let to = dest.join(file);
+        std::fs::create_dir_all(to.parent().unwrap()).map_err(|e| e.to_string())?;
+        let copied = std::fs::copy(&from, &to).map_err(|e| e.to_string())?;
+        if copied > max_total - total {
+            return Err("ignored files exceed the configured backup size limit".into());
+        }
+        total += copied;
+    }
+    Ok(total)
+}
+
+#[cfg(test)]
+#[test]
+fn ignored_file_backup_reports_copy_and_size_errors() {
+    let root = std::env::temp_dir().join(format!("poo-ignored-backup-{}", std::process::id()));
+    let source = root.join("source");
+    let dest = root.join("backup");
+    let file = PathBuf::from("settings");
+    std::fs::create_dir_all(&source).unwrap();
+    std::fs::create_dir_all(dest.join(&file)).unwrap();
+    std::fs::write(source.join(&file), b"test").unwrap();
+    let files = [file];
+
+    let copy_error = copy_ignored_files(&source, &dest, &files, 4);
+    std::fs::remove_dir(dest.join(&files[0])).unwrap();
+    let size_error = copy_ignored_files(&source, &dest, &files, 3);
+    let copied = copy_ignored_files(&source, &dest, &files, 4);
+    let contents = std::fs::read(dest.join(&files[0])).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+
+    assert!(copy_error.is_err());
+    assert!(size_error.unwrap_err().contains("backup size limit"));
+    assert_eq!(copied.unwrap(), 4);
+    assert_eq!(contents, b"test");
 }
 
 /// Removes a linked worktree while keeping everything recoverable. Returns whether part of it
@@ -602,40 +650,33 @@ fn remove_worktree(item: &Item, opts: &CleanOptions, notes: &mut Vec<String>) ->
     };
     // 1. Copy small ignored files (.env, Local.xcconfig...) that removal would delete.
     if cfgb.config_files {
-        let small = git::small_ignored_files(wt, cfgb.max_file_bytes);
+        let small = git::small_ignored_files(wt, cfgb.max_file_bytes)?;
         if !small.is_empty() {
             let dest = crate::backup::new_folder(&label);
-            let (mut copied, mut total) = (0u64, 0u64);
-            for f in small.iter() {
-                let size = std::fs::metadata(f).map(|m| m.len()).unwrap_or(0);
-                if total + size > cfgb.max_total_bytes {
-                    break;
-                }
-                if let Ok(rel) = f.strip_prefix(wt) {
-                    let to = dest.join(rel);
-                    if std::fs::create_dir_all(to.parent().unwrap()).is_ok() && std::fs::copy(f, &to).is_ok() {
-                        copied += 1;
-                        total += size;
-                    }
-                }
-            }
-            if copied > 0 {
-                let b = crate::backup::record(crate::backup::Backup {
-                    id: String::new(),
-                    at: now(),
-                    kind: "files".into(),
-                    label: label.clone(),
-                    source: item.path.clone(),
-                    item: Some(item.id.clone()),
-                    path: Some(dest.to_string_lossy().to_string()),
-                    repo: Some(repo.clone()),
-                    r#ref: None,
-                    files: copied,
-                    bytes: total,
-                    exists: true,
-                });
-                notes.push(format!("backed up {} to {} (backup {})", crate::util::plural(copied, "ignored config file"), tilde(&dest), b.id));
-            }
+            std::fs::create_dir_all(dest.parent().unwrap())
+                .and_then(|_| std::fs::create_dir(&dest))
+                .map_err(|e| format!("could not create worktree backup: {}", e))?;
+            let total = copy_ignored_files(wt, &dest, &small, cfgb.max_total_bytes).map_err(|e| {
+                let _ = std::fs::remove_dir_all(&dest);
+                format!("could not back up ignored files: {}", e)
+            })?;
+            let copied = small.len() as u64;
+            let b = crate::backup::record(crate::backup::Backup {
+                id: String::new(),
+                at: now(),
+                kind: "files".into(),
+                label: label.clone(),
+                source: item.path.clone(),
+                item: Some(item.id.clone()),
+                path: Some(dest.to_string_lossy().to_string()),
+                repo: Some(repo.clone()),
+                r#ref: None,
+                files: copied,
+                bytes: total,
+                exists: true,
+            })
+            .map_err(|e| format!("could not record worktree backup: {}", e))?;
+            notes.push(format!("backed up {} to {} (backup {})", crate::util::plural(copied, "ignored config file"), tilde(&dest), b.id));
         }
     }
     let has = |tag: &str| item.risks.iter().any(|r| r.tag == tag);
@@ -655,11 +696,13 @@ fn remove_worktree(item: &Item, opts: &CleanOptions, notes: &mut Vec<String>) ->
             // Stash only the real work, never untracked build output, into the stash every
             // checkout of the repo shares.
             let msg = format!("poo: {} {}", label, iso8601(now()));
-            let mut args: Vec<String> = vec!["stash".into(), "push".into(), "--include-untracked".into(), "-m".into(), msg.clone(), "--".into()];
-            args.extend(dirty.modified.iter().cloned());
+            let mut args: Vec<OsString> = vec![
+                "--literal-pathspecs".into(), "stash".into(), "push".into(), "--include-untracked".into(),
+                "-m".into(), msg.clone().into(), "--".into(),
+            ];
+            args.extend(dirty.modified.iter().map(OsString::from));
             args.extend(dirty.untracked.iter().cloned());
-            let refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-            git_out(&item.path, &refs)?;
+            git_out(&item.path, &args)?;
             let again = git::dirty_state(wt, &artifacts).ok_or("could not read git status after stashing")?;
             if again.is_dirty() {
                 return Err(format!("stashed, but work remains ({}); left the worktree in place", again.summary()));
@@ -677,7 +720,7 @@ fn remove_worktree(item: &Item, opts: &CleanOptions, notes: &mut Vec<String>) ->
                 files: (dirty.modified.len() + dirty.untracked.len()) as u64,
                 bytes: 0,
                 exists: true,
-            });
+            }).map_err(|e| format!("could not record worktree stash: {}", e))?;
             notes.push(format!("stashed uncommitted work as \"{}\" in {} (backup {})", msg, tilde(Path::new(&repo)), b.id));
         } else if mode < RiskLevel::Danger {
             return Err("has uncommitted work and backup.stash_dirty is off; needs --dangerously-include-protected, which discards it".into());
@@ -704,7 +747,7 @@ fn remove_worktree(item: &Item, opts: &CleanOptions, notes: &mut Vec<String>) ->
                 files: 0,
                 bytes: 0,
                 exists: true,
-            });
+            }).map_err(|e| format!("could not record worktree rescue branch: {}", e))?;
             notes.push(format!("kept detached commits on branch {} (backup {})", branch, b.id));
         } else {
             notes.push("detached commits left to the reflog because backup.rescue_branches is off".into());
