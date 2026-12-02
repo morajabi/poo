@@ -989,7 +989,7 @@ fn review(f: &mut Frame, area: Rect, app: &mut App, th: &Theme) {
     let w = body.width as usize;
     let name_w = w.saturating_sub(2 + 9 + 2 + 12).max(10);
     let mut lines: Vec<Line> = vec![];
-    for (i, a) in rv.items.iter().zip(&rv.admits) {
+    for (i, a) in rv.items.iter().zip(&rv.admits).skip(rv.offset) {
         match a {
             Ok(warn) => {
                 lines.push(Line::from(vec![
@@ -999,6 +999,11 @@ fn review(f: &mut Frame, area: Rect, app: &mut App, th: &Theme) {
                     tier_span(i.tier, 12, th),
                     Span::raw(fit(&i.name, name_w)),
                 ]));
+                if i.path.starts_with("docker://") {
+                    if let Some(target) = i.reasons.iter().find(|r| r.starts_with("Docker endpoint ")) {
+                        lines.push(Line::from(Span::styled(target.as_str(), th.dim())));
+                    }
+                }
                 for x in warn {
                     lines.push(Line::from(vec![Span::raw("               "), Span::styled("⚑ ", th.note()), Span::styled(fit(x, w.saturating_sub(17)), th.text())]));
                 }
@@ -1017,8 +1022,7 @@ fn review(f: &mut Frame, area: Rect, app: &mut App, th: &Theme) {
             }
         }
     }
-    let off = rv.offset.min(lines.len().saturating_sub(1));
-    f.render_widget(Paragraph::new(lines.into_iter().skip(off).collect::<Vec<_>>()), body);
+    f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), body);
 
     let mut fl = vec![];
     if rv.confirming {

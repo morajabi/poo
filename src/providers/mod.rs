@@ -511,11 +511,95 @@ pub fn simulator_runtimes(rule: &Rule, devices: Option<&Value>) -> Vec<Raw> {
 // Docker
 // ---------------------------------------------------------------------------
 
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct DockerTarget {
+    context: String,
+    endpoint: String,
+}
+
+impl DockerTarget {
+    fn from_inspect(out: &str) -> Option<Self> {
+        let value: Value = serde_json::from_str(out).ok()?;
+        let context = value.get("Name")?.as_str()?;
+        let endpoint = value.pointer("/Endpoints/docker/Host")?.as_str()?;
+        let (scheme, address) = endpoint.split_once("://")?;
+        let authority = address.split('/').next()?;
+        // An SSH login is useful to Docker. Other URL user info can contain credentials.
+        if context.is_empty() || context.chars().any(char::is_control)
+            || scheme.is_empty() || address.is_empty() || endpoint.chars().any(char::is_control)
+            || address.contains(['?', '#'])
+            || authority.rsplit_once('@').is_some_and(|(login, _)| scheme != "ssh" || login.contains([':', '%', '@']))
+        {
+            return None;
+        }
+        Some(Self { context: context.into(), endpoint: endpoint.into() })
+    }
+
+    pub(crate) fn selector(&self) -> [&str; 2] {
+        if self.context == "default" {
+            ["--host", &self.endpoint]
+        } else {
+            // Named contexts can carry their own TLS settings.
+            ["--context", &self.context]
+        }
+    }
+
+    fn key(&self) -> String {
+        crate::util::short_hash(&format!("{}\0{}", self.context, self.endpoint))
+    }
+
+    fn display_endpoint(&self) -> String {
+        if let Some(address) = self.endpoint.strip_prefix("ssh://") {
+            if let Some((login, _)) = address.split('/').next().and_then(|authority| authority.rsplit_once('@')) {
+                return format!("ssh://{}", &address[login.len() + 1..]);
+            }
+        }
+        self.endpoint.clone()
+    }
+
+    fn command(&self, args: &[&str]) -> Vec<String> {
+        // With Buildx enabled, the CLI can forward builder prune to a separate builder.
+        let mut command = if args.starts_with(&["builder", "prune"]) {
+            vec!["env".into(), "DOCKER_BUILDKIT=0".into()]
+        } else {
+            vec![]
+        };
+        command.extend(["docker"].into_iter().chain(self.selector()).chain(args.iter().copied()).map(String::from));
+        command
+    }
+}
+
+fn docker_target() -> Option<DockerTarget> {
+    // With no name specified, inspect follows the CLI's effective context and host overrides.
+    DockerTarget::from_inspect(&run_capture(&["docker", "context", "inspect", "--format", "{{json .}}"], 5)?)
+}
+
+pub(crate) fn saved_docker_target(item: &crate::model::Item) -> Result<DockerTarget, String> {
+    item.meta.get("docker_target").and_then(|v| serde_json::from_value(v.clone()).ok())
+        .ok_or_else(|| "Docker target missing from this scan. Run a full scan and review the new preview.".into())
+}
+
+fn check_docker_target(reviewed: DockerTarget, current: Option<DockerTarget>) -> Result<DockerTarget, String> {
+    match current {
+        Some(current) if current == reviewed => Ok(reviewed),
+        Some(_) => Err("Docker target changed. Run a full scan and review the new preview.".into()),
+        None => Err("Could not confirm the Docker target. Run a full scan and review the new preview.".into()),
+    }
+}
+
+pub(crate) fn checked_docker_target(item: &crate::model::Item) -> Result<DockerTarget, String> {
+    check_docker_target(saved_docker_target(item)?, docker_target())
+}
+
 pub fn docker(rule: &Rule) -> Vec<Raw> {
-    if which("docker").is_none() {
+    let Some(target) = docker_target() else { return vec![] };
+    let [selector, value] = target.selector();
+    let Some(out) = run_capture(&["docker", selector, value, "system", "df", "--format", "{{json .}}"], 15) else { return vec![] };
+    if target.context != "default" && docker_target().as_ref() != Some(&target) {
         return vec![];
     }
-    let Some(out) = run_capture(&["docker", "system", "df", "--format", "{{json .}}"], 15) else { return vec![] };
+    let target_key = target.key();
+    let target_hint = format!("Docker endpoint {}", target.display_endpoint());
     let mut list = vec![];
     for line in out.lines() {
         let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
@@ -523,9 +607,9 @@ pub fn docker(rule: &Rule) -> Vec<Raw> {
         let reclaim = parse_docker_size(v.get("Reclaimable").and_then(|v| v.as_str()).unwrap_or("0B"));
         let total = parse_docker_size(v.get("Size").and_then(|v| v.as_str()).unwrap_or("0B"));
         let (name, tier, cost, cmd): (&str, Tier, Cost, Vec<&str>) = match ty {
-            "Build Cache" => ("Docker build cache", Tier::Cold, Cost::Rebuild, vec!["docker", "builder", "prune", "-f", "--filter", "until=168h"]),
-            "Images" => ("Unused Docker images", Tier::Warm, Cost::Redownload, vec!["docker", "image", "prune", "-a", "-f"]),
-            "Containers" => ("Stopped Docker containers", Tier::Review, Cost::Data, vec!["docker", "container", "prune", "-f"]),
+            "Build Cache" => ("Docker build cache", Tier::Cold, Cost::Rebuild, vec!["builder", "prune", "-f", "--filter", "until=168h"]),
+            "Images" => ("Unused Docker images", Tier::Warm, Cost::Redownload, vec!["image", "prune", "-a", "-f"]),
+            "Containers" => ("Stopped Docker containers", Tier::Review, Cost::Data, vec!["container", "prune", "-f"]),
             "Local Volumes" => ("Unused Docker volumes", Tier::Protected, Cost::Data, vec![]),
             _ => continue,
         };
@@ -533,13 +617,14 @@ pub fn docker(rule: &Rule) -> Vec<Raw> {
             continue;
         }
         let mut raw = Raw {
-            path: PathBuf::from(format!("docker://{}", ty.to_lowercase().replace(' ', "-"))),
+            path: PathBuf::from(format!("docker://{}/{}", ty.to_lowercase().replace(' ', "-"), target_key)),
             name: name.into(),
             rule: rule.id.clone(),
             is_virtual: true,
             sized: Some((Sized::of(reclaim, 0, 0), vec![])),
             tier: Some(tier),
             cost: Some(cost),
+            reasons: vec![target_hint.clone()],
             ..Default::default()
         };
         raw.meta.insert("docker_total".into(), Value::from(total));
@@ -551,11 +636,43 @@ pub fn docker(rule: &Rule) -> Vec<Raw> {
             raw.reasons.push("volumes hold data; remove them yourself with docker volume rm".into());
         } else {
             raw.action = Some(ActionKind::Command);
-            raw.command = Some(cmd.into_iter().map(String::from).collect());
+            raw.command = Some(target.command(&cmd));
+            raw.meta.insert("docker_target".into(), serde_json::json!(target));
         }
         list.push(raw);
     }
     list
+}
+
+#[cfg(test)]
+mod docker_tests {
+    use super::*;
+
+    fn inspected_target(context: &str, endpoint: &str) -> Option<DockerTarget> {
+        DockerTarget::from_inspect(&serde_json::json!({
+            "Name": context, "Endpoints": { "docker": { "Host": endpoint } },
+        }).to_string())
+    }
+
+    #[test]
+    fn docker_commands_pin_default_host_or_named_context() {
+        let local = inspected_target("default", "unix:///var/run/docker.sock").unwrap();
+        assert_eq!(local.command(&["image", "prune"]), ["docker", "--host", "unix:///var/run/docker.sock", "image", "prune"]);
+        let remote = inspected_target("other", "ssh://docker@build.example").unwrap();
+        assert_eq!(remote.command(&["builder", "prune"]), ["env", "DOCKER_BUILDKIT=0", "docker", "--context", "other", "builder", "prune"]);
+        assert_eq!(remote.display_endpoint(), "ssh://build.example");
+        assert!(inspected_target("other", "ssh://u:p@build.example").is_none());
+    }
+
+    #[test]
+    fn docker_rejects_changed_or_unknown_targets() {
+        let original = || inspected_target("work", "tcp://first.example:2376").unwrap();
+        let moved = inspected_target("work", "tcp://other.example:2376").unwrap();
+        assert_ne!(original().key(), moved.key());
+        assert_eq!(check_docker_target(original(), Some(original())).unwrap(), original());
+        assert!(check_docker_target(original(), Some(moved)).unwrap_err().contains("target changed"));
+        assert!(check_docker_target(original(), None).unwrap_err().contains("Could not confirm"));
+    }
 }
 
 // ---------------------------------------------------------------------------

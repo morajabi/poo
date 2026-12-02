@@ -284,6 +284,11 @@ pub fn items(list: &[&Item], show_bucket: bool) {
             if grp_w > 4 { format!("  {}", st.dim(&fit(&grp, grp_w))) } else { String::new() }
         );
         println!("{}", line.trim_end());
+        if i.path.starts_with("docker://") {
+            if let Some(target) = i.reasons.iter().find(|r| r.starts_with("Docker endpoint ")) {
+                println!("  {}", st.dim(target));
+            }
+        }
     }
     // Nested items count once: a worktree's total already holds the build folders inside it.
     let total = crate::plan::freed_total(list);
