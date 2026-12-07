@@ -27,7 +27,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : " %@ 运行"
+            "value" : "（%@）"
           }
         }
       }
@@ -87,7 +87,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@ 清理前会请你确认。"
+            "value" : "%@ 清理前可以查看并确认具体内容。"
           }
         }
       }
@@ -127,7 +127,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "磁盘容量 %@ · 已用 %@，其中 Poo 跟踪 %@ · 可用 %@"
+            "value" : "总容量 %@ · 已用 %@（Poo 扫到 %@）· 可用 %@"
           }
         }
       }
@@ -207,7 +207,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "有 %@ 的大型下载待检查…"
+            "value" : "检查占用 %@ 的大文件…"
           }
         }
       }
@@ -227,7 +227,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "另有 %@ 的构建产物可通过重新构建恢复…"
+            "value" : "另有 %@ 的构建产物可清理，下次使用时需重新构建…"
           }
         }
       }
@@ -237,7 +237,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%3$@ 中有 %1$@ 未在使用，共 %2$@。点按浏览。"
+            "value" : "%3$@ 共占用 %2$@，其中 %1$@ 当前没在用。点击查看。"
           }
         }
       }
@@ -307,7 +307,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "正在擦除 %@"
+            "value" : "还有 %@ 正在删除"
           }
         }
       }
@@ -337,7 +337,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%1$@ · 每 %3$@ %2$@%4$@"
+            "value" : "%1$@ · 每隔 %3$@运行 %2$@%4$@"
           }
         }
       }
@@ -440,7 +440,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%lld 个区域"
+            "value" : "%lld 组"
           }
         }
       }
@@ -450,7 +450,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%lld 个区域"
+            "value" : "%lld 组"
           }
         }
       }
@@ -530,7 +530,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "还有 %lld 个区域"
+            "value" : "还有 %lld 组"
           }
         }
       }
@@ -540,7 +540,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "还有 %lld 个区域"
+            "value" : "还有 %lld 组"
           }
         }
       }
@@ -550,7 +550,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%2$lld 个区域中的 %1$lld 个"
+            "value" : "已选 %1$lld / %2$lld 组"
           }
         }
       }
@@ -710,7 +710,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "。Poo 也会跟踪其他卷上的数据（如模拟器运行时），因此跟踪到的用量可能超过此磁盘报告的已用空间。"
+            "value" : "。Poo 也会统计其他卷上的模拟器运行时等文件，所以扫描到的总量可能超过此磁盘的已用空间。"
           }
         }
       }
@@ -786,7 +786,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "简短通知会列出定期清理或磁盘空间保护释放的空间。"
+            "value" : "自动清理结束后，通知你释放了多少空间。"
           }
         }
       }
@@ -796,7 +796,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "简短通知会列出释放的空间"
+            "value" : "告诉你释放了多少空间"
           }
         }
       }
@@ -926,7 +926,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "智能体未打开的工作树，在以下时间后"
+            "value" : "无人使用的智能体工作树，多久后算闲置"
           }
         }
       }
@@ -946,7 +946,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "智能体可直接清理的范围"
+            "value" : "允许编程智能体直接清理的范围"
           }
         }
       }
@@ -996,7 +996,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "也会清理最近使用的项目和智能体仍打开的检出目录。未提交的改动会先存入 Git stash。"
+            "value" : "还会清理最近用过的项目和编程智能体仍在使用的工作树。未提交的改动会先存入 Git stash。"
           }
         }
       }
@@ -1006,7 +1006,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "也会清理已保留的项目、Poo 无法恢复的数据，以及运行中的构建任务或应用正在使用的文件夹。处于分离 HEAD 状态的提交会先保存到 poo/ 分支。"
+            "value" : "还会清理受保护的项目、无法恢复的数据，以及运行中的构建或应用正在使用的文件夹。未挂在分支上的提交会先保存到 poo/ 分支。"
           }
         }
       }
@@ -1026,7 +1026,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "也包括已保留的项目、运行中的构建任务和数据"
+            "value" : "也清理受保护的项目、正在运行的构建和数据"
           }
         }
       }
@@ -1096,7 +1096,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "应用和工具"
+            "value" : "应用与开发工具"
           }
         }
       }
@@ -1206,7 +1206,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "备份空间配额"
+            "value" : "备份空间上限"
           }
         }
       }
@@ -1216,7 +1216,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "备份配额与清理"
+            "value" : "备份上限与保留时间"
           }
         }
       }
@@ -1256,7 +1256,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "备份保存在“Poo › 备份”中，直到你清理它们。"
+            "value" : "可以在 Poo 的“备份”页面查看或删除这些备份。"
           }
         }
       }
@@ -1266,7 +1266,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "备份占用配额的比例。超过配额时优先删除最早的文件备份。"
+            "value" : "这里显示备份已占用多少空间。超过上限时，会先删除最早的文件备份。"
           }
         }
       }
@@ -1276,7 +1276,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "清理前"
+            "value" : "清理前先备份"
           }
         }
       }
@@ -1286,7 +1286,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "移除工作树之前，Poo 会在这里保存其 .env 文件、未提交的改动和处于分离 HEAD 状态的提交。"
+            "value" : "移除工作树之前，Poo 可把配置文件（如 .env）、未提交的改动和未挂在分支上的提交备份到这里。"
           }
         }
       }
@@ -1296,7 +1296,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "可用空间低于 5 GB 时，清理至 20 GB"
+            "value" : "可用空间不到 5 GB 时，自动清理至 20 GB"
           }
         }
       }
@@ -1306,7 +1306,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "大型下载"
+            "value" : "大型下载文件"
           }
         }
       }
@@ -1326,7 +1326,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "也会清理你正在使用的项目。每次清理前都会请你确认。"
+            "value" : "这些方案也会清理你可能还在用的文件。清理前会显示具体内容，请你确认。"
           }
         }
       }
@@ -1356,7 +1356,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "保留分支和提交"
+            "value" : "清理后仍保留分支和提交"
           }
         }
       }
@@ -1416,7 +1416,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "类别及清理按钮"
+            "value" : "按文件类别清理"
           }
         }
       }
@@ -1426,7 +1426,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "近期未构建的项目所留下的构建产物。源代码会保留。"
+            "value" : "清理近期没用过的构建产物，保留源代码。"
           }
         }
       }
@@ -1446,7 +1446,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "同一仓库其他检出目录的构建产物，在以下时间后"
+            "value" : "同仓库其他工作目录的构建产物，多久后算闲置"
           }
         }
       }
@@ -1486,7 +1486,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "先检查"
+            "value" : "需确认"
           }
         }
       }
@@ -1496,7 +1496,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "清理前请检查"
+            "value" : "清理前先确认"
           }
         }
       }
@@ -1506,7 +1506,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "先检查"
+            "value" : "需确认"
           }
         }
       }
@@ -1516,7 +1516,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "待检查及已保留"
+            "value" : "需确认或受保护"
           }
         }
       }
@@ -1596,7 +1596,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "清理未在使用的项目…"
+            "value" : "清理当前未使用的项目…"
           }
         }
       }
@@ -1606,7 +1606,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "仅清理此项…"
+            "value" : "只清理这一组…"
           }
         }
       }
@@ -1626,7 +1626,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "清理按钮和区域"
+            "value" : "清理按钮和文件分组"
           }
         }
       }
@@ -1676,7 +1676,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "立即清理 %@ 中未在使用的项目"
+            "value" : "立即清理 %@ 中当前没在用的文件"
           }
         }
       }
@@ -1686,7 +1686,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "仅在你选中时清理。定期清理、磁盘空间保护和智能体都会保留此项。"
+            "value" : "只有你手动选择时才会清理，自动清理和编程智能体都会跳过。"
           }
         }
       }
@@ -1736,7 +1736,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "仅清理未在使用的项目。有警告的项目会跳过。"
+            "value" : "只清理当前没在用的项目，遇到警告会跳过。"
           }
         }
       }
@@ -1746,7 +1746,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "立即清理。只处理未在使用且无需确认即可安全清理的项目。"
+            "value" : "立即清理。只处理当前未使用且无需确认即可安全清理的项目。"
           }
         }
       }
@@ -1756,7 +1756,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "先清理未在使用的项目，优先处理最旧、恢复成本最低的项目。仅当可用空间仍低于阈值时，才按恢复成本从低到高清理使用中的项目。模拟器运行时、模型等大型下载由你决定是否移除。Poo 运行期间每分钟检查一次。"
+            "value" : "每分钟检查可用空间。空间不足时，先清理最旧、最容易恢复的闲置文件；空间仍不够，再清理容易恢复的使用中项目。模拟器运行时、模型等大文件需要你手动选择。"
           }
         }
       }
@@ -1836,7 +1836,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "恢复时机"
+            "value" : "清理后如何恢复"
           }
         }
       }
@@ -1856,7 +1856,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "移除工作树时，未归属于任何分支的提交可能丢失。"
+            "value" : "工作树移除后，仍可从这个分支找回提交。"
           }
         }
       }
@@ -1896,7 +1896,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "将 %@ 复制回 %@。现有文件会保留。"
+            "value" : "将 %1$@ 复制回 %2$@，保留那里已有的文件。"
           }
         }
       }
@@ -2046,7 +2046,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "移除工作树前备份 .env、Local.xcconfig 等小型 Git 忽略文件"
+            "value" : "移除工作树前，备份 .env、Local.xcconfig 等被 Git 忽略的小文件"
           }
         }
       }
@@ -2166,7 +2166,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "删除文件夹时跳过废纸篓"
+            "value" : "直接删除，不经过废纸篓"
           }
         }
       }
@@ -2266,7 +2266,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "可丢弃"
+            "value" : "用完即可清理"
           }
         }
       }
@@ -2306,7 +2306,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "需要时重新下载"
+            "value" : "需要时会重新下载"
           }
         }
       }
@@ -2366,7 +2366,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "积极"
+            "value" : "较快"
           }
         }
       }
@@ -2416,7 +2416,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此 Mac 上的其他位置"
+            "value" : "这台 Mac 上的其他占用"
           }
         }
       }
@@ -2426,7 +2426,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "紧急清理：释放至…"
+            "value" : "紧急清理至指定可用空间…"
           }
         }
       }
@@ -2436,7 +2436,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "正在后台擦除文件。可用空间会逐步恢复。"
+            "value" : "文件还在后台删除，完成后会释放空间。"
           }
         }
       }
@@ -2516,7 +2516,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "改动已合入或一段时间未使用的额外检出目录。分支和提交会保留。"
+            "value" : "移除改动已合入或一段时间没用的工作树，保留 Git 分支和提交。"
           }
         }
       }
@@ -2576,7 +2576,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "仍然完成"
+            "value" : "仍然结束设置"
           }
         }
       }
@@ -2646,7 +2646,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "将可用空间增加至 %lld GB…"
+            "value" : "清理至 %lld GB 可用…"
           }
         }
       }
@@ -2706,7 +2706,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "可释放"
+            "value" : "删除后释放"
           }
         }
       }
@@ -2746,7 +2746,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "恢复方法"
+            "value" : "如何恢复"
           }
         }
       }
@@ -2846,7 +2846,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "隐藏区域"
+            "value" : "隐藏分组"
           }
         }
       }
@@ -2856,7 +2856,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在 Poo 中隐藏此类别。可在“设置 › 类别”中恢复显示。"
+            "value" : "在 Poo 中隐藏此类别。要重新显示，请前往“设置 › 类别”。"
           }
         }
       }
@@ -2866,7 +2866,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "含有无法恢复的数据"
+            "value" : "数据清理后无法恢复"
           }
         }
       }
@@ -2876,7 +2876,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "定期清理无需确认的范围。"
+            "value" : "自动清理最多可以处理哪些文件。"
           }
         }
       }
@@ -2886,7 +2886,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "我了解这些项目可能包含工作成果、数据或正在运行的构建任务"
+            "value" : "我确认这些项目可能包含未完成的工作、数据或正在运行的构建"
           }
         }
       }
@@ -2917,7 +2917,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "如果清理未在使用的项目后磁盘仍接近满载，磁盘空间保护也会优先清理恢复成本较低的使用中项目。当前活跃、待检查和已保留的项目仅在你选中时清理。"
+            "value" : "空间仍不够时，也会从最容易恢复的使用中项目开始清理。当前活跃、需要确认和受保护的项目，必须由你手动选择。"
           }
         }
       }
@@ -2957,7 +2957,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "包含使用中的项目"
+            "value" : "也清理使用中的项目"
           }
         }
       }
@@ -3057,7 +3057,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已安装的软件包和缓存。下次安装时会重新生成。"
+            "value" : "清理已安装的依赖和缓存，下次安装依赖时会重新生成。"
           }
         }
       }
@@ -3127,7 +3127,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "让菜单栏和磁盘空间保护保持运行"
+            "value" : "登录后自动打开菜单栏图标并开始检查可用空间"
           }
         }
       }
@@ -3137,7 +3137,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已保留"
+            "value" : "受保护"
           }
         }
       }
@@ -3167,7 +3167,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已特意保留。Poo 不会自动清理此项。"
+            "value" : "这是受保护的项目，Poo 会跳过自动清理。"
           }
         }
       }
@@ -3227,7 +3227,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "可复制的最大文件大小"
+            "value" : "单个文件的备份大小上限"
           }
         }
       }
@@ -3287,7 +3287,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "没有其他程序需要的残留文件"
+            "value" : "无用的残留文件"
           }
         }
       }
@@ -3297,7 +3297,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "没有其他程序需要的残留文件，无需重新构建。"
+            "value" : "清理的是多余的残留文件，无需恢复。"
           }
         }
       }
@@ -3327,7 +3327,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "日志、临时文件和没有其他程序需要的残留文件。"
+            "value" : "旧日志、临时文件等，清理后无需恢复。"
           }
         }
       }
@@ -3397,7 +3397,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "磁盘空间保护"
+            "value" : "低空间自动清理"
           }
         }
       }
@@ -3428,7 +3428,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "由所属应用管理"
+            "value" : "请在对应应用中管理"
           }
         }
       }
@@ -3488,7 +3488,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "缺失"
+            "value" : "未找到"
           }
         }
       }
@@ -3528,7 +3528,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "更多方案"
+            "value" : "更多清理方案"
           }
         }
       }
@@ -3638,7 +3638,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "每个仓库中保留为使用中的最新检出目录数"
+            "value" : "每个仓库最近的几个工作目录视为使用中"
           }
         }
       }
@@ -3718,7 +3718,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "未发现开发工具占用的存储空间"
+            "value" : "没有找到开发工具留下的文件"
           }
         }
       }
@@ -3798,7 +3798,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "由 Poo 之外的工具管理"
+            "value" : "这些文件由系统或其他应用管理"
           }
         }
       }
@@ -3828,7 +3828,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "未在使用"
+            "value" : "当前未使用"
           }
         }
       }
@@ -3838,7 +3838,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "未在使用 · %@"
+            "value" : "当前未使用 · %@"
           }
         }
       }
@@ -3848,7 +3848,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "未在使用（按区域）"
+            "value" : "当前未使用的文件"
           }
         }
       }
@@ -3858,7 +3858,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "未在使用：%@"
+            "value" : "当前未使用：%@"
           }
         }
       }
@@ -3908,7 +3908,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "其他位置没有项目"
+            "value" : "其他位置未发现相关文件"
           }
         }
       }
@@ -3938,7 +3938,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "当前未在使用。下次使用时需要重新构建。"
+            "value" : "现在没在用。如果之后还要用，就得重新构建。"
           }
         }
       }
@@ -3948,7 +3948,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "当前未在使用。清理可释放这部分空间。"
+            "value" : "当前当前未使用。清理可释放这部分空间。"
           }
         }
       }
@@ -3998,7 +3998,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "无需重建"
+            "value" : "清理后无需恢复"
           }
         }
       }
@@ -4008,7 +4008,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "无需重新生成"
+            "value" : "日志、临时文件等"
           }
         }
       }
@@ -4018,7 +4018,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此模式下不会清理任何项目。"
+            "value" : "按当前选项，没有可清理的项目。"
           }
         }
       }
@@ -4088,7 +4088,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "仅安全项目"
+            "value" : "仅清理可安全删除的项目"
           }
         }
       }
@@ -4228,7 +4228,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "区域排序依据"
+            "value" : "分组排序"
           }
         }
       }
@@ -4268,7 +4268,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "清理节奏"
+            "value" : "闲置判定速度"
           }
         }
       }
@@ -4363,7 +4363,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Poo 可以自动清理。它会先清理未在使用的项目，仅在磁盘接近满载时扩大清理范围。"
+            "value" : "Poo 可以自动清理。它先清理当前没在用的文件，磁盘快满时才会扩大清理范围。"
           }
         }
       }
@@ -4433,7 +4433,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Poo 无法确定此项是否可以清理。请在清理前检查。"
+            "value" : "请先确认这些文件是否还需要。"
           }
         }
       }
@@ -4443,7 +4443,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Poo 将此项留给你管理"
+            "value" : "需要你手动处理"
           }
         }
       }
@@ -4493,7 +4493,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Poo 已将这些文件夹移到一旁，正在后台擦除。可用空间会逐步恢复。"
+            "value" : "Poo 已把文件夹移到临时位置，正在后台删除。删除完成后即可释放空间。"
           }
         }
       }
@@ -4793,7 +4793,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "下次构建时重新生成"
+            "value" : "下次构建会重新生成"
           }
         }
       }
@@ -4843,7 +4843,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "几天内会重新生成"
+            "value" : "缓存通常几天内就会重新积累"
           }
         }
       }
@@ -4863,7 +4863,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "宽松"
+            "value" : "较慢"
           }
         }
       }
@@ -4873,7 +4873,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "宽松模式会将各时间阈值翻倍，积极模式会将其减半。可在“规则”中为单条规则设置天数。"
+            "value" : "“较慢”把下方的等待时间加倍，“较快”把它们减半。也可以在“规则”里为单条规则设置天数。"
           }
         }
       }
@@ -5113,7 +5113,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "安全与备份"
+            "value" : "清理保护与备份"
           }
         }
       }
@@ -5123,7 +5123,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "将处于分离 HEAD 状态的提交保存到 poo/ 分支"
+            "value" : "将未挂在分支上的提交保存到 poo/ 分支"
           }
         }
       }
@@ -5153,7 +5153,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "定期清理与磁盘空间保护的清理范围"
+            "value" : "自动清理的范围"
           }
         }
       }
@@ -5213,7 +5213,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "选择 %lld 个未在使用的项目（%@）"
+            "value" : "选择 %lld 个当前未使用的项目（%@）"
           }
         }
       }
@@ -5223,7 +5223,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "选择所有未在使用的项目"
+            "value" : "选择所有当前未使用的项目"
           }
         }
       }
@@ -5233,7 +5233,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "选择未在使用的项目"
+            "value" : "选择当前未使用的项目"
           }
         }
       }
@@ -5263,7 +5263,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "选择未在使用的项目"
+            "value" : "选择当前未使用的项目"
           }
         }
       }
@@ -5373,7 +5373,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "显示未在使用的项目"
+            "value" : "显示当前未使用的项目"
           }
         }
       }
@@ -5393,7 +5393,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "显示区域"
+            "value" : "显示分组"
           }
         }
       }
@@ -5463,7 +5463,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "最多显示 %lld 个区域"
+            "value" : "最多显示 %lld 组"
           }
         }
       }
@@ -5553,7 +5553,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在此模式下会跳过"
+            "value" : "按当前选项会跳过"
           }
         }
       }
@@ -5563,7 +5563,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "默认跳过，可手动包含"
+            "value" : "默认跳过，除非你明确选中"
           }
         }
       }
@@ -5573,7 +5573,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Poo 跟踪的部分项目位于其他卷上，通常是模拟器运行时。"
+            "value" : "Poo 扫到的部分文件在其他卷上，例如某些模拟器运行时。"
           }
         }
       }
@@ -5613,7 +5613,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "可用空间不足。也会清理仍在使用但当前没有运行的构建产物和缓存，重新构建或下载即可恢复。清理前会请你确认。"
+            "value" : "空间不足时，可额外清理仍在使用、但没有被运行中的任务占用的构建产物和缓存。之后可以重新构建或下载。清理前会请你确认。"
           }
         }
       }
@@ -5633,7 +5633,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "尚未释放的空间"
+            "value" : "空间尚未释放"
           }
         }
       }
@@ -5653,7 +5653,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "强制移除工作树前，将未提交改动存入 Git stash"
+            "value" : "强制移除工作树前，用 Git stash 保存未提交的改动"
           }
         }
       }
@@ -5743,7 +5743,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "系统、应用、文稿等 Poo 未跟踪的文件。"
+            "value" : "系统、应用和文稿等 Poo 未纳入扫描的文件。"
           }
         }
       }
@@ -5813,7 +5813,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "磁盘空间保护无法完成清理：%@"
+            "value" : "低空间自动清理失败：%@"
           }
         }
       }
@@ -5833,7 +5833,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "这些项目可能包含你创建的数据，请逐项检查。"
+            "value" : "这里可能有你保存的数据，清理前请逐项确认。"
           }
         }
       }
@@ -5903,7 +5903,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "勾选所有区域"
+            "value" : "勾选所有分组"
           }
         }
       }
@@ -5913,7 +5913,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "勾选 %lld 个未在使用的项目（%@）"
+            "value" : "勾选 %lld 个当前未使用的项目（%@）"
           }
         }
       }
@@ -5923,7 +5923,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "提示"
+            "value" : "处理建议"
           }
         }
       }
@@ -6033,7 +6033,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "取消勾选所有区域"
+            "value" : "取消勾选所有分组"
           }
         }
       }
@@ -6043,7 +6043,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "下次安装时恢复"
+            "value" : "下次安装依赖时会重新生成"
           }
         }
       }
@@ -6053,7 +6053,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "下次需要时恢复"
+            "value" : "需要时会重新下载"
           }
         }
       }
@@ -6063,7 +6063,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "下次构建时恢复"
+            "value" : "下次构建会重新生成"
           }
         }
       }
@@ -6073,7 +6073,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "重新连接设备时恢复"
+            "value" : "重新连接设备时会恢复"
           }
         }
       }
@@ -6083,7 +6083,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "距上次变动"
+            "value" : "多久没改动算未使用"
           }
         }
       }
@@ -6093,7 +6093,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "无人使用且未改动的时长"
+            "value" : "无人使用且多久没改动算闲置"
           }
         }
       }
@@ -6123,7 +6123,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "一旦停止使用就按未使用处理，无需等待数天。数据和已保留的项目仍受保护。"
+            "value" : "停止使用后立即视为未使用，无需等待。数据和受保护的项目仍会保留。"
           }
         }
       }
@@ -6133,7 +6133,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已有一段时间未使用"
+            "value" : "已有一段时间没用"
           }
         }
       }
@@ -6143,7 +6143,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已多日未用、已无归属或改动已合入，可以安全清理。"
+            "value" : "已多日未用、已无归属，或对应改动已合入，可以清理。"
           }
         }
       }
@@ -6283,7 +6283,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "最近使用的时间范围"
+            "value" : "多长时间内用过算活跃"
           }
         }
       }
@@ -6333,7 +6333,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "清理后的影响"
+            "value" : "清理会做什么"
           }
         }
       }
@@ -6343,7 +6343,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "项目说明"
+            "value" : "文件用途"
           }
         }
       }
@@ -6363,7 +6363,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "当会话在改动已合入的工作树中结束时，清理其构建产物，保留源代码。"
+            "value" : "工作树的改动已合入时，会话结束后会清理构建产物，保留源代码。"
           }
         }
       }
@@ -6393,7 +6393,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "清理时"
+            "value" : "清理会做什么"
           }
         }
       }
@@ -6423,7 +6423,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "何时判定为未使用"
+            "value" : "何时算闲置或未使用"
           }
         }
       }
@@ -6483,7 +6483,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "改动已合入的工作树，闲置达到"
+            "value" : "改动已合入的工作树，多久没用算未使用"
           }
         }
       }
@@ -6493,7 +6493,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已完成工作的 Git 工作树"
+            "value" : "用完的 Git 工作树"
           }
         }
       }
@@ -6513,7 +6513,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此项正在使用中。只有你明确选择包含使用中的项目时，Poo 才会清理它。"
+            "value" : "此项仍在使用。只有选择包含使用中的项目时，才会清理。"
           }
         }
       }
@@ -6543,7 +6543,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "保留分支和提交"
+            "value" : "清理后仍保留分支和提交"
           }
         }
       }
@@ -6583,7 +6583,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "需要时会恢复"
+            "value" : "需要时会自动补回"
           }
         }
       }
@@ -6593,7 +6593,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "运行 %@ 后恢复"
+            "value" : "可用 %@ 恢复"
           }
         }
       }
@@ -6785,7 +6785,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "无需重建"
+            "value" : "清理后无需恢复"
           }
         }
       }
@@ -6895,7 +6895,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "立即释放，所有项目均未在使用"
+            "value" : "立即释放，所有项目均当前未使用"
           }
         }
       }
