@@ -485,6 +485,12 @@ pub fn install_panic_hook() {
             .location()
             .map(|l| format!("{}:{}", std::path::Path::new(l.file()).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), l.line()))
             .unwrap_or_default();
+        // Whoever read poo's output went away (`poo ls | head`, the app quitting): that is
+        // the reader's choice, not a poo bug, so it is not reported.
+        let closed_pipe = msg.starts_with("failed printing to") && msg.contains("Broken pipe");
+        if closed_pipe {
+            return prev(info);
+        }
         record("fatal", "panic", &format!("panicked at {}: {}", at, msg), &[&at], &[("location", &at)], &[]);
         prev(info);
     }));

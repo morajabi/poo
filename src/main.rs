@@ -10,6 +10,16 @@ use serde_json::{json, Value};
 use std::io::Write;
 use std::process::ExitCode;
 
+// stderr carries progress and messages for whoever started poo. When that reader goes away
+// (the app quits or relaunches mid-run, `poo ... 2>&1 | head`), the work still has to finish:
+// these shadow std's versions, which panic on a closed pipe, and drop the write instead.
+macro_rules! eprintln {
+    ($($t:tt)*) => {{ let _ = writeln!(std::io::stderr(), $($t)*); }};
+}
+macro_rules! eprint {
+    ($($t:tt)*) => {{ let _ = write!(std::io::stderr(), $($t)*); }};
+}
+
 const AFTER_HELP: &str = "Are you an AI agent? Skip this if a poo skill is already in your context; otherwise run `poo --skill` and follow it.";
 
 #[derive(Parser)]

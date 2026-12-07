@@ -164,7 +164,7 @@ impl<'a> Walker<'a> {
         }
         let n = self.dirs.fetch_add(1, Ordering::Relaxed);
         if n % 512 == 0 {
-            *self.current.lock().unwrap() = tilde(dir);
+            *self.current.lock().unwrap_or_else(|e| e.into_inner()) = tilde(dir);
         }
         let entry_names = names(entries);
         let mut proj = proj;
@@ -607,14 +607,17 @@ pub fn scan(cfg: &Config, cat: &Catalog, opts: &ScanOptions) -> Report {
 
     let report_progress = |final_tick: bool| {
         if let Some(cb) = &opts.on_progress {
-            cb(&Progress {
-                phase: phase.lock().unwrap().clone(),
-                detail: current.lock().unwrap().clone(),
+            // Read under the locks, call outside them: a callback that panics (stderr closed
+            // by a reader that went away) must not poison the locks the walk still needs.
+            let p = Progress {
+                phase: phase.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+                detail: current.lock().unwrap_or_else(|e| e.into_inner()).clone(),
                 files: ctx.files.load(Ordering::Relaxed),
                 bytes: ctx.bytes.load(Ordering::Relaxed),
                 items: item_count.load(Ordering::Relaxed),
                 elapsed_ms: started.elapsed().as_millis() as u64,
-            });
+            };
+            cb(&p);
         }
         let _ = final_tick;
     };
@@ -632,7 +635,7 @@ pub fn scan(cfg: &Config, cat: &Catalog, opts: &ScanOptions) -> Report {
         });
 
         // Phase A: cheap discovery so roots never double count global items.
-        *phase.lock().unwrap() = "discovering".into();
+        *phase.lock().unwrap_or_else(|e| e.into_inner()) = "discovering".into();
         // simctl takes a while to answer: ask it while path rules expand.
         let simctl = scope.spawn(|| {
             if opts.no_providers || rule_with_provider(cat, "simulator-devices").is_empty() {
@@ -689,7 +692,7 @@ pub fn scan(cfg: &Config, cat: &Catalog, opts: &ScanOptions) -> Report {
             known_projects: HashSet::new(),
         };
 
-        *phase.lock().unwrap() = "scanning".into();
+        *phase.lock().unwrap_or_else(|e| e.into_inner()) = "scanning".into();
         let brew_sig = if opts.no_providers { String::new() } else { brew_signature() };
         let slow_run = start_slow(cat, Devices::Known(devices_json.clone()), !opts.no_providers, false, false);
 
@@ -746,7 +749,7 @@ pub fn scan(cfg: &Config, cat: &Catalog, opts: &ScanOptions) -> Report {
             .cloned()
             .collect();
         if !extra.is_empty() {
-            *phase.lock().unwrap() = "scanning worktrees".into();
+            *phase.lock().unwrap_or_else(|e| e.into_inner()) = "scanning worktrees".into();
             dedupe_roots(extra).par_iter().for_each(|r| walker.walk_root(r));
         }
 
@@ -768,7 +771,7 @@ pub fn scan(cfg: &Config, cat: &Catalog, opts: &ScanOptions) -> Report {
 
         add_declared_outputs(cat, &found_projects, &mut raws, &ctx, &HashMap::new());
         // Whole worktrees.
-        *phase.lock().unwrap() = "checking worktrees".into();
+        *phase.lock().unwrap_or_else(|e| e.into_inner()) = "checking worktrees".into();
         if let Some(rule) = rule_with_provider(cat, "git-worktrees").into_iter().next() {
             let wts = worktree_items(rule, cat, &found_projects, &raws, &ctx, cfg);
             raws.extend(wts);
@@ -798,7 +801,7 @@ pub fn scan(cfg: &Config, cat: &Catalog, opts: &ScanOptions) -> Report {
         done.store(true, Ordering::Relaxed);
     });
 
-    *phase.lock().unwrap() = "classifying".into();
+    *phase.lock().unwrap_or_else(|e| e.into_inner()) = "classifying".into();
     warnings.extend(blocked_warnings());
     let report = build_report(cfg, cat, raws, found_projects, &procs_list, roots, warnings, started);
     trace(&started, "report built");
