@@ -9,17 +9,17 @@ struct ScanProgressView: View {
 
     /// The CLI's phases, in order.
     static let steps: [(phase: String, title: String)] = [
-        ("discovering", "Finding your projects"),
-        ("scanning", "Measuring build output and caches"),
-        ("scanning worktrees", "Measuring worktrees"),
-        ("checking worktrees", "Checking worktrees for uncommitted work"),
-        ("classifying", "Sorting out what's safe to clean"),
+        ("discovering", String(localized: "Finding your projects")),
+        ("scanning", String(localized: "Measuring build output and caches")),
+        ("scanning worktrees", String(localized: "Measuring worktrees")),
+        ("checking worktrees", String(localized: "Checking worktrees for uncommitted work")),
+        ("classifying", String(localized: "Sorting out what's safe to clean")),
     ]
 
     static func title(_ phase: String?) -> String {
         switch phase {
-        case nil, "starting": return "Getting ready"
-        case "updating": return "Catching up on changes"
+        case nil, "starting": return String(localized: "Getting ready")
+        case "updating": return String(localized: "Catching up on changes")
         case let p?: return steps.first { $0.phase == p }?.title ?? p.capitalized
         }
     }
@@ -59,7 +59,7 @@ struct ScanProgressView: View {
                     Text(Self.title(p?.phase))
                         .textStyle(.title3, weight: .semibold)
                         .contentTransition(.opacity)
-                    Text(p.map { "\(Fmt.bytes($0.bytes)) in \($0.files.formatted()) files" } ?? "Looking at your dev folders")
+                    Text(p.map { String(localized: "\(Fmt.bytes($0.bytes)) in \($0.files.formatted()) files") } ?? String(localized: "Looking at your dev folders"))
                         .foregroundStyle(.secondary)
                         .monospacedDigit()
                         .contentTransition(.numericText())

@@ -96,3 +96,13 @@ To try rule edits without rebuilding, point an installed poo at your checkout:
   deletion tests build a sandbox in `$TMPDIR` and pass `--root`.
 - Commit messages are lowercase and scoped: `rules: ...`, `cli: ...`, `app: ...`.
 - The safety floor (`src/clean.rs::floor_check`) is never loosened from a mod or config.
+
+## App localization
+
+The macOS app follows the preferred language set in System Settings. SwiftUI uses
+`app/Resources/Localizable.xcstrings` for interface text. Use `String(localized:)`
+when passing app-authored text to AppKit or through a plain `String` property.
+`app/Resources/Core.xcstrings` contains the shipped bucket and plan text from
+`rules/core/mod.toml`, keyed by the original wording so custom values can fall back
+to the text returned by the CLI. Run `./scripts/build-app.sh` to package the catalogs
+into Poo.app.

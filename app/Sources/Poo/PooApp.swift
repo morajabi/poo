@@ -47,7 +47,7 @@ struct PooApp: App {
             CommandGroup(after: .appInfo) {
                 Button("Check for Updates…") { updater.checkForUpdates() }
                     .disabled(!updater.enabled || !updater.canCheck)
-                Button("Set Up Poo…") { delegate.show("onboarding", title: "Set Up Poo") }
+                Button("Set Up Poo…") { delegate.show("onboarding", title: String(localized: "Set Up Poo")) }
                 Button("Install Command-Line Tool…") { CommandLineTool.install() }
             }
             CommandGroup(before: .toolbar) {
@@ -110,7 +110,7 @@ struct PooApp: App {
                 Divider()
                 Menu("Bigger Cleanups") {
                     ForEach(store.report?.plans.filter { $0.id != "stale" && $0.id != "emergency" } ?? []) { p in
-                        Button("\(p.name) · \(Fmt.bytes(p.bytes))…") { nav.review(plan: p.id); delegate.show("main", title: "Poo") }
+                        Button("\(p.displayName) · \(Fmt.bytes(p.bytes))…") { nav.review(plan: p.id); delegate.show("main", title: "Poo") }
                             .disabled(p.count == 0)
                     }
                     Divider()
@@ -224,7 +224,7 @@ final class Navigation {
     }
 
     /// The fixed sidebar sections, in order, with ⌘1… in the View menu.
-    static let menuSections: [(title: String, symbol: String, section: Section)] = [
+    static let menuSections: [(title: LocalizedStringKey, symbol: String, section: Section)] = [
         ("Overview", "gauge.with.dots.needle.33percent", .overview),
         ("Browse", "list.bullet.indent", .browse),
         ("Projects", "folder", .projects),
@@ -250,10 +250,10 @@ struct BrowseFilter: Equatable {
         var id: String { rawValue }
         var label: String {
             switch self {
-            case .type: return "Type"
-            case .project: return "Project"
-            case .status: return "Status"
-            case .none: return "None"
+            case .type: return String(localized: "Type")
+            case .project: return String(localized: "Project")
+            case .status: return String(localized: "Status")
+            case .none: return String(localized: "None")
             }
         }
     }
@@ -263,9 +263,9 @@ struct BrowseFilter: Equatable {
         var id: String { rawValue }
         var label: String {
             switch self {
-            case .size: return "Size"
-            case .lastUsed: return "Last used"
-            case .name: return "Name"
+            case .size: return String(localized: "Size")
+            case .lastUsed: return String(localized: "Last used")
+            case .name: return String(localized: "Name")
             }
         }
     }
@@ -329,7 +329,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // window through the Window menu item SwiftUI made for it.
         if !Self.showInMenuBar {
             DispatchQueue.main.async { [weak self] in
-                if self?.open == nil { Self.openFromWindowMenu(Onboarding.isDone ? "Poo" : "Set Up Poo") }
+                if self?.open == nil { Self.openFromWindowMenu(Onboarding.isDone ? "Poo" : String(localized: "Set Up Poo")) }
             }
         }
     }
@@ -421,7 +421,7 @@ struct MenuBarLabel: View {
                     .foregroundStyle(warn ? Color.orange : Color.primary)
             }
         }
-        .accessibilityLabel(store.report.map { "Poo, \(Fmt.bytes($0.disk.free)) free" } ?? "Poo")
+        .accessibilityLabel(store.report.map { String(localized: "Poo, \(Fmt.bytes($0.disk.free)) free") } ?? "Poo")
         .help(warn ? "Low on space" : "")
         .task {
             guard !preview else { return }

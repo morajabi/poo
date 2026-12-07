@@ -137,7 +137,7 @@ struct BigDownloadsView: View {
         .textSelection(.enabled)
     }
 
-    private func line(_ k: String, _ v: String) -> some View {
+    private func line(_ k: LocalizedStringKey, _ v: String) -> some View {
         GridRow {
             Text(k).foregroundStyle(.secondary).gridColumnAlignment(.trailing)
             Text(v).fixedSize(horizontal: false, vertical: true)

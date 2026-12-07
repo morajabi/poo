@@ -31,7 +31,7 @@ struct AskAgentItems: View {
 struct AskAgentButton: View {
     @Environment(Store.self) private var store
     var target: String
-    var title: String? = nil
+    var title: LocalizedStringKey? = nil
 
     var body: some View {
         Menu {

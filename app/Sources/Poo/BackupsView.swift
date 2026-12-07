@@ -39,7 +39,7 @@ struct BackupsView: View {
             await store.loadBackups()
             await store.loadBackupConfig()
         }
-        .confirmationDialog("Prune \(confirmPrune?.count ?? 0) backup\(confirmPrune?.count == 1 ? "" : "s")?", isPresented: Binding(get: { confirmPrune != nil }, set: { if !$0 { confirmPrune = nil } })) {
+        .confirmationDialog(confirmPrune?.count == 1 ? "Prune 1 backup?" : "Prune \(confirmPrune?.count ?? 0) backups?", isPresented: Binding(get: { confirmPrune != nil }, set: { if !$0 { confirmPrune = nil } })) {
             Button("Prune", role: .destructive) {
                 let ids = confirmPrune ?? []
                 Task { await store.pruneBackups(ids: ids); selection.subtract(ids) }
@@ -55,7 +55,9 @@ struct BackupsView: View {
         .confirmationDialog("Restore \(confirmRestore?.title ?? "")?", isPresented: Binding(get: { confirmRestore != nil }, set: { if !$0 { confirmRestore = nil } }), presenting: confirmRestore) { b in
             Button("Restore") { Task { await store.restoreBackup(b.id) } }
         } message: { b in
-            Text("Copies \(b.files.map { "\($0) files" } ?? "the files") back to \(b.source.map(Fmt.tilde) ?? "where they came from"). Files already there are never overwritten.")
+            let files = b.files.map { String(localized: "\($0) files") } ?? String(localized: "the files")
+            let destination = b.source.map(Fmt.tilde) ?? String(localized: "where they came from")
+            Text("Copies \(files) back to \(destination). Files already there are never overwritten.")
         }
     }
 
@@ -98,9 +100,9 @@ struct BackupsView: View {
 
     private func keepSentence(days: Int?, git: Bool) -> String {
         if let d = days, d > 0 {
-            return "Kept \(d) days\(git ? "" : ", stashes and branches until you prune them")"
+            return git ? String(localized: "Kept \(d) days") : String(localized: "Kept \(d) days, stashes and branches until you prune them")
         }
-        return "Kept until you prune them"
+        return String(localized: "Kept until you prune them")
     }
 
     @ViewBuilder
@@ -140,7 +142,7 @@ struct BackupsView: View {
             Button("Restore…") { confirmRestore = b }.disabled(b.exists == false)
         }
         if let ref = b.ref {
-            Button("Copy \(b.kind == "stash" ? "Stash Message" : "Branch Name")") {
+            Button(b.kind == "stash" ? "Copy Stash Message" : "Copy Branch Name") {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(ref, forType: .string)
             }
@@ -181,7 +183,7 @@ struct BackupRow: View {
                 Text(Fmt.ago(b.date)).textStyle(.callout).foregroundStyle(.secondary)
                     .help(b.date.formatted(date: .abbreviated, time: .shortened))
                 if b.kind == "files" {
-                    Text([b.files.map { "\($0) file\($0 == 1 ? "" : "s")" }, b.bytes.map(Fmt.bytes)].compactMap { $0 }.joined(separator: " · "))
+                    Text([b.files.map { $0 == 1 ? String(localized: "1 file") : String(localized: "\($0) files") }, b.bytes.map(Fmt.bytes)].compactMap { $0 }.joined(separator: " · "))
                         .textStyle(.caption).monospacedDigit().foregroundStyle(.secondary)
                 }
             }
@@ -200,7 +202,9 @@ struct BackupRow: View {
         .confirmationDialog("Restore \(b.title)?", isPresented: $confirmRestore) {
             Button("Restore") { Task { await store.restoreBackup(b.id) } }
         } message: {
-            Text("Copies \(b.files.map { "\($0) files" } ?? "the files") back to \(b.source.map(Fmt.tilde) ?? "where they came from"). Files already there are never overwritten.")
+            let files = b.files.map { String(localized: "\($0) files") } ?? String(localized: "the files")
+            let destination = b.source.map(Fmt.tilde) ?? String(localized: "where they came from")
+            Text("Copies \(files) back to \(destination). Files already there are never overwritten.")
         }
     }
 

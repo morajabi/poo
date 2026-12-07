@@ -73,6 +73,9 @@ ditto "$SWIFT_BIN/Sparkle.framework" "$APP/Contents/Frameworks/Sparkle.framework
 install_name_tool -add_rpath "@executable_path/../Frameworks" "$APP/Contents/MacOS/Poo"
 cp "$OUT/poo" "$APP/Contents/Resources/bin/poo"
 "$ROOT/scripts/build-icon.sh" "$APP/Contents/Resources"
+for catalog in "$ROOT"/app/Resources/*.xcstrings; do
+  xcrun xcstringstool compile "$catalog" --output-directory "$APP/Contents/Resources"
+done
 SPARKLE_KEYS=""
 if [ -n "$SPARKLE_PUBLIC_KEY" ]; then
   SPARKLE_KEYS="  <key>SUFeedURL</key><string>$SPARKLE_FEED_URL</string>
@@ -89,6 +92,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <plist version="1.0">
 <dict>
   <key>CFBundleIdentifier</key><string>com.morajabi.poo</string>
+  <key>CFBundleDevelopmentRegion</key><string>en</string>
   <key>CFBundleName</key><string>Poo</string>
   <key>CFBundleDisplayName</key><string>Poo</string>
   <key>CFBundleExecutable</key><string>Poo</string>

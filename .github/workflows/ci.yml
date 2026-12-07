@@ -85,6 +85,8 @@ jobs:
           codesign --verify --deep --strict "$A"
           test -f "$A/Contents/Frameworks/Sparkle.framework/Versions/B/Sparkle"
           test -f "$A/Contents/Resources/AppIcon.icns"
+          plutil -lint "$A/Contents/Resources/zh-Hans.lproj/Localizable.strings" \
+            "$A/Contents/Resources/zh-Hans.lproj/Core.strings"
           "$A/Contents/Resources/bin/poo" --version
           # dyld must find Sparkle; give it a few seconds, then stop it.
           POO_NO_WATCH=1 "$A/Contents/MacOS/Poo" > launch.log 2>&1 & pid=$!

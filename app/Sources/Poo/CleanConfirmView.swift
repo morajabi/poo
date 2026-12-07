@@ -37,12 +37,22 @@ struct CleanConfirmView: View {
     }
 
     private var title: String {
+        let planName = plan?.displayName
+        let notInUse = planName ?? String(localized: "Not in use")
         if let areas {
             let names = Set((plan?.items ?? []).filter { areas.contains(AreaSummary.key($0)) }.map(\.group)).sorted()
-            let what = names.count == 1 ? names[0] : names.count == 2 ? "\(names[0]) and \(names[1])" : "\(areas.count) areas"
-            return "\(plan?.name ?? "Not in use") · \(what)"
+            let what: String
+            switch names.count {
+            case 1: what = names[0]
+            case 2: what = String(localized: "\(names[0]) and \(names[1])")
+            default: what = String(localized: "\(areas.count) areas")
+            }
+            return "\(notInUse) · \(what)"
         }
-        return bucket.flatMap { b in store.report?.buckets.first { $0.id == b }?.name }.map { "\(plan?.name ?? "Not in use") · \($0)" } ?? plan?.name ?? "Clean selected items"
+        if let bucket, let summary = store.report?.buckets.first(where: { $0.id == bucket }) {
+            return "\(notInUse) · \(summary.displayName)"
+        }
+        return planName ?? String(localized: "Clean selected items")
     }
 
     var body: some View {
@@ -62,7 +72,7 @@ struct CleanConfirmView: View {
         let total = allowed.reduce(0) { $0 + $1.total_bytes }
         return VStack(alignment: .leading, spacing: 12) {
             Text(title).textStyle(.title3, weight: .semibold)
-            if let d = plan?.description {
+            if let d = plan?.displayDescription {
                 Text(d).textStyle(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if loading && items == nil {
@@ -259,10 +269,10 @@ enum SafeguardSummary {
     }
 
     static func title(for item: Item, count: Int) -> String {
-        if item.isWorktree { return Fmt.count(count, "worktree") }
+        if item.isWorktree { return Fmt.worktreeCount(count) }
         // The same names as the overview's areas: "Rust build output", not just "Rust".
         let name = AreaSummary.title(bucket: item.bucket, group: item.group)
-        return count == 1 ? name : "\(name) · \(count) items"
+        return count == 1 ? name : "\(name) · \(Fmt.itemCount(count))"
     }
 
     /// Drops per-item counts ("Backs up 3 files" -> "Backs up files") so items group together.

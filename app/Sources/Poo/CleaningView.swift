@@ -85,7 +85,7 @@ struct CleaningView: View {
             }
             .frame(height: 80)
             VStack(spacing: 4) {
-                Text("\(session.dryRun ? "Would free" : "Freed") \(Fmt.bytes(r?.freed_bytes ?? session.freedBytes))")
+                Text(session.dryRun ? "Would free \(Fmt.bytes(r?.freed_bytes ?? session.freedBytes))" : "Freed \(Fmt.bytes(r?.freed_bytes ?? session.freedBytes))")
                     .textStyle(.title2, weight: .semibold)
                     .monospacedDigit()
                 if let before = session.freeBefore, let after = session.freeAfter, !session.dryRun {
@@ -155,7 +155,7 @@ struct CleaningView: View {
         return parts.joined(separator: " · ")
     }
 
-    private func group<C: View>(_ title: String, _ symbol: String, _ color: Color, @ViewBuilder _ content: () -> C) -> some View {
+    private func group<C: View>(_ title: LocalizedStringKey, _ symbol: String, _ color: Color, @ViewBuilder _ content: () -> C) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Label(title, systemImage: symbol)
                 .textStyle(.callout, weight: .semibold)

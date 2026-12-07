@@ -490,15 +490,16 @@ final class Store {
 
     func pruneBackups(ids: [String]) async {
         guard !ids.isEmpty else { return }
-        await backupCommand(["backups", "prune"] + ids + ["--yes"], done: "Pruned \(ids.count) backup\(ids.count == 1 ? "" : "s")")
+        let message = ids.count == 1 ? String(localized: "Pruned 1 backup") : String(localized: "Pruned \(ids.count) backups")
+        await backupCommand(["backups", "prune"] + ids + ["--yes"], done: message)
     }
 
     func pruneBackups(olderThanDays days: Int) async {
-        await backupCommand(["backups", "prune", "--older-than", "\(days)d", "--yes"], done: "Pruned backups older than \(days) days")
+        await backupCommand(["backups", "prune", "--older-than", "\(days)d", "--yes"], done: String(localized: "Pruned backups older than \(days) days"))
     }
 
     func restoreBackup(_ id: String) async {
-        await backupCommand(["backups", "restore", id, "--yes"], done: "Restored backup \(id)")
+        await backupCommand(["backups", "restore", id, "--yes"], done: String(localized: "Restored backup \(id)"))
     }
 
     private func backupCommand(_ args: [String], done: String) async {
@@ -793,7 +794,7 @@ final class Store {
 
     /// Runs a command that changes configuration, then reloads what Settings shows. `rescan`
     /// rescans once a burst of changes settles. `failure` starts the message if it fails.
-    func configure(_ args: [String], rescan: Bool = false, failure: String = "Couldn't save that setting") async {
+    func configure(_ args: [String], rescan: Bool = false, failure: String = String(localized: "Couldn't save that setting")) async {
         if let e = await writeConfig(args) {
             self.error = "\(failure): \(e.localizedDescription)"
             return

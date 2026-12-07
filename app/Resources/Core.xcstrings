@@ -1,0 +1,336 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "AI tools & models" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AI 工具与模型"
+          }
+        }
+      }
+    },
+    "Also builds and caches you used recently. Expect rebuilds and redownloads on your active projects." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "也会清理最近使用的构建产物和缓存。活跃项目可能需要重新构建或下载依赖。"
+          }
+        }
+      }
+    },
+    "Android SDK & emulators" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android SDK 与模拟器"
+          }
+        }
+      }
+    },
+    "App caches, browser caches and other things macOS and apps regenerate." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "应用缓存、浏览器缓存，以及 macOS 和应用可重新生成的其他文件。"
+          }
+        }
+      }
+    },
+    "Apps & system caches" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "应用与系统缓存"
+          }
+        }
+      }
+    },
+    "Build output" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "构建产物"
+          }
+        }
+      }
+    },
+    "Coding agents, editors and local model weights." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "编程智能体、编辑器和本地模型权重。"
+          }
+        }
+      }
+    },
+    "Compiled output inside your projects and worktrees: target, .build, dist, .next and friends." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "项目和工作树中的编译产物，例如 target、.build、dist 和 .next。"
+          }
+        }
+      }
+    },
+    "Containers & VMs" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "容器与虚拟机"
+          }
+        }
+      }
+    },
+    "Deep clean" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "深度清理"
+          }
+        }
+      }
+    },
+    "Dependencies" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "依赖"
+          }
+        }
+      }
+    },
+    "DerivedData, simulators, runtimes, device support and other Apple developer data." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "DerivedData、模拟器、运行时、设备支持文件及其他 Apple 开发数据。"
+          }
+        }
+      }
+    },
+    "Docker build cache, images and containers." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Docker 构建缓存、镜像和容器。"
+          }
+        }
+      }
+    },
+    "Emergency" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "紧急清理"
+          }
+        }
+      }
+    },
+    "Emulators, system images, NDKs and other Android SDK pieces." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "模拟器、系统映像、NDK 及其他 Android SDK 组件。"
+          }
+        }
+      }
+    },
+    "Everything nothing is using right now: old or orphaned builds, landed worktrees, and builds of checkouts you moved on from. No data is touched; you rebuild only if you go back." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "清理当前未在使用的旧构建产物、已无归属的构建产物、改动已合入的工作树及已停用的检出目录的构建产物。保留数据，重新使用这些项目时才需要构建。"
+          }
+        }
+      }
+    },
+    "Global caches of package managers, compilers and toolchains." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "软件包管理器、编译器和工具链的全局缓存。"
+          }
+        }
+      }
+    },
+    "Installed packages inside projects: node_modules, virtualenvs, Pods, vendor." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "项目中已安装的软件包，例如 node_modules、虚拟环境、Pods 和 vendor。"
+          }
+        }
+      }
+    },
+    "Large git-ignored folders no rule explains yet. Teach poo about them with a mod." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "现有规则尚无法识别的大型 Git 忽略目录。可以用扩展为 Poo 添加相关规则。"
+          }
+        }
+      }
+    },
+    "Linked git worktrees from Claude, Codex, Conductor and friends, beyond the build output inside them." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claude、Codex、Conductor 等使用的 Git 链接工作树，包括构建产物之外的文件。"
+          }
+        }
+      }
+    },
+    "Logs, crash reports, temp files, old installers and the Trash." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "日志、崩溃报告、临时文件、旧安装程序和废纸篓。"
+          }
+        }
+      }
+    },
+    "Logs, temp & trash" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "日志、临时文件与废纸篓"
+          }
+        }
+      }
+    },
+    "Logs, temp files, crash reports and broken simulators. Nothing to rebuild." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "日志、临时文件、崩溃报告和损坏的模拟器。无需重新构建。"
+          }
+        }
+      }
+    },
+    "Not in use" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未在使用"
+          }
+        }
+      }
+    },
+    "Out of space: frees the least regrettable items first until the target is met." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "磁盘空间不足时优先清理恢复成本较低的项目，直至达到目标。"
+          }
+        }
+      }
+    },
+    "Package & tool caches" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "软件包与工具缓存"
+          }
+        }
+      }
+    },
+    "Quick sweep" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "快速清理"
+          }
+        }
+      }
+    },
+    "Unclassified" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未分类"
+          }
+        }
+      }
+    },
+    "Worktrees" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Git 工作树"
+          }
+        }
+      }
+    },
+    "Xcode & Apple SDKs" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Xcode 与 Apple SDK"
+          }
+        }
+      }
+    }
+  },
+  "version" : "1.0"
+}

@@ -74,7 +74,7 @@ enum LoginItem {
         }
     }
 
-    static let approvalHint = "Allow Poo in System Settings › General › Login Items."
+    static let approvalHint = String(localized: "Allow Poo in System Settings › General › Login Items.")
 
     static func openSettings() { SMAppService.openSystemSettingsLoginItems() }
 

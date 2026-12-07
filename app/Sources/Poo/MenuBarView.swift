@@ -205,7 +205,7 @@ struct MenuBarView: View {
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 7)
-                    .help("Next run of “\(next.0.id)”\(next.0.last_run.map { ". Last run freed \(Fmt.bytes($0.freed_bytes))." } ?? "")")
+                    .help("Next run of “\(next.0.id)”\(next.0.last_run.map { String(localized: ". Last run freed \(Fmt.bytes($0.freed_bytes)).") } ?? "")")
             }
         }
     }
@@ -281,7 +281,7 @@ struct MenuBarView: View {
             }
         }
         .frame(width: 18, height: 18)
-        .help(store.report.map { "Updated \(FreshnessLabel.age($0.scannedAt, now: .now)). ⌘R to refresh, ⌥-click to rescan everything." } ?? "Refresh (⌘R)")
+        .help(store.report.map { String(localized: "Updated \(FreshnessLabel.age($0.scannedAt, now: .now)). ⌘R to refresh, ⌥-click to rescan everything.") } ?? String(localized: "Refresh (⌘R)"))
     }
 
     /// What the deep plan frees beyond what nothing uses, when that is worth a second button.
@@ -353,7 +353,7 @@ struct MenuBucketRow: View {
                         .foregroundStyle(bucket.swiftColor)
                         .frame(width: 20)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(bucket.name)
+                        Text(bucket.displayName)
                             .fixedSize(horizontal: false, vertical: true)
                         Text(unused > 0 && onClean == nil ? "\(Fmt.bytes(bucket.bytes)) · \(Fmt.bytes(unused)) not in use" : Fmt.bytes(bucket.bytes))
                             .textStyle(.caption)
@@ -370,7 +370,7 @@ struct MenuBucketRow: View {
                 Button("Clean \(Fmt.bytes(unused))", action: onClean)
                     .scaledControlSize(.small)
                     .fixedSize()
-                    .help("Clean what's not in use in \(bucket.name) now")
+                    .help("Clean what's not in use in \(bucket.displayName) now")
             }
         }
         .padding(.horizontal, 9)
@@ -423,9 +423,9 @@ struct MenuCleaningView: View {
                     Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).textStyle(.title2)
                         .symbolEffect(.bounce, options: .nonRepeating, value: celebrate)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text("\(session.dryRun ? "Would free" : "Freed") \(Fmt.bytes(r?.freed_bytes ?? 0))")
+                        Text(session.dryRun ? "Would free \(Fmt.bytes(r?.freed_bytes ?? 0))" : "Freed \(Fmt.bytes(r?.freed_bytes ?? 0))")
                             .textStyle(.title3, weight: .semibold).monospacedDigit()
-                        Text([r.map { "\($0.cleaned) cleaned" }, (r?.skipped ?? 0) > 0 ? "\(r!.skipped) skipped" : nil].compactMap { $0 }.joined(separator: " · "))
+                        Text([r.map { String(localized: "\($0.cleaned) cleaned") }, r.flatMap { $0.skipped > 0 ? String(localized: "\($0.skipped) skipped") : nil }].compactMap { $0 }.joined(separator: " · "))
                             .textStyle(.caption).foregroundStyle(.secondary)
                         if session.erasingBytes > 0 {
                             Text("\(Fmt.bytes(session.erasingBytes)) still erasing")
