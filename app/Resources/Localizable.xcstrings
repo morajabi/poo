@@ -1421,12 +1421,12 @@
         }
       }
     },
-    "Build output of projects you haven't built lately. Your code isn't touched." : {
+    "Build output can be rebuilt. Simulator devices can be recreated, but their apps and data are lost." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "清理近期没用过的构建产物，保留源代码。"
+            "value" : "构建产物可以重新生成。模拟器设备可以重新创建，但原设备里的 App 和数据会随清理删除。"
           }
         }
       }
@@ -1436,7 +1436,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "构建产物、缓存、模拟器和旧工作树"
+            "value" : "构建产物、缓存、模拟器设备与运行时、旧工作树"
           }
         }
       }
@@ -2121,6 +2121,16 @@
         }
       }
     },
+    "Create a new simulator device. Apps and data on this device are lost." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "可以重新创建模拟器设备。删除后，原设备内安装的 App 和数据无法恢复。"
+          }
+        }
+      }
+    },
     "Data" : {
       "localizations" : {
         "zh-Hans" : {
@@ -2297,6 +2307,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "自动下载并安装更新"
+          }
+        }
+      }
+    },
+    "Download it again from the tool that installed it" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请用原来的工具重新下载。"
+          }
+        }
+      }
+    },
+    "Download the runtime again in Xcode Settings → Components." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "如需使用此系统版本，请在 Xcode 的“设置 → 组件”中重新下载对应的模拟器运行时。"
           }
         }
       }
@@ -4788,12 +4818,12 @@
         }
       }
     },
-    "Rebuilds next time you build" : {
+    "Recreated when needed" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "下次构建会重新生成"
+            "value" : "需要时可重新生成或创建"
           }
         }
       }
@@ -5493,7 +5523,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "模拟器运行时、SDK 和模型。Poo 不会自动移除，请选择不再需要的项目。"
+            "value" : "这里是已下载的模拟器系统包、SDK 和模型。Poo 只会清理你手动选中的项目，需要时再重新下载。"
           }
         }
       }

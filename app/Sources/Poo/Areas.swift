@@ -83,6 +83,8 @@ struct AreaSummary: Identifiable, Hashable {
         let back: String
         if items.allSatisfy(\.isWorktree) {
             back = String(localized: "branches and commits stay")
+        } else if let recovery = items.lazy.compactMap(\.simulatorRecovery).first {
+            back = recovery
         } else if tiers == [.junk] {
             back = String(localized: "nothing to rebuild")
         } else if let cmd = commonRebuild(items) {
@@ -134,7 +136,7 @@ enum AreaCost: Int, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .nothing: return String(localized: "Nothing to redo")
-        case .rebuild: return String(localized: "Rebuilds next time you build")
+        case .rebuild: return String(localized: "Recreated when needed")
         case .redownload: return String(localized: "Downloads again when needed")
         case .worktree: return String(localized: "Worktrees you're done with")
         case .data: return String(localized: "Check before cleaning")
@@ -144,7 +146,7 @@ enum AreaCost: Int, CaseIterable, Identifiable {
     var subtitle: String {
         switch self {
         case .nothing: return String(localized: "Logs, temp files and leftovers nothing needs.")
-        case .rebuild: return String(localized: "Build output of projects you haven't built lately. Your code isn't touched.")
+        case .rebuild: return String(localized: "Build output can be rebuilt. Simulator devices can be recreated, but their apps and data are lost.")
         case .redownload: return String(localized: "Installed packages and caches. They come back on the next install.")
         case .worktree: return String(localized: "Extra checkouts whose work landed or went quiet. Branches and commits stay.")
         case .data: return String(localized: "These may hold data you made. Review each one.")

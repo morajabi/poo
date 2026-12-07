@@ -146,7 +146,7 @@ struct ItemInspector: View {
                     row("Used", Fmt.ago(item.lastUsedDate))
                     if let p = item.project { row("Project", Fmt.tilde(p)) }
                     if let a = item.agent { row("Agent", a) }
-                    if let rb = item.rebuild { row("Rebuild", rb) }
+                    if item.simulatorRecovery == nil, let rb = item.rebuild { row("Rebuild", rb) }
                     row("Rule", item.rule)
                 }
                 .textStyle(.callout)

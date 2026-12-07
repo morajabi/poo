@@ -155,6 +155,17 @@ final class ItemTruthTests: XCTestCase {
         XCTAssertEqual(try item("", cost: "none", tier: "junk").comesBack, "Nothing to rebuild")
     }
 
+    func testSimulatorRecoveryDistinguishesRuntimesAndDevices() throws {
+        var runtime = try item("", cost: "redownload", tier: "review", bucket: "xcode", kind: "command")
+        runtime.rule = "simulator.runtimes"
+        XCTAssertEqual(runtime.comesBack, "Download the runtime again in Xcode Settings → Components.")
+
+        var device = try item("", bucket: "xcode", kind: "command")
+        device.rule = "simulator.devices"
+        XCTAssertEqual(device.comesBack, "Create a new simulator device. Apps and data on this device are lost.")
+        XCTAssertTrue(AreaSummary.note(for: [device]).hasSuffix(device.comesBack))
+    }
+
     func testFreesOnlyShownWhenItMatters() throws {
         XCTAssertFalse(try item(#","frees":980000000"#).freesDiffers)
         let shared = try item(#","frees":300000000"#)

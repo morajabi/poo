@@ -251,9 +251,21 @@ struct Item: Codable, Hashable, Identifiable {
         return d >= 50_000_000 && Double(d) >= Double(total_bytes) * 0.1
     }
 
+    var simulatorRecovery: String? {
+        switch rule {
+        case "simulator.runtimes":
+            return String(localized: "Download the runtime again in Xcode Settings → Components.")
+        case "simulator.devices":
+            return String(localized: "Create a new simulator device. Apps and data on this device are lost.")
+        default:
+            return nil
+        }
+    }
+
     /// How a clean comes back, the top question about cleaners: answered from cost, tier and rebuild.
     var comesBack: String {
         if isReportOnly { return String(localized: "Managed by its app") }
+        if let simulatorRecovery { return simulatorRecovery }
         if isWorktree { return String(localized: "Branch and commits stay") }
         if group.localizedCaseInsensitiveContains("device support") { return String(localized: "Until you reconnect a device") }
         switch cost {
@@ -273,6 +285,7 @@ struct Item: Codable, Hashable, Identifiable {
     var why: String {
         let r = reasons.first { !$0.hasPrefix("last used") && !$0.hasPrefix("used in the last") }
         if let r { return r }
+        if let simulatorRecovery { return simulatorRecovery }
         if let rebuild { return "\(comesBack) · \(rebuild)" }
         return comesBack
     }

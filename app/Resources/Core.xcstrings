@@ -128,7 +128,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "DerivedData、模拟器、运行时、设备支持文件及其他 Apple 开发数据。"
+            "value" : "DerivedData、模拟器设备、模拟器系统包（运行时）、设备支持文件等。"
           }
         }
       }
@@ -249,7 +249,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "日志、临时文件、崩溃报告和损坏的模拟器。无需重新构建。"
+            "value" : "旧日志、临时文件、崩溃报告，以及因运行时已移除而无法启动的模拟器设备。"
           }
         }
       }

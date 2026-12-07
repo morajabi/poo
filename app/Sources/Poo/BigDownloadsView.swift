@@ -128,7 +128,7 @@ struct BigDownloadsView: View {
         return Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 4) {
             if let d = rule?.description, !d.isEmpty { line("What it is", d) }
             if let r = rule?.recommend { line("Tip", r) }
-            line("Get it back", i.rebuild ?? "Download it again from the tool that installed it")
+            line("Get it back", i.simulatorRecovery ?? i.rebuild ?? String(localized: "Download it again from the tool that installed it"))
             line("Last used", Fmt.ago(i.lastUsedDate))
             if i.reasons.count > 1 { line("Notes", i.reasons.joined(separator: "; ")) }
             if !i.isVirtual { line("Where", Fmt.tilde(i.path)) }
