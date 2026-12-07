@@ -733,6 +733,16 @@ pub fn empty_graveyard() -> u64 {
     crate::delete::reap().freed
 }
 
+/// The path git has on record for the worktree at `wt`, matched by where both resolve to.
+fn registered_worktree(repo: &str, wt: &Path) -> Option<String> {
+    let want = std::fs::canonicalize(wt).unwrap_or_else(|_| wt.to_path_buf());
+    let list = git_out(repo, &["worktree", "list", "--porcelain"]).ok()?;
+    list.lines()
+        .filter_map(|l| l.strip_prefix("worktree "))
+        .find(|p| Path::new(p) == want || std::fs::canonicalize(p).is_ok_and(|c| c == want))
+        .map(String::from)
+}
+
 fn git_out(dir: &str, args: &[impl AsRef<OsStr>]) -> Result<String, String> {
     let out = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().map_err(|e| e.to_string())?;
     if out.status.success() {
@@ -907,6 +917,15 @@ fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes:
     let cfgb = &opts.backup;
     let repo = item.repo.clone().ok_or("worktree has no repo")?;
     let wt = Path::new(&item.path);
+    // git knows the worktree by the path it was added with (/tmp/x, a symlinked ~/code),
+    // which the scan's resolved path need not match ("is not a working tree").
+    let registered = registered_worktree(&repo, wt).ok_or_else(|| {
+        if wt.exists() {
+            "git no longer lists this folder as a worktree of its repository; left it".to_string()
+        } else {
+            GONE.to_string()
+        }
+    })?;
     let label = wt.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "worktree".into());
     let label = if label == Path::new(&repo).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default() {
         // ~/.codex/worktrees/<task>/<repo>: the task folder names it.
@@ -1070,14 +1089,14 @@ fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes:
         }
     }
     if has("locked") {
-        let _ = git_out(&repo, &["worktree", "unlock", &item.path]);
+        let _ = git_out(&repo, &["worktree", "unlock", &registered]);
     }
     // 4. Move ignored folders (node_modules, target, DerivedData) aside first, so git only
     // deletes the checked-in files one by one; if git refuses, they go back.
     let staged = stage_ignored(wt, ignored.as_deref());
     // 5. Remove. What is left is committed, stashed, ignored or known build output, so
     // --force only skips git's refusal over untracked build folders.
-    if let Err(e) = git_out(&repo, &["worktree", "remove", "--force", &item.path]) {
+    if let Err(e) = git_out(&repo, &["worktree", "remove", "--force", &registered]) {
         return match staged.map(|s| s.undo()) {
             Some(Err(stuck)) => Err(format!("{}; {}", e, stuck)),
             _ => Err(e),
