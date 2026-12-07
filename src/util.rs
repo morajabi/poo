@@ -266,6 +266,7 @@ pub(crate) fn run_capture_bytes(cmd: &[&str], timeout_secs: u64) -> Option<Vec<u
     // Its own process group, so a timeout also stops what it started.
     let mut child = Command::new(cmd.first()?)
         .args(&cmd[1..])
+        .env("PATH", tool_path(cmd.first()?))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -390,8 +391,14 @@ pub fn run_probe(argv: &[String], stdin: Option<&[u8]>, timeout_secs: u64) -> Pr
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
     let Some(bin) = argv.first() else { return Probe::Unknown("empty command".into()) };
-    let spawned = Command::new(bin)
+    // The same tool, wherever poo was started from: a full PATH, and the home folder as the
+    // working folder (the app and launchd start in /, where pnpm looks for a store on the
+    // read-only system volume).
+    let program = which(bin).map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|| bin.clone());
+    let spawned = Command::new(&program)
         .args(&argv[1..])
+        .env("PATH", tool_path(&program))
+        .current_dir(home())
         .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -422,13 +429,16 @@ pub fn run_probe(argv: &[String], stdin: Option<&[u8]>, timeout_secs: u64) -> Pr
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let (a, b) = (out.join().unwrap_or_default(), err.join().unwrap_or_default());
-        let _ = tx.send(if a.trim().is_empty() { b } else { a });
+        let _ = tx.send((a, b));
     });
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs.max(1));
     match wait_until(&mut child, deadline) {
         Waited::Exited(status) => {
-            let text = finish_reading(&child, &rx, deadline);
-            let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").chars().take(300).collect::<String>();
+            let (out, err) = finish_reading(&child, &rx, deadline);
+            // A failing tool says why on stderr, usually last ("Removing: ..." on stdout is
+            // progress, not the reason). Only a tool silent on stderr is quoted from stdout.
+            let last = |t: &str| t.lines().rev().map(str::trim).find(|l| !l.is_empty()).map(String::from);
+            let line = last(&err).or_else(|| last(&out)).unwrap_or_default().chars().take(300).collect::<String>();
             if status.success() { Probe::Yes } else { Probe::No(line) }
         }
         Waited::TimedOut => Probe::Unknown(format!("`{}` did not answer within {}s", argv.join(" "), timeout_secs.max(1))),
@@ -436,21 +446,47 @@ pub fn run_probe(argv: &[String], stdin: Option<&[u8]>, timeout_secs: u64) -> Pr
     }
 }
 
+/// Where developer tools live besides PATH. The app and launchd start poo with a minimal
+/// PATH (/usr/bin:/bin:...), so a tool the user's shell finds must still be found here.
+pub fn tool_dirs() -> Vec<PathBuf> {
+    let h = home();
+    let mut v: Vec<PathBuf> = [
+        ".cargo/bin", ".local/bin", ".bun/bin", ".volta/bin", ".deno/bin", "go/bin", "Library/pnpm",
+        ".local/share/pnpm", ".local/share/mise/shims", ".asdf/shims", ".pyenv/shims", ".rbenv/shims",
+        ".nix-profile/bin", ".orbstack/bin", ".docker/bin",
+    ]
+    .iter()
+    .map(|d| h.join(d))
+    .collect();
+    v.extend(
+        ["/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", "/nix/var/nix/profiles/default/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+            .iter()
+            .map(PathBuf::from),
+    );
+    v
+}
+
 pub fn which(bin: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path) {
-        let p = dir.join(bin);
-        if p.is_file() {
-            return Some(p);
-        }
+    if bin.contains('/') {
+        let p = PathBuf::from(bin);
+        return p.is_file().then_some(p);
     }
-    for extra in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"] {
-        let p = Path::new(extra).join(bin);
-        if p.is_file() {
-            return Some(p);
-        }
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path).chain(tool_dirs()).map(|d| d.join(bin)).find(|p| p.is_file())
+}
+
+/// PATH for a tool poo runs: the tool's own folder first (a `#!/usr/bin/env node` script
+/// finds the node installed beside it), then poo's PATH, then the usual tool folders.
+pub fn tool_path(program: &str) -> std::ffi::OsString {
+    let mut dirs: Vec<PathBuf> = vec![];
+    if let Some(dir) = Path::new(program).parent().filter(|d| d.is_absolute()) {
+        dirs.push(dir.to_path_buf());
     }
-    None
+    dirs.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
+    dirs.extend(tool_dirs());
+    let mut seen = std::collections::HashSet::new();
+    dirs.retain(|d| !d.as_os_str().is_empty() && seen.insert(d.clone()));
+    std::env::join_paths(dirs).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -498,6 +534,29 @@ mod tests {
         }
         assert!(t.elapsed() < std::time::Duration::from_millis(900), "{:?}", t.elapsed());
         assert_eq!(run_probe(&["/usr/bin/false".into()], None, 5), Probe::No(String::new()));
+    }
+
+    /// Tools run the same from the app or launchd as from a shell: a `#!/usr/bin/env node`
+    /// script finds the interpreter installed beside it, in the home folder (Sentry POO-10,
+    /// POO-6: `env: node: No such file`, pnpm picking a store on the read-only /).
+    #[test]
+    fn tools_run_with_their_folder_on_path_and_home_as_cwd() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("poo-util-env-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let write = |name: &str, body: &str| {
+            let p = dir.join(name);
+            std::fs::write(&p, body).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            p
+        };
+        write("poofakenode", "#!/bin/sh\nexec /bin/sh \"$@\"\n");
+        let tool = write("poofaketool", "#!/usr/bin/env poofakenode\n[ \"$(pwd -P)\" = \"$(cd \"$HOME\" && pwd -P)\" ]\n");
+        assert_eq!(run_probe(&[tool.to_string_lossy().to_string()], None, 5), Probe::Yes);
+        // A failure is quoted from what the tool said on stderr, not its stdout progress.
+        let fails = write("poofakefail", "#!/bin/sh\necho 'Removing: a.tar.gz'\necho 'Error: Permission denied' >&2\nexit 1\n");
+        assert_eq!(run_probe(&[fails.to_string_lossy().to_string()], None, 5), Probe::No("Error: Permission denied".into()));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

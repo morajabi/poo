@@ -1787,6 +1787,20 @@ fn build_report(
             action_kind = ActionKind::None;
             reasons.push("its rule names no command to clean it with".into());
         }
+        // The tool is looked up now, wherever this scan runs, and kept by its full path, so a
+        // clean started from the app or a schedule (with a minimal PATH) runs the same one.
+        // A tool that is not there leaves the item shown but not cleanable.
+        if action_kind == ActionKind::Command {
+            if let Some(argv) = command.as_mut() {
+                match crate::util::which(&argv[0]) {
+                    Some(bin) => argv[0] = bin.to_string_lossy().to_string(),
+                    None => {
+                        reasons.push(format!("`{}` was not found, so poo cannot run it to clean this", argv[0]));
+                        action_kind = ActionKind::None;
+                    }
+                }
+            }
+        }
         // A command that cleans a folder is judged by re-measuring that folder afterwards.
         if !raw.is_virtual && action_kind == ActionKind::Command {
             raw.meta.insert("measure".into(), Value::from("path"));
