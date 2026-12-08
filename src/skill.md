@@ -216,6 +216,22 @@ poo rules explain <path>    check your rule matches (use a real folder from `poo
 poo mods docs               the full mod format
 ```
 
+## Label build output you create
+
+When you or a script you write puts build output somewhere unusual (a custom
+`-derivedDataPath`, `--target-dir` or cache folder, a scratch build dir in `$TMPDIR` or
+`~/.cache/<tool>`), leave a `.poo.json` at its root:
+
+```json
+{"owner": "/abs/path/to/the/worktree", "kind": "xcode-derived-data", "rebuild": "bun run check"}
+```
+
+`owner` is the project or worktree it was built for; poo links the folder to it and calls
+it orphaned (safe to clean) once that path is gone. Optional: `rebuild` (what brings it
+back), `cost` (`rebuild`, `redownload` or `data`), `"delete_with_owner": false` to keep it
+after the owner goes. A hint only informs poo: running builds, uncommitted work and the
+safety floor still decide. Never put one in a source folder.
+
 ## Teach poo the user's setup
 
 poo can only act on what a rule matches. Most machines have more than the built-in rules

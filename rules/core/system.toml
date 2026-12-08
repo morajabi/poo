@@ -316,6 +316,9 @@ min_age_days = 3
 tags = ["temp"]
 stacks = ["macos"]
 description = "Entries in your temp folder untouched for 3 days."
+# Agents point -derivedDataPath and --target-dir into $TMPDIR: those are build output with
+# a project behind them, not temp files.
+params.artifacts_below = 2
 
 [[rule]]
 id = "junk.playwright-profiles"
@@ -411,10 +414,32 @@ warm_days = 30
 tags = ["cache", "cli"]
 stacks = ["macos"]
 description = "Tool caches in ~/.cache that no specific rule covers."
+# Tools keep build output in here too (DerivedData per worktree under one check cache): what
+# an artifact rule recognises up to 3 levels below a folder is its own item.
+params.artifacts_below = 3
 
 # ---------------------------------------------------------------------------
 # Folders that say they are caches
 # ---------------------------------------------------------------------------
+
+[[rule]]
+id = "cache.poo-hint"
+name = "Build output with a poo hint"
+bucket = "build"
+group = "Hinted build output"
+kind = "artifact"
+# Agents and scripts that put build output somewhere unusual (-derivedDataPath, a tool cache,
+# a lab build folder) leave a .poo.json at its root naming its owner. Specific rules win and
+# read the hint too; this catches the rest. A hint never outranks running builds or the floor.
+names = ["*"]
+children_all = [".poo.json"]
+children_none = [".git", "Cargo.toml", "package.json", "Package.swift", "CMakeLists.txt", "*.xcodeproj", "*.xcworkspace"]
+cost = "rebuild"
+rebuild = "Recreated by the tool that made it (see its .poo.json)"
+warm_days = 14
+tags = ["build-output", "fallback"]
+stacks = ["macos"]
+description = "A folder whose .poo.json says it is build output, and which project or worktree owns it."
 
 [[rule]]
 id = "cache.cachedir-tag"

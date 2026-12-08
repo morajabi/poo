@@ -382,8 +382,77 @@ fn path_candidates(cat: &Catalog) -> Vec<(PathBuf, &Rule, bool)> {
     let rules: Vec<&Rule> = cat.enabled_rules().filter(|r| r.kind == RuleKind::Path).collect();
     // Rules expand in parallel; collecting keeps catalog order, which the dedupe below relies on.
     let per_rule: Vec<Vec<(PathBuf, &Rule, bool)>> = rules.par_iter().map(|rule| rule_candidates(rule)).collect();
-    let found: Vec<(PathBuf, &Rule, bool)> = per_rule.into_iter().flatten().collect();
+    let mut found: Vec<(PathBuf, &Rule, bool)> = per_rule.into_iter().flatten().collect();
+    // Children of `each` rules that opt in: what an artifact rule recognises below one becomes
+    // its own item, and the child keeps the rest (a tool cache holding DerivedData per worktree).
+    // A child that is itself one (an agent's `-derivedDataPath $TMPDIR/x`) takes that rule.
+    let artifacts: Vec<&Rule> = cat.enabled_rules().filter(|r| r.kind == RuleKind::Artifact && !r.ignored).collect();
+    let depth_of = |r: &Rule| r.param_u64("artifacts_below").unwrap_or(0).min(MAX_ARTIFACTS_BELOW);
+    let opted: Vec<usize> = (0..found.len()).filter(|&i| found[i].2 && depth_of(found[i].1) > 0).collect();
+    if opted.is_empty() || artifacts.is_empty() {
+        return dedupe_candidates(found);
+    }
+    let parents: HashSet<PathBuf> = opted.iter().filter_map(|&i| found[i].0.parent().map(Path::to_path_buf)).collect();
+    let parent_names: HashMap<PathBuf, Vec<String>> = parents.into_par_iter().map(|p| {
+        let n = names(&read_entries_lite(&p));
+        (p, n)
+    }).collect();
+    let looked: Vec<(usize, Option<&Rule>, Vec<(PathBuf, &Rule, bool)>)> = opted
+        .par_iter()
+        .map(|&i| {
+            let (p, r, _) = &found[i];
+            let Some(dev) = std::fs::symlink_metadata(p).ok().filter(|m| m.is_dir()).map(|m| std::os::unix::fs::MetadataExt::dev(&m)) else {
+                return (i, None, vec![]);
+            };
+            let entries = read_entries_lite(p);
+            let here = names(&entries);
+            if here.iter().any(|n| n == ".git") {
+                return (i, None, vec![]);
+            }
+            let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            let siblings = p.parent().and_then(|d| parent_names.get(d)).map(Vec::as_slice).unwrap_or(&[]);
+            if let Some(own) = artifacts.iter().find(|a| a.matches_artifact(&name, p, siblings, &here)) {
+                return (i, Some(*own), vec![]);
+            }
+            (i, None, artifacts_below(&entries, &artifacts, depth_of(r), dev))
+        })
+        .collect();
+    for (i, own, below) in looked {
+        if let Some(own) = own {
+            found[i].1 = own;
+        }
+        found.extend(below);
+    }
     dedupe_candidates(found)
+}
+
+/// How deep `params.artifacts_below` may look: each level is a directory read per folder.
+const MAX_ARTIFACTS_BELOW: u64 = 4;
+
+/// Folders below an `each` child (whose entries are `entries`) that an artifact rule matches,
+/// looking `depth` levels down. A match ends the descent; checkouts and other volumes are left
+/// alone, as the walk of dev roots does.
+fn artifacts_below<'a>(entries: &[Entry], rules: &[&'a Rule], depth: u64, dev: u64) -> Vec<(PathBuf, &'a Rule, bool)> {
+    let mut out = vec![];
+    let here = names(entries);
+    if depth == 0 || here.iter().any(|n| n == ".git") {
+        return out;
+    }
+    for e in entries {
+        if !e.is_dir || e.is_symlink || e.dev != dev || e.name == ".git" {
+            continue;
+        }
+        let child = read_entries_lite(&e.path);
+        let child_names = names(&child);
+        if child_names.iter().any(|n| n == ".git") {
+            continue;
+        }
+        match rules.iter().find(|r| r.matches_artifact(&e.name, &e.path, &here, &child_names)) {
+            Some(r) => out.push((e.path.clone(), *r, false)),
+            None => out.extend(artifacts_below(&child, rules, depth - 1, dev)),
+        }
+    }
+    out
 }
 
 fn rule_candidates(rule: &Rule) -> Vec<(PathBuf, &Rule, bool)> {
@@ -1161,6 +1230,30 @@ fn build_report(
         kept.push(r);
     }
 
+    // Build output that records the project it was built from (`params.workspace`): link it to
+    // that checkout, or call it orphaned when the project is gone. Checked on every report, as
+    // removing a worktree changes nothing inside the folder.
+    // A `.poo.json` hint left by whoever made the folder says the same, and wins.
+    kept.par_iter_mut().for_each(|raw| {
+        if raw.is_virtual || raw.action == Some(ActionKind::WorktreeRemove) {
+            return;
+        }
+        let Some(rule) = cat.rule(&raw.rule).filter(|r| r.kind != RuleKind::Provider) else { return };
+        if let Some(h) = providers::read_hint(&raw.path) {
+            providers::apply_hint(raw, &h, rule.cost);
+            if h.owner.is_some() {
+                return;
+            }
+        }
+        if rule.param_str("workspace").as_deref() != Some("xcode") {
+            return;
+        }
+        let Some(ws) = providers::xcode_workspace(&raw.path) else { return };
+        providers::note_workspace(raw, &ws);
+        if raw.project.is_none() && !raw.orphan {
+            raw.project = ws.parent().map(Path::to_path_buf);
+        }
+    });
     // Normalize each item's checkout to the project root that holds it.
     for raw in kept.iter_mut() {
         let base = raw.project.clone().or_else(|| (!raw.is_virtual).then(|| raw.path.clone()));
@@ -1358,7 +1451,7 @@ fn build_report(
             tier,
             cost,
             reasons,
-            rebuild: rule.rebuild.clone(),
+            rebuild: raw.meta.get("hint_rebuild").and_then(|v| v.as_str()).map(String::from).or_else(|| rule.rebuild.clone()),
             project: proj_key,
             repo: raw.repo.as_ref().map(|r| r.to_string_lossy().to_string()),
             agent: raw.agent.clone(),
@@ -2316,12 +2409,14 @@ pub fn scan_incremental(cfg: &Config, cat: &Catalog, opts: &ScanOptions) -> Opti
     let globals: Vec<Raw> = candidates
         .par_iter()
         .filter_map(|(path, rule, _)| {
+            // Reuse the old size unless an item appeared inside it since: that one is counted
+            // on its own now (a new DerivedData folder in a tool's cache).
+            let excl: HashSet<PathBuf> = all_claimed.below(path).map(|p| p.to_path_buf()).collect();
             if let Some(old) = old_global.get(path) {
-                if old.rule == rule.id {
+                if old.rule == rule.id && excl.iter().all(|p| known.contains(p)) {
                     return Some(old.clone());
                 }
             }
-            let excl: HashSet<PathBuf> = all_claimed.below(path).map(|p| p.to_path_buf()).collect();
             let (s, children) = ctx.size_path(path, &excl)?;
             Some(Raw { path: path.clone(), name: path_label(path, rule), rule: rule.id.clone(), sized: Some((s, children)), disjoint: true, origin: "global".into(), ..Default::default() })
         })

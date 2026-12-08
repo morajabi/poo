@@ -97,6 +97,11 @@ action = "delete"          # delete | trash | command
   location outside your home folder.
   An exact path in one rule beats the same path produced by another rule's `each`, and a
   path claimed by a more specific rule is subtracted from its parent's size.
+  `params.artifacts_below = 3` on an `each` rule looks up to that many levels below each
+  child for folders an artifact rule recognises (DerivedData a tool keeps per worktree in
+  `~/.cache/<tool>`): each becomes its own item, with its own tier and running-build check,
+  and the child keeps the rest. A child that is itself an artifact takes that rule. Checkouts
+  are not searched.
 - `provider` asks a provider for items. Built-in providers: `git-worktrees`,
   `git-ignored`, `xcode-derived-data`, `simulator-devices`, `simulator-runtimes`,
   `docker`, `homebrew`, `versions`, `exec`. Providers take parameters under `params`.
@@ -107,6 +112,16 @@ Matching extras for any kind:
 
 - `ignored = true` (artifact rules) only matches when git ignores the folder, so
   generic names like `dist` or `build` never hit committed folders.
+- `params.workspace = "xcode"` (artifact rules) reads the project a DerivedData folder
+  was built from (`info.plist`, else the build system's PIF cache), links the item to that
+  checkout, and marks it orphaned, so cold, once the project is gone.
+- A `.poo.json` at a folder's root is a hint from whoever made it:
+  `{"owner": "/abs/worktree", "kind": "xcode-derived-data", "rebuild": "bun run check"}`.
+  poo reads it for every item it finds: `owner` links the item to that checkout and makes it
+  orphaned once the path is gone (`"delete_with_owner": false` keeps it), `rebuild` replaces
+  the rule's text, and `cost` (`rebuild`, `redownload`, `data`) can only raise the rule's.
+  `cache.poo-hint` turns hinted folders no other rule knows into items. Running builds,
+  uncommitted work and the safety floor still decide.
 - `running_apps = ["Google Chrome"]` makes items hot while one of those processes runs.
 - `tier = "review"` forces a tier (for example archives you should look at first).
 - `recommend` is advice shown to people and agents.

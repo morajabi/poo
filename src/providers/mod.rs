@@ -141,29 +141,135 @@ pub fn xcode_derived_data(rule: &Rule) -> Vec<Raw> {
             ..Default::default()
         };
         let info = e.path().join("info.plist");
-        if let Ok(v) = plist::Value::from_file(&info) {
-            let dict = v.as_dictionary();
-            if let Some(ws) = dict.and_then(|d| d.get("WorkspacePath")).and_then(|v| v.as_string()) {
-                let ws_path = PathBuf::from(ws);
-                raw.meta.insert("workspace".into(), Value::String(ws.to_string()));
-                if !ws_path.exists() {
-                    raw.orphan = true;
-                    raw.reasons.push("its Xcode project no longer exists".into());
-                }
-                raw.project = Some(ws_path.parent().map(|p| p.to_path_buf()).unwrap_or(ws_path.clone()));
-                let file = ws_path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
-                raw.name = format!("{} · {}", file, crate::util::tilde(ws_path.parent().unwrap_or(&ws_path)));
-            }
-            if let Some(d) = dict.and_then(|d| d.get("LastAccessedDate")).and_then(|v| v.as_date()) {
-                let t: std::time::SystemTime = d.into();
-                raw.last_used = Some(crate::util::system_time_secs(t));
-            }
-        } else {
+        let plist = plist::Value::from_file(&info).ok();
+        if plist.is_none() {
             raw.meta.insert("stub".into(), Value::Bool(true));
+        }
+        if let Some(d) = plist.as_ref().and_then(|v| v.as_dictionary()).and_then(|d| d.get("LastAccessedDate")).and_then(|v| v.as_date()) {
+            let t: std::time::SystemTime = d.into();
+            raw.last_used = Some(crate::util::system_time_secs(t));
+        }
+        if let Some(ws_path) = xcode_workspace(&e.path()) {
+            note_workspace(&mut raw, &ws_path);
+            raw.project = Some(ws_path.parent().map(|p| p.to_path_buf()).unwrap_or(ws_path.clone()));
+            let file = ws_path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+            raw.name = format!("{} · {}", file, crate::util::tilde(ws_path.parent().unwrap_or(&ws_path)));
         }
         out.push(raw);
     }
     out
+}
+
+/// The Xcode project or workspace a DerivedData folder was built from. Xcode and
+/// `xcodebuild -derivedDataPath` write it to `info.plist` (`WorkspacePath`); without one, the
+/// build system's PIF cache names the workspace it last loaded. None when neither says.
+pub fn xcode_workspace(dir: &Path) -> Option<PathBuf> {
+    let from_plist = plist::Value::from_file(dir.join("info.plist")).ok().and_then(|v| {
+        v.as_dictionary()?.get("WorkspacePath")?.as_string().filter(|s| s.starts_with('/')).map(PathBuf::from)
+    });
+    from_plist.or_else(|| pif_workspace(dir))
+}
+
+/// `Build/Intermediates.noindex/XCBuildData/PIFCache/workspace/*`: JSON with the workspace's
+/// `path`. The newest one wins. An .xcodeproj's own workspace means that project.
+fn pif_workspace(dir: &Path) -> Option<PathBuf> {
+    let pif = dir.join("Build/Intermediates.noindex/XCBuildData/PIFCache/workspace");
+    let mut files: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(&pif)
+        .ok()?
+        .flatten()
+        .filter_map(|e| Some((e.metadata().ok().filter(|m| m.is_file() && m.len() < 8_000_000)?.modified().ok()?, e.path())))
+        .collect();
+    files.sort();
+    files.into_iter().rev().find_map(|(_, f)| {
+        let v: Value = serde_json::from_slice(&std::fs::read(f).ok()?).ok()?;
+        let p = PathBuf::from(v.get("path")?.as_str().filter(|s| s.starts_with('/'))?);
+        match p.parent() {
+            Some(proj) if p.file_name().map_or(false, |n| n == "project.xcworkspace") && proj.extension().map_or(false, |x| x == "xcodeproj") => Some(proj.to_path_buf()),
+            _ => Some(p),
+        }
+    })
+}
+
+/// Records where a DerivedData folder came from, and marks it orphaned when that is gone.
+pub fn note_workspace(raw: &mut Raw, ws: &Path) {
+    raw.meta.insert("workspace".into(), Value::String(ws.to_string_lossy().to_string()));
+    if gone(ws) {
+        raw.orphan = true;
+        raw.reasons.push(format!("its Xcode project {} no longer exists", crate::util::tilde(ws)));
+    }
+}
+
+/// Whether a path is really gone: not found, and not on a volume that is unmounted right now.
+pub fn gone(p: &Path) -> bool {
+    let missing = matches!(std::fs::symlink_metadata(p), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+    let unmounted = p.strip_prefix("/Volumes").ok().and_then(|r| r.components().next()).map_or(false, |v| !Path::new("/Volumes").join(v).exists());
+    missing && !unmounted
+}
+
+/// The hint file a tool or agent leaves at the root of build output it creates.
+pub const HINT_FILE: &str = ".poo.json";
+
+/// What `.poo.json` says about the folder it sits in. A hint informs the tier; it never
+/// overrides running builds, uncommitted work or the safety floor.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Hint {
+    /// The project or worktree this was built for (absolute).
+    pub owner: Option<PathBuf>,
+    /// What it is, in the writer's words (`xcode-derived-data`).
+    pub kind: Option<String>,
+    /// What brings it back.
+    pub rebuild: Option<String>,
+    /// rebuild, redownload or data. A hint cannot make something junk.
+    pub cost: Option<Cost>,
+    /// Orphaned once the owner is gone (default true).
+    pub delete_with_owner: bool,
+}
+
+pub fn read_hint(dir: &Path) -> Option<Hint> {
+    let f = dir.join(HINT_FILE);
+    std::fs::symlink_metadata(&f).ok().filter(|m| m.is_file() && m.len() <= 64 * 1024)?;
+    let v: Value = serde_json::from_slice(&std::fs::read(&f).ok()?).ok()?;
+    let text = |k: &str| v.get(k).and_then(|x| x.as_str()).map(str::trim).filter(|x| !x.is_empty()).map(String::from);
+    Some(Hint {
+        owner: text("owner").map(PathBuf::from).filter(|p| p.is_absolute() && !p.components().any(|c| matches!(c, std::path::Component::ParentDir))),
+        kind: text("kind"),
+        rebuild: text("rebuild"),
+        cost: match text("cost").as_deref() {
+            Some("rebuild") => Some(Cost::Rebuild),
+            Some("redownload") => Some(Cost::Redownload),
+            Some("data") => Some(Cost::Data),
+            _ => None,
+        },
+        delete_with_owner: v.get("delete_with_owner").and_then(|x| x.as_bool()).unwrap_or(true),
+    })
+}
+
+/// Applies a hint to an item: what it is, who owns it, and orphaned once that owner is gone.
+pub fn apply_hint(raw: &mut Raw, h: &Hint, rule_cost: Cost) {
+    raw.meta.insert("hint".into(), Value::Bool(true));
+    if let Some(k) = &h.kind {
+        raw.meta.insert("hint_kind".into(), Value::String(k.clone()));
+    }
+    if let Some(r) = &h.rebuild {
+        raw.meta.insert("hint_rebuild".into(), Value::String(r.clone()));
+    }
+    // Only ever more careful than the rule: data stays data, a hint cannot lower a cost.
+    if let Some(c) = h.cost {
+        let rank = |c: Cost| match c { Cost::None => 0, Cost::Rebuild => 1, Cost::Redownload => 2, Cost::Data => 3 };
+        if rank(c) > rank(raw.cost.unwrap_or(rule_cost)) {
+            raw.cost = Some(c);
+        }
+    }
+    let Some(owner) = &h.owner else { return };
+    raw.meta.insert("owner".into(), Value::String(owner.to_string_lossy().to_string()));
+    if gone(owner) {
+        if h.delete_with_owner {
+            raw.orphan = true;
+            raw.reasons.push(format!("its owner {} no longer exists ({})", crate::util::tilde(owner), HINT_FILE));
+        }
+    } else if raw.project.is_none() {
+        raw.project = Some(owner.clone());
+    }
 }
 
 // ---------------------------------------------------------------------------
