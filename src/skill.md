@@ -216,21 +216,36 @@ poo rules explain <path>    check your rule matches (use a real folder from `poo
 poo mods docs               the full mod format
 ```
 
-## Label build output you create
+## Label what you create
 
-When you or a script you write puts build output somewhere unusual (a custom
-`-derivedDataPath`, `--target-dir` or cache folder, a scratch build dir in `$TMPDIR` or
-`~/.cache/<tool>`), leave a `.poo.json` at its root:
+poo cleans up after agents best when you say what you made. Hints are optional and may go
+stale: poo checks what it can on every scan and never deletes on a hint alone (running
+builds, recent use, uncommitted work and its safety floor still decide).
+
+**Build output** outside the usual places (a custom `-derivedDataPath` or `--target-dir`, a
+scratch build in `~/.cache/<tool>` or `$TMPDIR`): put a `.poo.json` at its root.
 
 ```json
-{"owner": "/abs/path/to/the/worktree", "kind": "xcode-derived-data", "rebuild": "bun run check"}
+{"owner": "/abs/path/to/worktree", "by": "claude", "kind": "xcode-derived-data", "rebuild": "bun run check"}
 ```
 
-`owner` is the project or worktree it was built for; poo links the folder to it and calls
-it orphaned (safe to clean) once that path is gone. Optional: `rebuild` (what brings it
-back), `cost` (`rebuild`, `redownload` or `data`), `"delete_with_owner": false` to keep it
-after the owner goes. A hint only informs poo: running builds, uncommitted work and the
-safety floor still decide. Never put one in a source folder.
+Where poo does not look (`/tmp`, another disk), register it instead: the same object plus
+`"path"`, in `~/.config/poo/hints/<name>.json` (one object or an array). Optional fields:
+`"expires": "2026-12-31"` or `"idle_hours": 24` (safe after), `"keep_until"`, `"keep": true`,
+`"cost": "redownload"` or `"data"`, `"pid"` and `"process"` while a process uses it,
+`"delete_with_owner": false`. Once `owner` is gone, the folder is an orphan.
+
+**Your checkout**: write `$(git rev-parse --git-dir)/poo.json`. It sits outside the working
+tree, so git status stays clean, and it goes when the worktree goes.
+
+```json
+{"by": "claude", "task": "fix login crash", "status": "active", "outputs": ["build/dd"], "keep_paths": ["notes"]}
+```
+
+Set `status` to `done` (or `abandoned`, or `keep`) when your task ends. `outputs` are untracked
+folders of build output you made there; `keep_paths` are untracked files that hold work.
+Rewrite the file when that changes: an `active` nobody rewrote for 3 days is ignored, and
+commits or edits after `done` cancel it.
 
 ## Teach poo the user's setup
 

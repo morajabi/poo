@@ -423,14 +423,14 @@ params.artifacts_below = 3
 # ---------------------------------------------------------------------------
 
 [[rule]]
-id = "cache.poo-hint"
-name = "Build output with a poo hint"
+id = "hint.folder"
+name = "Build output with a .poo.json"
 bucket = "build"
-group = "Hinted build output"
+group = "Declared by agents"
 kind = "artifact"
-# Agents and scripts that put build output somewhere unusual (-derivedDataPath, a tool cache,
-# a lab build folder) leave a .poo.json at its root naming its owner. Specific rules win and
-# read the hint too; this catches the rest. A hint never outranks running builds or the floor.
+# Agents and scripts that put build output somewhere unusual leave a .poo.json at its root
+# naming its owner (see `poo --skill`). Specific rules win and read the hint too; this catches
+# the rest. A hint never outranks running builds, uncommitted work or the safety floor.
 names = ["*"]
 children_all = [".poo.json"]
 children_none = [".git", "Cargo.toml", "package.json", "Package.swift", "CMakeLists.txt", "*.xcodeproj", "*.xcworkspace"]
@@ -440,6 +440,22 @@ warm_days = 14
 tags = ["build-output", "fallback"]
 stacks = ["macos"]
 description = "A folder whose .poo.json says it is build output, and which project or worktree owns it."
+
+[[rule]]
+id = "hint.declared"
+name = "Build output agents declared"
+bucket = "build"
+group = "Declared by agents"
+kind = "provider"
+provider = "hints"
+# Entries in ~/.config/poo/hints/*.json (output anywhere, /tmp included) and `outputs` in a
+# checkout's git-dir poo.json (untracked folders in a worktree). Checked again before cleaning.
+cost = "rebuild"
+rebuild = "Recreated by the tool that made it (see its hint)"
+warm_days = 14
+tags = ["build-output"]
+stacks = ["macos"]
+description = "Build output an agent declared in the hint registry or in its checkout's poo.json."
 
 [[rule]]
 id = "cache.cachedir-tag"

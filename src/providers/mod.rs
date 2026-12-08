@@ -56,6 +56,9 @@ pub struct Raw {
     /// Where it came from: walk, ignored, global, provider, slow, worktree.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub origin: String,
+    /// What a hint left by its maker says (`hints`), read fresh for every report.
+    #[serde(skip)]
+    pub hint: Option<crate::hints::ArtifactHint>,
     /// Sized without its claimed descendants, so nested items are not double counted.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub disjoint: bool,
@@ -204,72 +207,6 @@ pub fn gone(p: &Path) -> bool {
     let missing = matches!(std::fs::symlink_metadata(p), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
     let unmounted = p.strip_prefix("/Volumes").ok().and_then(|r| r.components().next()).map_or(false, |v| !Path::new("/Volumes").join(v).exists());
     missing && !unmounted
-}
-
-/// The hint file a tool or agent leaves at the root of build output it creates.
-pub const HINT_FILE: &str = ".poo.json";
-
-/// What `.poo.json` says about the folder it sits in. A hint informs the tier; it never
-/// overrides running builds, uncommitted work or the safety floor.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Hint {
-    /// The project or worktree this was built for (absolute).
-    pub owner: Option<PathBuf>,
-    /// What it is, in the writer's words (`xcode-derived-data`).
-    pub kind: Option<String>,
-    /// What brings it back.
-    pub rebuild: Option<String>,
-    /// rebuild, redownload or data. A hint cannot make something junk.
-    pub cost: Option<Cost>,
-    /// Orphaned once the owner is gone (default true).
-    pub delete_with_owner: bool,
-}
-
-pub fn read_hint(dir: &Path) -> Option<Hint> {
-    let f = dir.join(HINT_FILE);
-    std::fs::symlink_metadata(&f).ok().filter(|m| m.is_file() && m.len() <= 64 * 1024)?;
-    let v: Value = serde_json::from_slice(&std::fs::read(&f).ok()?).ok()?;
-    let text = |k: &str| v.get(k).and_then(|x| x.as_str()).map(str::trim).filter(|x| !x.is_empty()).map(String::from);
-    Some(Hint {
-        owner: text("owner").map(PathBuf::from).filter(|p| p.is_absolute() && !p.components().any(|c| matches!(c, std::path::Component::ParentDir))),
-        kind: text("kind"),
-        rebuild: text("rebuild"),
-        cost: match text("cost").as_deref() {
-            Some("rebuild") => Some(Cost::Rebuild),
-            Some("redownload") => Some(Cost::Redownload),
-            Some("data") => Some(Cost::Data),
-            _ => None,
-        },
-        delete_with_owner: v.get("delete_with_owner").and_then(|x| x.as_bool()).unwrap_or(true),
-    })
-}
-
-/// Applies a hint to an item: what it is, who owns it, and orphaned once that owner is gone.
-pub fn apply_hint(raw: &mut Raw, h: &Hint, rule_cost: Cost) {
-    raw.meta.insert("hint".into(), Value::Bool(true));
-    if let Some(k) = &h.kind {
-        raw.meta.insert("hint_kind".into(), Value::String(k.clone()));
-    }
-    if let Some(r) = &h.rebuild {
-        raw.meta.insert("hint_rebuild".into(), Value::String(r.clone()));
-    }
-    // Only ever more careful than the rule: data stays data, a hint cannot lower a cost.
-    if let Some(c) = h.cost {
-        let rank = |c: Cost| match c { Cost::None => 0, Cost::Rebuild => 1, Cost::Redownload => 2, Cost::Data => 3 };
-        if rank(c) > rank(raw.cost.unwrap_or(rule_cost)) {
-            raw.cost = Some(c);
-        }
-    }
-    let Some(owner) = &h.owner else { return };
-    raw.meta.insert("owner".into(), Value::String(owner.to_string_lossy().to_string()));
-    if gone(owner) {
-        if h.delete_with_owner {
-            raw.orphan = true;
-            raw.reasons.push(format!("its owner {} no longer exists ({})", crate::util::tilde(owner), HINT_FILE));
-        }
-    } else if raw.project.is_none() {
-        raw.project = Some(owner.clone());
-    }
 }
 
 // ---------------------------------------------------------------------------

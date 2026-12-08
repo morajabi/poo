@@ -127,9 +127,9 @@ fn artifacts_below_generic_locations_are_their_own_items() {
     assert_eq!(d.tier, Tier::Cold, "{:?}", d.reasons);
     assert!(d.reasons.iter().any(|r| r.contains("wt-gone") && r.contains(".poo.json")), "{:?}", d.reasons);
     assert_eq!(d.rebuild.as_deref(), Some("bun run check"));
-    assert_eq!(d.meta.get("hint_kind").and_then(|v| v.as_str()), Some("xcode-derived-data"));
+    assert_eq!(d.meta["hint"]["kind"], "xcode-derived-data");
     let g = at(&lab.join("out-gone")).unwrap_or_else(|| panic!("no item for hinted output:\n{}", dump()));
-    assert_eq!((g.rule.as_str(), g.tier), ("cache.poo-hint", Tier::Cold), "{:?}", g.reasons);
+    assert_eq!((g.rule.as_str(), g.tier), ("hint.folder", Tier::Cold), "{:?}", g.reasons);
     assert_eq!(at(&lab.join("out-data")).unwrap().tier, Tier::Protected, "a hint can say it holds data");
     let j = at(&lab.join("out-junk")).unwrap();
     assert_eq!((j.cost, j.tier), (Cost::Rebuild, Tier::Cold), "a hint cannot make something junk");

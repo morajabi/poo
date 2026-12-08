@@ -207,7 +207,7 @@ matches = false
 note = "a source folder never matches, even when tagged"
 
 [[fixture]]
-rule = "cache.poo-hint"
+rule = "hint.folder"
 name = "8a558d94-ios"
 parent = ["8a558d94-macos"]
 children = [".poo.json", "Logs", "SourcePackages"]
@@ -216,7 +216,7 @@ matches = true
 note = "DerivedData still resolving packages, labelled by the script that made it"
 
 [[fixture]]
-rule = "cache.poo-hint"
+rule = "hint.folder"
 name = "app"
 parent = []
 children = [".poo.json", "package.json", "src"]
@@ -225,7 +225,7 @@ matches = false
 note = "a source folder never matches, even with a hint"
 
 [[fixture]]
-rule = "cache.poo-hint"
+rule = "hint.folder"
 name = "out"
 parent = ["Makefile"]
 children = ["bin", "obj"]

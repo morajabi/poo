@@ -115,13 +115,7 @@ Matching extras for any kind:
 - `params.workspace = "xcode"` (artifact rules) reads the project a DerivedData folder
   was built from (`info.plist`, else the build system's PIF cache), links the item to that
   checkout, and marks it orphaned, so cold, once the project is gone.
-- A `.poo.json` at a folder's root is a hint from whoever made it:
-  `{"owner": "/abs/worktree", "kind": "xcode-derived-data", "rebuild": "bun run check"}`.
-  poo reads it for every item it finds: `owner` links the item to that checkout and makes it
-  orphaned once the path is gone (`"delete_with_owner": false` keeps it), `rebuild` replaces
-  the rule's text, and `cost` (`rebuild`, `redownload`, `data`) can only raise the rule's.
-  `cache.poo-hint` turns hinted folders no other rule knows into items. Running builds,
-  uncommitted work and the safety floor still decide.
+- Hints from agents and tools are read on every scan; see [Hints](#hints).
 - `running_apps = ["Google Chrome"]` makes items hot while one of those processes runs.
 - `tier = "review"` forces a tier (for example archives you should look at first).
 - `recommend` is advice shown to people and agents.
@@ -186,6 +180,37 @@ Every item carries `risks`. Each risk names the mode that may clean it anyway:
 
 Status labels people see: junk, unused (cold), idle, in use (warm), active now (hot), check
 first (review), kept (protected).
+
+## Hints
+
+Agents and scripts can tell poo what they made. A hint informs; it never decides alone.
+poo re-checks what it can on every scan and again before cleaning. A hint that asks for more
+care is taken as is. One that allows less only shortens a wait: running builds, recent use,
+an open agent or editor, uncommitted or unpushed work, `[safety]` and the floor still decide.
+
+| where | what |
+| --- | --- |
+| `.poo.json` in a folder | that folder is build output (rule `hint.folder` when no specific rule knows it) |
+| `~/.config/poo/hints/*.json` | the same with a `path`, one object or an array, for places poo does not walk (rule `hint.declared`) |
+| `poo.json` in a checkout's git dir | the agent working there, its task's status, and untracked `outputs` |
+
+Artifact fields: `owner` (absolute path of the project or worktree; gone means orphaned
+unless `"delete_with_owner": false`), `kind`, `by`, `session`, `rebuild` (shown instead of the
+rule's), `cost` (`rebuild`, `redownload` or `data`; only ever raises the rule's), `pid` and
+`process` (hot while that process runs under that name), `expires` (ISO 8601 or unix seconds:
+cold after), `idle_hours` (cold once unused that long), `keep_until` (warm until), `keep`
+(review first). A registry entry whose path is gone is ignored; a checkout is never taken.
+
+Checkout fields: `by`, `session`, `task`, `pr`, `pid` and `process` (an agent present while it
+runs), `status` (`active`: an agent is present, ignored after 72 hours without a rewrite or
+once its `pid` is gone; `done` or `abandoned`: skips `landed_idle_hours` and
+`worktree_idle_hours`, cancelled by any commit or edit after it; `keep`: review), `outputs`
+(paths inside the checkout; each becomes an item, and is not uncommitted work, only while it
+exists, is not a symlink, holds no checkout and git tracks nothing in it; a string or
+`{"path", "kind", "rebuild", "cost"}`), `keep_paths` (untracked paths that hold work; the
+checkout goes to review while one exists).
+
+`poo rules explain <path>` shows the hints poo read for a path.
 
 ## Backups
 
