@@ -39,10 +39,10 @@ struct CleanConfirmView: View {
     private var title: String {
         if let areas {
             let names = Set((plan?.items ?? []).filter { areas.contains(AreaSummary.key($0)) }.map(\.group)).sorted()
-            let what = names.count == 1 ? names[0] : names.count == 2 ? "\(names[0]) and \(names[1])" : "\(areas.count) areas"
-            return "\(plan?.name ?? "Not in use") · \(what)"
+            let what = names.count == 1 ? names[0] : names.count == 2 ? String(localized: "\(names[0]) and \(names[1])") : String(localized: "\(areas.count) areas")
+            return "\(plan?.name ?? String(localized: "Not in use")) · \(what)"
         }
-        return bucket.flatMap { b in store.report?.buckets.first { $0.id == b }?.name }.map { "\(plan?.name ?? "Not in use") · \($0)" } ?? plan?.name ?? "Clean selected items"
+        return bucket.flatMap { b in store.report?.buckets.first { $0.id == b }?.name }.map { "\(plan?.name ?? String(localized: "Not in use")) · \($0)" } ?? plan?.name ?? String(localized: "Clean selected items")
     }
 
     var body: some View {
@@ -163,9 +163,9 @@ struct WhatHappensView: View {
     /// "Deleted permanently; comes back with: cargo build" → "Rebuild: cargo build"
     static func short(_ d: String) -> String {
         for p in ["Deleted permanently; comes back with: ", "Deleted permanently; rebuild with "] where d.hasPrefix(p) {
-            return "Rebuild: " + d.dropFirst(p.count)
+            return String(localized: "Rebuild: \(String(d.dropFirst(p.count)))")
         }
-        return d == "Deleted permanently" ? "Nothing to rebuild" : d
+        return d == "Deleted permanently" ? String(localized: "Nothing to rebuild") : d
     }
 
     var body: some View {
@@ -259,10 +259,10 @@ enum SafeguardSummary {
     }
 
     static func title(for item: Item, count: Int) -> String {
-        if item.isWorktree { return Fmt.count(count, "worktree") }
+        if item.isWorktree { return Fmt.worktrees(count) }
         // The same names as the overview's areas: "Rust build output", not just "Rust".
         let name = AreaSummary.title(bucket: item.bucket, group: item.group)
-        return count == 1 ? name : "\(name) · \(count) items"
+        return count == 1 ? name : String(localized: "\(name) · \(count) items")
     }
 
     /// Drops per-item counts ("Backs up 3 files" -> "Backs up files") so items group together.

@@ -94,5 +94,10 @@ To try rule edits without rebuilding, point an installed poo at your checkout:
 - `src/` is the Rust engine and CLI, `app/` the SwiftUI app (it only talks to the CLI).
 - Test against real disks read-only (`POO_HOME=$(mktemp -d) cargo run --release -- scan`);
   deletion tests build a sandbox in `$TMPDIR` and pass `--root`.
+- App text is localized (de, es, fr, it, ja, ko, pt-BR, ru, zh-Hans, zh-Hant). Write UI text as
+  `Text("...")`, or `String(localized: "...")` when it is built as a `String`. Counts get one
+  plural key (`"\(n) items"`), never `item\(n == 1 ? "" : "s")`. After changing text, run
+  `scripts/sync-strings.sh` and translate the new entries in `app/Resources/Localizable.xcstrings`;
+  `scripts/check-strings.py` (in CI) fails on a missing translation or placeholder.
 - Commit messages are lowercase and scoped: `rules: ...`, `cli: ...`, `app: ...`.
 - The safety floor (`src/clean.rs::floor_check`) is never loosened from a mod or config.
