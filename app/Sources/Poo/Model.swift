@@ -7,6 +7,19 @@ enum Tier: String, Codable, CaseIterable, Identifiable {
     case junk, cold, idle, warm, hot, review, protected
     var id: String { rawValue }
 
+    /// The CLI's status word (`poo ls --tier`), for agent prompts, which stay English.
+    var cliWord: String {
+        switch self {
+        case .junk: return "junk"
+        case .cold: return "unused"
+        case .idle: return "idle"
+        case .warm: return "in-use"
+        case .hot: return "active-now"
+        case .review: return "check-first"
+        case .protected: return "kept"
+        }
+    }
+
     var label: String {
         switch self {
         case .junk: return String(localized: "Junk")
@@ -713,6 +726,14 @@ enum Fmt {
         f.unitsStyle = .abbreviated
         return f
     }()
+
+    /// English "3 days ago", for agent prompts.
+    static func agoEnglish(_ date: Date?) -> String {
+        guard let date else { return "unknown" }
+        let f = RelativeDateTimeFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        return f.localizedString(for: date, relativeTo: Date())
+    }
 
     static func ago(_ date: Date?) -> String {
         guard let date else { return "–" }

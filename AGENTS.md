@@ -18,5 +18,6 @@
   `Text("...")`, or `String(localized: "...")` when it is built as a `String`. Counts get one
   plural key (`"\(n) items"`), never `item\(n == 1 ? "" : "s")`. After changing text, run
   `scripts/sync-strings.sh` and translate the new entries in `app/Resources/Localizable.xcstrings`;
-  `scripts/check-strings.py` (in CI) fails on a missing translation or placeholder.
+  `scripts/check-strings.py` (in CI) fails on a missing translation or placeholder, and CI fails
+  when the catalog is out of sync with the code.
 - Commit messages are lowercase and scoped: `rules: ...`, `cli: ...`, `app: ...`.

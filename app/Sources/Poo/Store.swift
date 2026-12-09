@@ -723,7 +723,7 @@ final class Store {
         guard let r = report else { return "Help me review my disk use with poo (run `poo overview`)." }
         let outro = "\n\nUse `poo show <id>` for details and look at the folders yourself. Tell me what each one really is and what's safe to clean. Don't delete anything; I'll clean through Poo after reviewing."
         func line(_ i: Item) -> String {
-            "- \(Fmt.bytes(i.total_bytes)) \(i.name) [\(i.tier.label.lowercased())] \(Fmt.tilde(i.path)): \(i.reasons.joined(separator: "; ")) (poo id \(i.id))"
+            "- \(Fmt.bytes(i.total_bytes)) \(i.name) [\(i.tier.cliWord)] \(Fmt.tilde(i.path)): \(i.reasons.joined(separator: "; ")) (poo id \(i.id))"
         }
         if target.hasPrefix("items:") {
             let ids = Set(target.dropFirst(6).split(separator: ",").map(String.init))
@@ -733,7 +733,7 @@ final class Store {
         if target == "projects" {
             let ps = r.projects.sorted { $0.artifact_bytes > $1.artifact_bytes }.prefix(60)
             return "poo, my disk-space tool, found these projects with build output and caches. Help me decide which I still need.\n\n" + ps.map { p in
-                "- \(Fmt.bytes(p.artifact_bytes)) \(p.name) (\(Fmt.tilde(p.path))) \(p.kind), \(p.status), last active \(Fmt.ago(p.last_activity.map { Date(timeIntervalSince1970: TimeInterval($0)) })), stacks: \(p.stacks.joined(separator: ", "))"
+                "- \(Fmt.bytes(p.artifact_bytes)) \(p.name) (\(Fmt.tilde(p.path))) \(p.kind), \(p.status), last active \(Fmt.agoEnglish(p.last_activity.map { Date(timeIntervalSince1970: TimeInterval($0)) })), stacks: \(p.stacks.joined(separator: ", "))"
             }.joined(separator: "\n") + outro
         }
         if target == "worktrees" {

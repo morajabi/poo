@@ -6,11 +6,26 @@ import json, re, sys, pathlib
 
 CATALOG = pathlib.Path(__file__).resolve().parent.parent / "app/Resources/Localizable.xcstrings"
 LANGS = ["de", "es", "fr", "it", "ja", "ko", "pt-BR", "ru", "zh-Hans", "zh-Hant"]
-SPEC = re.compile(r"%(?:(\d+)\$)?(?:#@\w+@|l{0,2}[dui@fsc]|%)")
+# %, an optional position (1$), flags, width and precision, then a length and conversion, or a
+# plural substitution (%#@name@).
+SPEC = re.compile(r"%(?:(\d+)\$)?(?:#@\w+@|[-+ 0']*\d*(?:\.\d+)?(l{0,2}[duixXfFeEgGsc@]|%))")
 
 def specs(s):
-    out = [m.group(0) for m in SPEC.finditer(s)]
-    return sorted(re.sub(r"%\d+\$", "%", x) for x in out if x != "%%")
+    """Argument position -> conversion, so a translation that reorders arguments must say so
+    with positions (%2$@), and one that swaps types or drops a value fails."""
+    out, seq = {}, 0
+    for m in SPEC.finditer(s):
+        tok = m.group(0)
+        if tok.endswith("%") and m.group(2) == "%":
+            continue
+        if m.group(1):
+            idx = int(m.group(1))
+        else:
+            seq += 1
+            idx = seq
+        conv = m.group(2) if m.group(2) else re.sub(r"^%(\d+\$)?", "%", tok)
+        out[idx] = conv
+    return out
 
 def values(loc):
     if "stringUnit" in loc:

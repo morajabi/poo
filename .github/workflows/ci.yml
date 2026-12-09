@@ -61,8 +61,8 @@ jobs:
         run: cargo run --quiet -- mods validate --text
       - run: swift build --package-path app
       - run: swift test --package-path app
-      - name: every UI string is translated, with its placeholders
-        run: python3 scripts/check-strings.py
+      - name: every UI string is in the catalog, translated, with its placeholders
+        run: scripts/sync-strings.sh && git diff --exit-code app/Resources/Localizable.xcstrings
       - name: release scripts parse
         run: for f in scripts/*.sh; do bash -n "$f"; done && sh -n install.sh
 
