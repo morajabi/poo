@@ -473,10 +473,10 @@ fn rule_with_provider<'a>(cat: &'a Catalog, provider: &str) -> Vec<&'a Rule> {
         .collect()
 }
 
-/// `POO_ISOLATED=1`, for tests: a scan reads only below `$HOME` and runs no tools. Providers
-/// other than git find nothing, and neither do path rules outside `$HOME`, so tests do not
-/// depend on (or wait for) what the machine has installed. It only narrows what a scan
-/// finds; nothing about cleaning changes.
+/// `POO_ISOLATED=1`, for tests: a scan runs no tools. Providers other than git find nothing,
+/// and neither do path rules outside `$HOME`, so tests do not depend on (or wait for) what
+/// the machine has installed. Configured roots and worktree homes are still walked. It only
+/// narrows what a scan finds; nothing about cleaning changes, and its index is kept apart.
 pub fn isolated() -> bool {
     std::env::var_os("POO_ISOLATED").is_some()
 }
@@ -1958,6 +1958,8 @@ fn fingerprint_parts(cfg: &Config, cat: &Catalog, roots: &[PathBuf]) -> std::col
         ("depth", serde_json::json!(cfg.scan.max_depth)),
         ("exclude", serde_json::json!(cfg.scan.exclude)),
         ("backup", serde_json::json!(cfg.backup.config_files)),
+        // An isolated scan finds less; it must not seed a normal scan's index, or the reverse.
+        ("isolated", serde_json::json!(isolated())),
     ];
     parts.into_iter().map(|(k, v)| (k.to_string(), crate::util::short_hash(&v.to_string()))).collect()
 }
