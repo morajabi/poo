@@ -395,3 +395,92 @@ mod tests {
         assert_eq!(h.keep_paths, vec![k.join("notes")]);
     }
 }
+
+/// Fields `poo hint` sets. Absent ones keep what the file already says.
+#[derive(Default)]
+pub struct Write {
+    pub fields: serde_json::Map<String, Value>,
+    pub outputs: Vec<String>,
+    pub keep_paths: Vec<String>,
+}
+
+/// Merges `w` into the JSON object at `f` (creating it), writing atomically. Returns the object.
+fn merge_into(f: &Path, w: &Write) -> Result<Value, String> {
+    let mut obj = read_json(f).and_then(|(v, _)| v.as_object().cloned()).unwrap_or_default();
+    for (k, v) in &w.fields {
+        if v.is_null() {
+            obj.remove(k);
+        } else {
+            obj.insert(k.clone(), v.clone());
+        }
+    }
+    for (key, add) in [("outputs", &w.outputs), ("keep_paths", &w.keep_paths)] {
+        if add.is_empty() {
+            continue;
+        }
+        let mut list: Vec<Value> = obj.get(key).and_then(|v| v.as_array().cloned()).unwrap_or_default();
+        for a in add {
+            if !list.iter().any(|x| x.as_str() == Some(a) || x["path"].as_str() == Some(a)) {
+                list.push(Value::String(a.clone()));
+            }
+        }
+        obj.insert(key.into(), Value::Array(list));
+    }
+    let v = Value::Object(obj);
+    if let Some(d) = f.parent() {
+        std::fs::create_dir_all(d).map_err(|e| format!("{}: {}", d.display(), e))?;
+    }
+    let tmp = f.with_extension(format!("json.{}", std::process::id()));
+    std::fs::write(&tmp, serde_json::to_vec_pretty(&v).unwrap_or_default()).map_err(|e| format!("{}: {}", tmp.display(), e))?;
+    std::fs::rename(&tmp, f).map_err(|e| format!("{}: {}", f.display(), e))?;
+    Ok(v)
+}
+
+/// Writes an artifact hint: `.poo.json` in the folder, or a registry entry for it.
+/// A checkout is never build output, so its root is refused.
+pub fn write_artifact(dir: &Path, w: &mut Write, registry: bool) -> Result<(PathBuf, Value), String> {
+    let dir = std::fs::canonicalize(dir).map_err(|e| format!("{}: {}", dir.display(), e))?;
+    if !dir.is_dir() {
+        return Err(format!("{} is not a folder", dir.display()));
+    }
+    if dir.join(".git").exists() {
+        return Err(format!("{} is a checkout, not build output; use --checkout", dir.display()));
+    }
+    if dir == crate::util::home() || dir.parent().is_none() {
+        return Err(format!("{} is too broad to be build output", dir.display()));
+    }
+    let f = if registry {
+        w.fields.insert("path".into(), Value::String(dir.to_string_lossy().into()));
+        let slug: String = dir.to_string_lossy().trim_start_matches('/').chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '.' { c } else { '_' }).collect();
+        registry_dir().join(format!("{}.json", &slug[slug.len().saturating_sub(180)..]))
+    } else {
+        dir.join(FOLDER_HINT)
+    };
+    let v = merge_into(&f, w)?;
+    Ok((f, v))
+}
+
+/// Writes the checkout hint in the git dir of the checkout holding `dir`.
+pub fn write_checkout(dir: &Path, w: &mut Write) -> Result<(PathBuf, PathBuf, Value), String> {
+    let dir = std::fs::canonicalize(dir).map_err(|e| format!("{}: {}", dir.display(), e))?;
+    let checkout = dir.ancestors().find(|a| a.join(".git").exists()).ok_or_else(|| format!("{} is not inside a git checkout", dir.display()))?.to_path_buf();
+    let gd = crate::providers::git::git_dir(&checkout).ok_or("its git dir could not be found")?;
+    if let Some(s) = w.fields.get("status").and_then(|s| s.as_str()) {
+        if !["active", "done", "abandoned", "keep"].contains(&s) {
+            return Err(format!("status is active, done, abandoned or keep, not {}", s));
+        }
+    }
+    // Stored relative to the checkout, so they still hold if it moves.
+    for list in [&mut w.outputs, &mut w.keep_paths] {
+        for p in list.iter_mut() {
+            let abs = if Path::new(p.as_str()).is_absolute() { PathBuf::from(&*p) } else { dir.join(&*p) };
+            let rel = abs.strip_prefix(&checkout).map(Path::to_path_buf).unwrap_or_default();
+            if rel.as_os_str().is_empty() || rel.components().any(|c| !matches!(c, Component::Normal(_))) || rel.starts_with(".git") {
+                return Err(format!("{} is not a path inside {}", p, checkout.display()));
+            }
+            *p = rel.to_string_lossy().into_owned();
+        }
+    }
+    let v = merge_into(&gd.join(CHECKOUT_HINT), w)?;
+    Ok((checkout, gd.join(CHECKOUT_HINT), v))
+}

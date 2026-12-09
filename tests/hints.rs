@@ -188,5 +188,17 @@ fn hints_inform_but_never_decide_alone() {
     let err = poo::clean::admit(&out, &cat, &o, &[]).unwrap_err();
     assert!(err.contains("git tracks"), "{}", err);
 
+    // `poo hint` writes the same files: it merges, stores outputs relative, refuses a checkout.
+    let mut w = poo::hints::Write { outputs: vec![done.join("out2").to_string_lossy().into()], ..Default::default() };
+    w.fields.insert("status".into(), "active".into());
+    let (_, f, v) = poo::hints::write_checkout(&done.join("src"), &mut w).unwrap();
+    assert_eq!(f, admin("wt-done"));
+    assert_eq!((v["status"].as_str(), v["by"].as_str()), (Some("active"), Some("claude")));
+    assert_eq!(v["outputs"], serde_json::json!(["out", "src", "out2"]));
+    assert!(poo::hints::write_artifact(&done, &mut Default::default(), false).is_err());
+    let (f, v) = poo::hints::write_artifact(&scratch.join("fresh"), &mut Default::default(), true).unwrap();
+    assert!(f.starts_with(poo_home.join("config/hints")));
+    assert_eq!(v["path"].as_str(), scratch.join("fresh").to_str());
+
     let _ = std::fs::remove_dir_all(&base);
 }

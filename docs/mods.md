@@ -210,7 +210,9 @@ exists, is not a symlink, holds no checkout and git tracks nothing in it; a stri
 `{"path", "kind", "rebuild", "cost"}`), `keep_paths` (untracked paths that hold work; the
 checkout goes to review while one exists).
 
-`poo rules explain <path>` shows the hints poo read for a path.
+`poo hint <folder> --owner <checkout> --rebuild "<command>"` writes a `.poo.json` (`--registry`
+for the registry), and `poo hint --checkout --status done` the checkout hint; both merge into
+what is there. `poo rules explain <path>` shows the hints poo read for a path.
 
 ## Backups
 

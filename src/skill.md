@@ -222,6 +222,8 @@ poo cleans up after agents best when you say what you made. Hints are optional a
 stale: poo checks what it can on every scan and never deletes on a hint alone (running
 builds, recent use, uncommitted work and its safety floor still decide).
 
+`poo hint` writes these files for you (`poo hint --help`); the JSON below is what it writes.
+
 **Build output** outside the usual places (a custom `-derivedDataPath` or `--target-dir`, a
 scratch build in `~/.cache/<tool>` or `$TMPDIR`): put a `.poo.json` at its root.
 
@@ -242,6 +244,7 @@ tree, so git status stays clean, and it goes when the worktree goes.
 {"by": "claude", "task": "fix login crash", "status": "active", "outputs": ["build/dd"], "keep_paths": ["notes"]}
 ```
 
+Or: `poo hint --checkout --by claude --task "fix login crash" --status active --output build/dd`.
 Set `status` to `done` (or `abandoned`, or `keep`) when your task ends. `outputs` are untracked
 folders of build output you made there; `keep_paths` are untracked files that hold work.
 Rewrite the file when that changes: an `active` nobody rewrote for 3 days is ignored, and
