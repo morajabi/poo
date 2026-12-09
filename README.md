@@ -130,6 +130,8 @@ Schedules and the low-disk guard stop at `idle` by default. Nothing automatic ev
   `poo backups restore <id> --to <folder>` puts its files into the recreated checkout.
 - poo skips projects with a running build or agent, never deletes through a symlink or
   outside your home and temp folders, and never touches `.ssh`, Keychains or iCloud Drive.
+  The one exception is a root you added on an external drive (`poo roots add
+  /Volumes/SSD/dev`): build output and dependencies inside it clean as they do in home.
 - Every clean is logged (`poo history`).
 - No account. Error reports are off unless you turn them on, and never include paths or names.
 
