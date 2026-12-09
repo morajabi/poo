@@ -208,7 +208,7 @@ struct BucketRow: View {
                 .focused($editing)
                 .onSubmit(rename)
                 .onChange(of: editing) { _, now in if !now { rename() } }
-                .accessibilityLabel("Name of \(bucket.name)")
+                .accessibilityLabel("Name of \(bucket.displayName)")
             Spacer(minLength: 8)
             ColorPicker("", selection: $color, supportsOpacity: false)
                 .labelsHidden()
@@ -314,7 +314,7 @@ struct RuleSettings: View {
                     Picker("Bucket", selection: Binding(get: { r.bucket }, set: { b in
                         Task { await store.editRules(["rules", "set", r.id, "bucket=\"\(b)\""], where: { $0.id == r.id }) { $0.bucket = b } }
                     })) {
-                        ForEach(store.catalog?.buckets ?? []) { b in Text(b.name).tag(b.id) }
+                        ForEach(store.catalog?.buckets ?? []) { b in Text(b.displayName).tag(b.id) }
                     }
                     .labelsHidden()
                     .scaledControlSize(.small)

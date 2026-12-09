@@ -40,9 +40,9 @@ struct CleanConfirmView: View {
         if let areas {
             let names = Set((plan?.items ?? []).filter { areas.contains(AreaSummary.key($0)) }.map(\.group)).sorted()
             let what = names.count == 1 ? names[0] : names.count == 2 ? String(localized: "\(names[0]) and \(names[1])") : String(localized: "\(areas.count) areas")
-            return "\(plan?.name ?? String(localized: "Not in use")) · \(what)"
+            return "\(plan?.displayName ?? String(localized: "Not in use")) · \(what)"
         }
-        return bucket.flatMap { b in store.report?.buckets.first { $0.id == b }?.name }.map { "\(plan?.name ?? String(localized: "Not in use")) · \($0)" } ?? plan?.name ?? String(localized: "Clean selected items")
+        return bucket.flatMap { b in store.report?.buckets.first { $0.id == b }?.displayName }.map { "\(plan?.displayName ?? String(localized: "Not in use")) · \($0)" } ?? plan?.displayName ?? String(localized: "Clean selected items")
     }
 
     var body: some View {
@@ -62,7 +62,7 @@ struct CleanConfirmView: View {
         let total = allowed.reduce(0) { $0 + $1.total_bytes }
         return VStack(alignment: .leading, spacing: 12) {
             Text(title).textStyle(.title3, weight: .semibold)
-            if let d = plan?.description {
+            if let d = plan?.displayDescription {
                 Text(d).textStyle(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if loading && items == nil {

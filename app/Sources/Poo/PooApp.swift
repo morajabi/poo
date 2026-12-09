@@ -113,7 +113,7 @@ struct PooApp: App {
                 Divider()
                 Menu("Bigger Cleanups") {
                     ForEach(store.report?.plans.filter { $0.id != "stale" && $0.id != "emergency" } ?? []) { p in
-                        Button("\(p.name) · \(Fmt.bytes(p.bytes))…") { nav.review(plan: p.id); delegate.show("main", title: "Poo") }
+                        Button("\(p.displayName) · \(Fmt.bytes(p.bytes))…") { nav.review(plan: p.id); delegate.show("main", title: "Poo") }
                             .disabled(p.count == 0)
                     }
                     Divider()

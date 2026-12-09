@@ -26,7 +26,7 @@ struct MainWindow: View {
                 Section("Buckets") {
                     ForEach(store.report?.visibleBuckets.sorted { $0.bytes > $1.bytes } ?? []) { b in
                         HStack {
-                            Label(b.name, systemImage: b.symbol)
+                            Label(b.displayName, systemImage: b.symbol)
                                 .textStyle(.body)
                                 .foregroundStyle(.primary)
                             Spacer()

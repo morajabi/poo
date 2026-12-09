@@ -365,7 +365,7 @@ struct MenuBucketRow: View {
                         .foregroundStyle(bucket.swiftColor)
                         .frame(width: 20)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(bucket.name)
+                        Text(bucket.displayName)
                             .fixedSize(horizontal: false, vertical: true)
                         Text(unused > 0 && onClean == nil ? String(localized: "\(Fmt.bytes(bucket.bytes)) · \(Fmt.bytes(unused)) not in use") : Fmt.bytes(bucket.bytes))
                             .textStyle(.caption)
@@ -382,7 +382,7 @@ struct MenuBucketRow: View {
                 Button("Clean \(Fmt.bytes(unused))", action: onClean)
                     .scaledControlSize(.small)
                     .fixedSize()
-                    .help("Clean what's not in use in \(bucket.name) now")
+                    .help("Clean what's not in use in \(bucket.displayName) now")
             }
         }
         .padding(.horizontal, 9)

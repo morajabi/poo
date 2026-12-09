@@ -334,7 +334,7 @@ struct AreaRankRow: View {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         Text(area.group).fontWeight(.medium).lineLimit(1)
-                        Text(area.bucket.name).foregroundStyle(.secondary).lineLimit(1)
+                        Text(area.bucket.displayName).foregroundStyle(.secondary).lineLimit(1)
                     }
                     Text(area.note)
                         .textStyle(.caption)

@@ -159,7 +159,7 @@ struct SafetyListSection: View {
                     Button("Folder…") { pickFolder() }
                     Menu("Bucket") {
                         ForEach(store.catalog?.buckets ?? []) { b in
-                            Button(b.name) { Task { await store.setSafety("bucket:\(b.id)", list) } }
+                            Button(b.displayName) { Task { await store.setSafety("bucket:\(b.id)", list) } }
                         }
                     }
                 } label: {
@@ -205,7 +205,7 @@ struct SafetyListSection: View {
     /// "Bucket: Models", "Rule: Xcode DerivedData", or the path.
     private func display(_ e: String) -> String {
         if let id = e.stripping("bucket:") {
-            return String(localized: "Bucket: \(store.catalog?.buckets.first { $0.id == id }?.name ?? id)")
+            return String(localized: "Bucket: \(store.catalog?.buckets.first { $0.id == id }?.displayName ?? id)")
         }
         if let id = e.stripping("rule:") {
             return String(localized: "Rule: \(store.catalog?.rules.first { $0.id == id }?.name ?? id)")

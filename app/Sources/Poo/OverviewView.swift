@@ -80,7 +80,7 @@ struct OverviewView: View {
                     Button("Clean \(Fmt.bytes(stale?.bytes ?? 0))…") { nav.review(plan: "stale") }
                         .buttonStyle(.borderedProminent)
                         .disabled(store.busy)
-                        .help(stale?.description ?? "")
+                        .help(stale?.displayDescription ?? "")
                 } else {
                     Label("Nothing to clean", systemImage: "checkmark.circle")
                         .foregroundStyle(.secondary)
@@ -139,7 +139,7 @@ struct OverviewView: View {
     private func plansMenu(_ r: Report) -> some View {
         Menu("More plans") {
             ForEach(r.plans.filter { $0.id != "stale" && $0.id != "emergency" }) { p in
-                Button("\(p.name) · \(Fmt.bytes(p.bytes))…") { nav.review(plan: p.id) }
+                Button("\(p.displayName) · \(Fmt.bytes(p.bytes))…") { nav.review(plan: p.id) }
                     .disabled(p.count == 0)
             }
             Menu("Emergency: free up to…") {
@@ -300,7 +300,7 @@ struct AreaRow: View {
             Text(area.group)
                 .lineLimit(1)
                 .frame(width: 190, alignment: .leading)
-            Text(area.bucket.name)
+            Text(area.bucket.displayName)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .frame(width: 170, alignment: .leading)

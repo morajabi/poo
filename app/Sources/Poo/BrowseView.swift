@@ -68,7 +68,7 @@ struct BrowseView: View {
         }
         .topBar { filterBar(bucket: bucket) }
         .searchable(text: $nav.browse.query, placement: .toolbar, prompt: "Name or path")
-        .navigationTitle(lockedBucket != nil ? (bucket?.name ?? String(localized: "Bucket")) : String(localized: "Browse"))
+        .navigationTitle(lockedBucket != nil ? (bucket?.displayName ?? String(localized: "Bucket")) : String(localized: "Browse"))
         .freshSubtitle(subtitle(groups))
         .toolbar {
             ToolbarItemGroup(placement: .automatic) {
@@ -228,14 +228,14 @@ struct BrowseView: View {
                 )) {
                     Text("All buckets").tag(String?.none)
                     Divider()
-                    ForEach(store.report?.visibleBuckets ?? []) { b in Text(b.name).tag(String?.some(b.id)) }
+                    ForEach(store.report?.visibleBuckets ?? []) { b in Text(b.displayName).tag(String?.some(b.id)) }
                 }
                 .labelsHidden()
                 .scaledControlSize(.small)
                 .fixedSize()
             } else if let bucket {
-                Text(bucket.description).textStyle(.caption).foregroundStyle(.secondary).lineLimit(1)
-                    .help(bucket.description)
+                Text(bucket.displayDescription).textStyle(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    .help(bucket.displayDescription)
             }
             if let g = nav.browse.group {
                 Button { nav.browse.group = nil } label: {
@@ -299,7 +299,7 @@ struct BrowseView: View {
             out = order.map { k in
                 let its = acc[k]!
                 let b = buckets[its[0].bucket]
-                return make(k, its[0].group, b?.name, b?.symbol, b.map(\.swiftColor), its)
+                return make(k, its[0].group, b?.displayName, b?.symbol, b.map(\.swiftColor), its)
             }
         case .project:
             var order: [String] = []

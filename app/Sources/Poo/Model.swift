@@ -112,6 +112,13 @@ struct GroupSummary: Codable, Hashable, Identifiable {
     var id: String { name }
 }
 
+/// Bucket and plan names and descriptions from the built-in mod (rules/core/*.toml), translated
+/// at display time from app/Resources/Core.xcstrings, keyed by the English text the CLI reports.
+/// A renamed bucket, a mod's own text or wording newer than the catalog shows as the CLI gave it.
+func localizedCoreText(_ text: String, bundle: Bundle = .main) -> String {
+    bundle.localizedString(forKey: text, value: text, table: "Core")
+}
+
 struct BucketSummary: Codable, Hashable, Identifiable {
     var id: String
     var name: String
@@ -125,6 +132,8 @@ struct BucketSummary: Codable, Hashable, Identifiable {
     var tiers: [String: UInt64]
     var groups: [GroupSummary]
 
+    var displayName: String { localizedCoreText(name) }
+    var displayDescription: String { localizedCoreText(description) }
     var swiftColor: Color { Color(hex: color) }
     func bytes(for tier: Tier) -> UInt64 { tiers[tier.rawValue] ?? 0 }
     func bytes(for status: ItemStatus) -> UInt64 { status.tiers.reduce(0) { $0 + bytes(for: $1) } }
@@ -138,6 +147,9 @@ struct PlanSummary: Codable, Hashable, Identifiable {
     var bytes: UInt64
     var count: Int
     var target_bytes: UInt64?
+
+    var displayName: String { localizedCoreText(name) }
+    var displayDescription: String { localizedCoreText(description) }
 }
 
 struct ItemAction: Codable, Hashable {
@@ -404,6 +416,9 @@ struct PlanResult: Codable {
     var count: Int
     var target_bytes: UInt64?
     var items: [Item]
+
+    var displayName: String { localizedCoreText(name) }
+    var displayDescription: String { localizedCoreText(description) }
 }
 
 struct CatalogBucket: Codable, Identifiable, Hashable {
@@ -415,6 +430,8 @@ struct CatalogBucket: Codable, Identifiable, Hashable {
     var description: String
     var hidden: Bool
     var source: String
+
+    var displayName: String { localizedCoreText(name) }
 }
 
 struct CatalogRule: Codable, Identifiable, Hashable {

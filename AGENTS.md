@@ -19,5 +19,7 @@
   plural key (`"\(n) items"`), never `item\(n == 1 ? "" : "s")`. After changing text, run
   `scripts/sync-strings.sh` and translate the new entries in `app/Resources/Localizable.xcstrings`;
   `scripts/check-strings.py` (in CI) fails on a missing translation or placeholder, and CI fails
-  when the catalog is out of sync with the code.
+  when the catalog is out of sync with the code. Bucket and plan names and descriptions from
+  `rules/core/*.toml` are translated by hand in `app/Resources/Core.xcstrings`, keyed by their
+  English text (show them with `displayName` / `displayDescription`); change one there too.
 - Commit messages are lowercase and scoped: `rules: ...`, `cli: ...`, `app: ...`.
