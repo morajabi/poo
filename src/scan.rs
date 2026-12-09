@@ -725,6 +725,7 @@ fn worktree_items_with(rule: &Rule, cat: &Catalog, projects: &[FoundProject], ra
     let defaults: RepoDefaults = Mutex::new(HashMap::new());
     let real: Vec<&Raw> = raws.iter().filter(|r| !r.is_virtual).collect();
     let real_index = PathIndex::new(real.iter().map(|r| r.path.as_path()));
+    let explainer = crate::ignored::Explainer::new(cat);
     projects
         .par_iter()
         .filter(|p| p.kind == "worktree" || p.kind == "orphan")
@@ -732,10 +733,14 @@ fn worktree_items_with(rule: &Rule, cat: &Catalog, projects: &[FoundProject], ra
             let nested: Vec<&Raw> = real_index.within(&p.path).into_iter().map(|i| real[i]).collect();
             let exclude: HashSet<PathBuf> = nested.iter().map(|r| r.path.clone()).collect();
             let nested_bytes: u64 = nested.iter().map(|r| r.sized.as_ref().map_or(0, |s| s.0.bytes)).sum();
-            // Build output inside it. Ignored folders no rule explains are not: they may be data.
-            let artifacts: Vec<PathBuf> = nested.iter().filter(|r| r.origin != "ignored").map(|r| r.path.clone()).collect();
+            // Build output inside it, which the checks for work and nested checkouts skip. With
+            // backup.ignored_data on, ignored folders no rule explains (git.ignored) are not:
+            // they may be data, and checkouts inside them are looked for. Off, they go with the
+            // worktree anyway, and skipping them keeps big ones from slowing every scan.
+            let artifacts: Vec<PathBuf> =
+                nested.iter().filter(|r| !(r.origin == "ignored" && cfg.backup.ignored_data)).map(|r| r.path.clone()).collect();
             // git status and ls-files walk the checkout too: ask git while measuring it.
-            let (sized, git) = rayon::join(|| ctx.size_path(&p.path, &exclude), || worktree_git(p, cat, &defaults, &artifacts, cfg, prs));
+            let (sized, git) = rayon::join(|| ctx.size_path(&p.path, &exclude), || worktree_git(p, &explainer, &defaults, &artifacts, cfg, prs));
             let (s, children) = sized?;
             let pname = p.path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
             let repo_name = p.repo.as_ref().and_then(|r| r.file_name()).map(|s| s.to_string_lossy().to_string());
@@ -797,19 +802,17 @@ fn worktree_items_with(rule: &Rule, cat: &Catalog, projects: &[FoundProject], ra
             if let Some(n) = config_files {
                 raw.meta.insert("config_files".into(), Value::from(n));
             }
-            // Ignored data no rule explains: backed up first when it fits, otherwise it keeps
-            // the worktree out of every automatic clean.
+            // Ignored data no rule explains: backed up first when it fits (backup.ignored_data),
+            // otherwise it keeps the worktree out of every automatic clean. Off, only named.
             if let Some(d) = data.as_ref().filter(|d| !d.is_empty()) {
-                let b = &cfg.backup;
                 raw.meta.insert(
                     "ignored_data".into(),
-                    serde_json::json!({"bytes": d.bytes, "over": d.over, "roots": d.roots}),
+                    serde_json::json!({"bytes": d.bytes, "over": d.over, "roots": d.roots, "unreadable": d.unreadable, "measured": d.measured}),
                 );
-                let what = format!("{} of ignored files no rule explains: {}", d.size(b.max_total_bytes), d.describe());
-                if d.over && b.ignored_data {
+                if let Some(e) = d.refusal(&cfg.backup) {
                     raw.tier.get_or_insert(Tier::Review);
-                    raw.reasons.push(format!("holds {}", what));
-                    raw.risks.push(Risk::new("ignored-data", RiskLevel::Danger, format!("holds {} (more than backup.max_total_bytes lets poo back up); removing the worktree erases them", what)));
+                    raw.reasons.push(e.clone());
+                    raw.risks.push(Risk::new("ignored-data", RiskLevel::Danger, format!("{}; removing the worktree erases them", e)));
                 }
             }
             raw.meta.insert(
@@ -888,7 +891,7 @@ struct WorktreeGit {
 /// The map's lock is only held to find a repository's cell; git runs outside it.
 type RepoDefaults = Mutex<HashMap<PathBuf, Arc<OnceLock<Option<(String, Vec<String>)>>>>>;
 
-fn worktree_git(p: &FoundProject, cat: &Catalog, defaults: &RepoDefaults, artifacts: &[PathBuf], cfg: &Config, prs: &providers::prs::PrCache) -> Option<WorktreeGit> {
+fn worktree_git(p: &FoundProject, explainer: &crate::ignored::Explainer, defaults: &RepoDefaults, artifacts: &[PathBuf], cfg: &Config, prs: &providers::prs::PrCache) -> Option<WorktreeGit> {
     if p.kind == "orphan" {
         return None;
     }
@@ -909,13 +912,12 @@ fn worktree_git(p: &FoundProject, cat: &Catalog, defaults: &RepoDefaults, artifa
     }
     let merged = landed.as_ref().map_or(false, |l| l.complete());
     let b = &cfg.backup;
+    // Same count the clean makes. Only walked when backup.ignored_data needs the size;
+    // otherwise the data is only named, for the note on what removal erases.
     let listing = git::ignored_listing(&p.path);
-    let small = listing.as_deref().and_then(|l| git::small_ignored_files_in(&p.path, l, b.max_file_bytes).ok());
-    let config_files = small.as_ref().filter(|_| b.config_files).map(|files| files.len());
-    // Same count the clean makes: what is left of the per-worktree budget after config files.
-    let small_bytes: u64 = small.iter().flatten().filter(|_| b.config_files).filter_map(|f| std::fs::symlink_metadata(p.path.join(f)).ok()).map(|m| m.len()).sum();
-    let explained = |d: &Path| crate::ignored::explained_by_rules(cat, d);
-    let data = listing.as_deref().map(|l| crate::ignored::unexplained(&p.path, l, b.max_file_bytes, b.max_total_bytes.saturating_sub(small_bytes), &explained));
+    let counted = listing.as_deref().and_then(|l| crate::ignored::worktree(&p.path, l, b, b.ignored_data, &|d: &Path| explainer.explains(d)).ok());
+    let config_files = counted.as_ref().filter(|_| b.config_files).map(|(small, _)| small.len());
+    let data = counted.map(|(_, d)| d);
     let dirty = git::dirty_state(&p.path, artifacts);
     let nested = Some(git::nested_checkouts(&p.path, artifacts));
     // Only asked when it decides something: not merged and not on a branch.
@@ -1529,13 +1531,17 @@ fn safeguards_for(cfg: &Config, rule: &Rule, action: ActionKind, command: Option
             if let Some(d) = raw.meta.get("ignored_data") {
                 let bytes = d.get("bytes").and_then(|x| x.as_u64()).unwrap_or(0);
                 let roots: Vec<String> = d.get("roots").and_then(|x| x.as_array()).map(|a| a.iter().filter_map(|r| r.as_str().map(String::from)).collect()).unwrap_or_default();
-                let shown = crate::ignored::IgnoredData { roots, ..Default::default() }.describe();
+                let shown = crate::ignored::describe_roots(&roots);
                 if has("ignored-data") {
-                    v.push(format!("Stays: ignored files no rule explains ({}) do not fit the backup; --dangerously-include-protected erases them", shown));
+                    v.push(format!("Stays: poo cannot back up all the ignored files no rule explains ({}); --dangerously-include-protected erases them", shown));
                 } else if b.ignored_data {
                     v.push(format!("Backs up {} of ignored files no rule explains ({}) to Backups first", crate::util::bytes(bytes), shown));
                 } else {
-                    v.push(format!("Erases ignored files no rule explains ({}); turn on backup.ignored_data to back them up first", shown));
+                    v.push(format!(
+                        "Erases ignored files no rule explains ({}); with backup.ignored_data on, poo backs them up first when they fit in backup.max_total_bytes ({}) and keeps the worktree when they do not",
+                        shown,
+                        crate::util::bytes(b.max_total_bytes)
+                    ));
                 }
             }
             if has("dirty") {
