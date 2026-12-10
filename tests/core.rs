@@ -57,6 +57,8 @@ fn core_mod_loads_cleanly() {
     for id in ["leftovers.caches", "browser.chrome-old-versions", "xcode.device-support", "git.ignored"] {
         assert_eq!(cat.rule(id).unwrap().action, ActionKind::Delete, "{}", id);
     }
+    // Folders no rule explains can be anyone's own work: shown, never cleaned.
+    assert!(cat.rule("git.ignored").unwrap().report_only, "git.ignored must be report-only");
 }
 
 #[test]

@@ -168,7 +168,7 @@ pub fn resolve_ids(r: &Report, keys: &[String]) -> Result<Vec<Item>> {
     for k in keys {
         match find_item(r, k) {
             Some(i) if i.report_only => {
-                return Err(ReportOnlyError(format!("{} is report-only: {}", i.name, crate::clean::report_only_message(i))).into())
+                return Err(ReportOnlyError(format!("{}: {}", i.name, crate::clean::report_only_message(i))).into())
             }
             Some(i) => out.push(i.clone()),
             None => bail!("no item `{}` in the last scan (run `poo scan` or check `poo ls`)", k),

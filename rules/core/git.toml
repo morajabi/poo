@@ -25,6 +25,9 @@ provider = "git-ignored"
 params.min_bytes = 100000000
 cost = "rebuild"
 tier = "review"
+# Shown, never cleaned: no rule knows what these are, and an ignored folder can be someone's
+# own work (experiments, local data). A rule in a mod makes one cleanable.
+report_only = true
 tags = ["git", "unclassified"]
 stacks = ["git"]
 description = "Large folders git ignores that no rule recognizes; never cleaned automatically."
