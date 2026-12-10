@@ -66,7 +66,12 @@ def check(catalog):
             if lang not in locs:
                 problems.append(f"{catalog.name}: {lang}: missing {key!r}")
                 continue
-            for v in values(locs[lang]):
+            got = list(values(locs[lang]))
+            # An entry with no text ({} or "") is not a translation: the app would show nothing.
+            if not got or any(not v.strip() for v in got) and key.strip():
+                problems.append(f"{catalog.name}: {lang}: no translation for {key!r}")
+                continue
+            for v in got:
                 if specs(v) != want:
                     problems.append(f"{catalog.name}: {lang}: placeholders differ in {key!r} -> {v!r}")
     return len(strings), problems
