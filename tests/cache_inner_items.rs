@@ -73,7 +73,8 @@ fn cache_items_add_up_and_keep_whats_listed() {
     let sum_cache: u64 = report.items.iter().filter(|i| i.path.starts_with(&cache.to_string_lossy().to_string())).map(|i| i.bytes).sum();
     assert_eq!(sum_cache, du(&cache), "items in the cache add up to it");
     let sum_tmp: u64 = report.items.iter().filter(|i| i.path.starts_with(&tmp.to_string_lossy().to_string())).map(|i| i.bytes).sum();
-    assert_eq!(sum_tmp, du(&tmp), "items in $TMPDIR add up to it");
+    // $TMPDIR itself is no item (its own block counts on Linux), so measure the entry in it.
+    assert_eq!(sum_tmp, du(&t), "items in $TMPDIR add up to it");
 
     let parent = report.items.iter().find(|i| Path::new(&i.path) == cache).cloned().expect("cache item");
     // After the scan: a new DerivedData folder appears in the cache (a build that has finished).
