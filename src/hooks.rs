@@ -74,14 +74,34 @@ fn ag_remove_ours(v: &mut Value, event: &str) {
     }
 }
 
+/// Adds poo's handler to its named hook, keeping any other handlers there. Checks first and
+/// changes nothing when it cannot: a group switched off with `"enabled": false` is switched
+/// back on only when poo's hook is all it holds, since enabling it would also turn on
+/// handlers poo did not write.
 fn ag_add_ours(v: &mut Value, event: &str, command: String) -> Result<()> {
-    ag_remove_ours(v, event);
-    let root = v.as_object_mut().ok_or_else(|| anyhow!("Antigravity's hooks.json is not a JSON object"))?;
-    let hook = root.entry(AG_NAME).or_insert_with(|| json!({}));
-    if !hook.is_object() {
-        return Err(anyhow!("Antigravity's hooks.json has a `{}` entry poo did not write; rename it first", AG_NAME));
+    let root = v.as_object().ok_or_else(|| anyhow!("Antigravity's hooks.json is not a JSON object"))?;
+    if let Some(hook) = root.get(AG_NAME) {
+        let obj = hook.as_object().ok_or_else(|| anyhow!("Antigravity's hooks.json has a `{}` entry poo did not write; rename it first", AG_NAME))?;
+        if obj.get(event).is_some_and(|e| !e.is_array()) {
+            return Err(anyhow!("Antigravity's hooks.json has a `{}.{}` that is not a list of handlers; fix or rename it first", AG_NAME, event));
+        }
+        let only_ours = obj.iter().all(|(k, e)| k == "enabled" || e.as_array().is_some_and(|hs| hs.iter().all(is_ours)));
+        if obj.get("enabled").and_then(|e| e.as_bool()) == Some(false) && !only_ours {
+            return Err(anyhow!(
+                "the `{}` hook in Antigravity's hooks.json is switched off and holds handlers poo did not write; switch it on or move those handlers to another hook, then install again",
+                AG_NAME
+            ));
+        }
     }
-    hook[event] = json!([{"type": "command", "command": command, "timeout": 10}]);
+    ag_remove_ours(v, event);
+    let root = v.as_object_mut().unwrap();
+    let hook = root.entry(AG_NAME).or_insert_with(|| json!({})).as_object_mut().unwrap();
+    // Only poo's own handlers were left in a switched-off group, and installing is a yes.
+    if hook.get("enabled").and_then(|e| e.as_bool()) == Some(false) {
+        hook.remove("enabled");
+    }
+    let handlers = hook.entry(event).or_insert_with(|| json!([]));
+    handlers.as_array_mut().unwrap().push(json!({"type": "command", "command": command, "timeout": 10}));
     Ok(())
 }
 
@@ -262,6 +282,8 @@ const HOOK_WAIT: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 
 /// Called by the agent. Returns at once; the work happens in a detached poo.
 pub fn agent_done(agent: &str, cwd: Option<String>, detached: bool) -> Result<()> {
+    // Hooks written as `--agent agy` (the id from #20) get the same handling as `antigravity`.
+    let agent = crate::agent::canonical_id(agent);
     if !detached {
         let mut input = String::new();
         let _ = std::io::stdin().read_to_string(&mut input);
@@ -426,6 +448,9 @@ mod tests {
         let mut v = json!({"poo": "something else"});
         assert!(ag_add_ours(&mut v, "Stop", "x hook agent-done".into()).is_err());
         assert_eq!(v["poo"], "something else");
+        let mut v = json!({"poo": {"Stop": "not a list"}});
+        assert!(ag_add_ours(&mut v, "Stop", "x hook agent-done".into()).is_err());
+        assert_eq!(v["poo"]["Stop"], "not a list");
         let mut arr = json!([1, 2]);
         assert!(ag_add_ours(&mut arr, "Stop", "x hook agent-done".into()).is_err());
     }
