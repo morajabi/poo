@@ -765,6 +765,7 @@ pub fn load(cfg: &Config) -> Catalog {
     // never triggers "Data Access Blocked" or permission prompts. A config override that
     // enables one explicitly wins.
     let fda = crate::util::has_full_disk_access();
+    crate::hints::set_enabled(cfg.hints.enabled);
     let mut compiled = vec![];
     for id in &rules.order {
         let (spec, src, dir) = &rules.map[id];
@@ -775,6 +776,10 @@ pub fn load(cfg: &Config) -> Catalog {
                     let disabled = cfg.disabled_rules.contains(id);
                     r.needs_permission = true;
                     r.enabled = !disabled && explicit.unwrap_or(fda);
+                }
+                // Rules that act on hints only run while hints are on (hints.enabled).
+                if !cfg.hints.enabled && (r.tags.iter().any(|t| t == "hints") || r.provider.as_deref() == Some("hints")) {
+                    r.enabled = false;
                 }
                 compiled.push(r)
             }

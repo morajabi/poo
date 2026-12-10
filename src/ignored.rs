@@ -110,6 +110,10 @@ impl<'a> Explainer<'a> {
         if candidates.is_empty() {
             return false;
         }
+        // A folder whose own hint says it holds data is not explained build output.
+        if crate::hints::folder_hint(dir).is_some_and(|h| h.cost == Some(crate::model::Cost::Data)) {
+            return false;
+        }
         let parent = dir.parent().map(|p| names(&read_entries_lite(p))).unwrap_or_default();
         let children = names(&read_entries_lite(dir));
         candidates.iter().any(|r| r.matches_artifact(&name, dir, &parent, &children))

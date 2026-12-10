@@ -1147,7 +1147,12 @@ fn apply_hint(raw: &mut Raw, h: crate::hints::ArtifactHint, rule_cost: Cost) {
     if let Some(c) = h.cost.filter(|c| rank(*c) > rank(raw.cost.unwrap_or(rule_cost))) {
         raw.cost = Some(c);
     }
-    if h.keep && raw.tier.map_or(true, |t| t.rank() < Tier::Review.rank()) {
+    // Data is kept, and asking to keep it too never makes it less kept.
+    if raw.cost == Some(Cost::Data) && raw.tier.map_or(true, |t| t.rank() < Tier::Protected.rank()) {
+        raw.tier = Some(Tier::Protected);
+        raw.reasons.push(format!("{} says it holds data, not a cache", hint_source(&h)));
+        raw.risks.push(Risk::new("data", RiskLevel::Danger, "real data that poo cannot recreate"));
+    } else if h.keep && raw.tier.map_or(true, |t| t.rank() < Tier::Review.rank()) {
         raw.tier = Some(Tier::Review);
         raw.reasons.push(format!("{} asks to keep it", hint_source(&h)));
     }
@@ -1485,6 +1490,23 @@ fn build_report(
         }
         kept.push(r);
     }
+    // Items listed inside another item (DerivedData in a tool's cache): the outer one is
+    // sized without them, so cleaning it leaves them (`inner`). `kept` is sorted by path, so
+    // what is inside an item follows it.
+    for i in 0..kept.len() {
+        if kept[i].is_virtual || kept[i].action == Some(ActionKind::WorktreeRemove) {
+            continue;
+        }
+        let inner: Vec<Value> = kept[i + 1..]
+            .iter()
+            .take_while(|k| k.path.starts_with(&kept[i].path))
+            .filter(|k| !k.is_virtual && k.path != kept[i].path)
+            .map(|k| Value::from(k.path.to_string_lossy().to_string()))
+            .collect();
+        if !inner.is_empty() {
+            kept[i].meta.insert("inner".into(), Value::Array(inner));
+        }
+    }
 
     // What the makers of build output and the agents in each checkout said (`hints`). Read
     // fresh for every report: hints change without anything in the folder changing.
@@ -1532,6 +1554,15 @@ fn build_report(
         if let Some(h) = hint {
             let owned = h.owner.is_some();
             apply_hint(raw, h, rule.cost);
+            // Only here because a hint says so: never tracked files or a checkout, whatever
+            // it says. Shown, and kept; the clean refuses it too.
+            if crate::hints::declared(&rule.id, &raw.meta) {
+                if let Err(e) = crate::hints::deletable(&raw.path) {
+                    raw.tier = Some(Tier::Protected);
+                    raw.reasons.insert(0, format!("a hint calls it build output, but it {}", e));
+                    raw.risks.push(Risk::new("hint-refused", RiskLevel::Danger, format!("{}; poo never deletes it because of a hint", e)));
+                }
+            }
             if owned {
                 return;
             }

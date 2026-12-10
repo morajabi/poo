@@ -14,6 +14,10 @@
 //! taken as is. A hint that allows less care only shortens a wait: running builds, recent
 //! use, an open agent or editor, uncommitted or unpushed work, your safety lists and the
 //! safety floor still decide.
+//!
+//! Off by default (`hints.enabled`): until it is on, poo reads no hint at all. On or off,
+//! nothing git tracks and no checkout below is ever deleted because a hint called it build
+//! output (`deletable`, checked on every scan and again right before cleaning).
 
 use crate::model::Cost;
 use crate::procs::Proc;
@@ -26,6 +30,20 @@ pub const CHECKOUT_HINT: &str = "poo.json";
 /// "active" from a hint nobody rewrote for this long is a crashed or forgotten agent.
 pub const ACTIVE_STALE_SECS: i64 = 72 * 3600;
 const MAX_BYTES: u64 = 64 * 1024;
+/// Folders `deletable` looks through for a checkout before it gives up and says no.
+const WALK_LIMIT: usize = 250_000;
+
+static ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Set from `hints.enabled` whenever the catalog loads. Off until then, so anything that runs
+/// before reads no hints.
+pub fn set_enabled(on: bool) {
+    ENABLED.store(on, std::sync::atomic::Ordering::SeqCst);
+}
+
+pub fn enabled() -> bool {
+    ENABLED.load(std::sync::atomic::Ordering::SeqCst)
+}
 
 /// What a hint says about one folder of build output.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -173,7 +191,7 @@ pub fn parse_time(v: &Value) -> Option<i64> {
         secs += hh * 3600 + mm * 60 + ss;
         let tz = &rest[rest.find(|c: char| c == 'Z' || c == '+' || (c == '-')).unwrap_or(rest.len())..];
         if tz.len() >= 6 && (tz.starts_with('+') || tz.starts_with('-')) {
-            let off = tz[1..3].parse::<i64>().ok()? * 3600 + tz[4..6].parse::<i64>().ok()? * 60;
+            let off = tz.get(1..3)?.parse::<i64>().ok()? * 3600 + tz.get(4..6)?.parse::<i64>().ok()? * 60;
             secs += if tz.starts_with('+') { -off } else { off };
         }
     }
@@ -212,6 +230,9 @@ pub fn parse_artifact(v: &Value, source: &str, written: i64) -> ArtifactHint {
 
 /// `.poo.json` in the folder itself.
 pub fn folder_hint(dir: &Path) -> Option<ArtifactHint> {
+    if !enabled() {
+        return None;
+    }
     let (v, written) = read_json(&dir.join(FOLDER_HINT))?;
     v.is_object().then(|| parse_artifact(&v, "folder", written))
 }
@@ -223,6 +244,9 @@ pub fn registry_dir() -> PathBuf {
 /// Every entry in the registry: one object with a `path` per file, or an array of them.
 /// Entries whose path is gone are left out; nothing here is ever deleted by poo.
 pub fn registry() -> Vec<(PathBuf, ArtifactHint)> {
+    if !enabled() {
+        return vec![];
+    }
     let Ok(rd) = std::fs::read_dir(registry_dir()) else { return vec![] };
     let mut files: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.extension().map_or(false, |x| x == "json")).collect();
     files.sort();
@@ -290,6 +314,9 @@ pub fn parse_checkout(v: &Value, checkout: &Path, written: i64) -> CheckoutHint 
 /// `poo.json` in the checkout's git dir: outside the working tree, so git status never sees
 /// it, and gone with the worktree.
 pub fn checkout_hint(checkout: &Path) -> Option<CheckoutHint> {
+    if !enabled() {
+        return None;
+    }
     let gd = crate::providers::git::git_dir(checkout)?;
     let (v, written) = read_json(&gd.join(CHECKOUT_HINT))?;
     v.is_object().then(|| parse_checkout(&v, checkout, written))
@@ -308,17 +335,71 @@ pub fn alive<'a>(procs: &'a [Proc], pid: i32, process: Option<&str>) -> Option<&
 }
 
 /// Whether git tracks anything at or below `path` in `checkout` (unknown counts as yes).
+/// The path is literal: a folder named `:x` or `*` is not a pathspec.
 pub fn tracked(checkout: &Path, path: &Path) -> bool {
     let Ok(rel) = path.strip_prefix(checkout) else { return true };
     let rel = rel.to_string_lossy().to_string();
-    match crate::util::run_capture(&["git", "--no-optional-locks", "-C", &checkout.to_string_lossy(), "ls-files", "-z", "--", &rel], 20) {
+    let rel = if rel.is_empty() { ".".to_string() } else { rel };
+    match crate::util::run_capture(&["git", "--no-optional-locks", "--literal-pathspecs", "-C", &checkout.to_string_lossy(), "ls-files", "-z", "--", &rel], 20) {
         Some(out) => !out.trim_matches('\0').trim().is_empty(),
         None => true,
     }
 }
 
-/// Checks a declared output before poo believes it: there, not a link, no checkout inside,
-/// nothing git tracks.
+/// The first `.git` at or below `dir`, without following links. Err when there are too many
+/// folders to look through: poo cannot say there is none.
+fn git_below(dir: &Path) -> Result<Option<PathBuf>, String> {
+    let mut stack = vec![dir.to_path_buf()];
+    let mut seen = 0usize;
+    while let Some(d) = stack.pop() {
+        seen += 1;
+        if seen > WALK_LIMIT {
+            return Err(format!("more than {} folders to look through for a checkout", WALK_LIMIT));
+        }
+        let rd = std::fs::read_dir(&d).map_err(|e| format!("could not read {}: {}", d.display(), e))?;
+        for e in rd.flatten() {
+            if e.file_name() == ".git" {
+                return Ok(Some(e.path()));
+            }
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                stack.push(e.path());
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// What anything a hint declares must pass before poo deletes it, whatever the hint says:
+/// no checkout anywhere below it, and nothing git tracks at or below it in the checkout
+/// around it. Not knowing counts as no.
+pub fn deletable(path: &Path) -> Result<(), String> {
+    let md = std::fs::symlink_metadata(path).map_err(|_| "not there".to_string())?;
+    if md.file_type().is_symlink() {
+        return Err("is a symlink".into());
+    }
+    if md.is_dir() {
+        if let Some(g) = git_below(path)? {
+            let at = g.parent().unwrap_or(path);
+            return Err(if at == path { "is a git checkout".to_string() } else { format!("holds a git checkout ({})", at.strip_prefix(path).unwrap_or(at).display()) });
+        }
+    }
+    // The checkout around it, if any: git tracks nothing at or below it there.
+    if let Some(top) = path.ancestors().skip(1).find(|a| std::fs::symlink_metadata(a.join(".git")).is_ok()) {
+        if tracked(top, path) {
+            return Err("git tracks files in it".into());
+        }
+    }
+    Ok(())
+}
+
+/// Whether an item is there only because a hint says so: the hint rules, and output the
+/// registry or a checkout hint declared that an artifact rule then recognised.
+pub fn declared(rule: &str, meta: &std::collections::BTreeMap<String, Value>) -> bool {
+    rule.starts_with("hint.") || matches!(meta.get("hint").and_then(|h| h.get("source")).and_then(|s| s.as_str()), Some("registry" | "checkout"))
+}
+
+/// Checks a declared output before poo believes it: there, not a link, inside its checkout
+/// through real folders, no checkout anywhere inside, nothing git tracks.
 pub fn verify_output(checkout: &Path, o: &Output) -> Result<(), String> {
     let md = std::fs::symlink_metadata(&o.path).map_err(|_| "not there".to_string())?;
     if md.file_type().is_symlink() {
@@ -334,8 +415,10 @@ pub fn verify_output(checkout: &Path, o: &Output) -> Result<(), String> {
         }
         a = d.parent();
     }
-    if md.is_dir() && std::fs::symlink_metadata(o.path.join(".git")).is_ok() {
-        return Err("holds a git checkout".into());
+    if md.is_dir() {
+        if let Some(g) = git_below(&o.path)? {
+            return Err(format!("holds a git checkout ({})", g.parent().unwrap_or(&o.path).display()));
+        }
     }
     if tracked(checkout, &o.path) {
         return Err("git tracks files in it".into());
@@ -346,11 +429,11 @@ pub fn verify_output(checkout: &Path, o: &Output) -> Result<(), String> {
 /// Before cleaning an item poo only knows from a hint: is it still declared, and still safe
 /// to call build output?
 pub fn still_declared(path: &Path, project: Option<&Path>) -> Result<(), String> {
+    if !enabled() {
+        return Err("hints are off (hints.enabled)".into());
+    }
     if registry().iter().any(|(p, _)| p == path) {
-        if std::fs::symlink_metadata(path.join(".git")).is_ok() {
-            return Err("holds a git checkout".into());
-        }
-        return Ok(());
+        return deletable(path);
     }
     let checkout = project.ok_or("no hint declares it any more")?;
     let h = checkout_hint(checkout).ok_or("its checkout's hint is gone")?;
@@ -406,7 +489,13 @@ pub struct Write {
 
 /// Merges `w` into the JSON object at `f` (creating it), writing atomically. Returns the object.
 fn merge_into(f: &Path, w: &Write) -> Result<Value, String> {
-    let mut obj = read_json(f).and_then(|(v, _)| v.as_object().cloned()).unwrap_or_default();
+    // A hint poo cannot read is someone's, half written or too big: never replaced unseen.
+    let mut obj = match std::fs::symlink_metadata(f) {
+        Err(_) => Default::default(),
+        Ok(_) => read_json(f)
+            .and_then(|(v, _)| v.as_object().cloned())
+            .ok_or_else(|| format!("{} is not a JSON object poo can read (at most 64 KB); fix or remove it first", f.display()))?,
+    };
     for (k, v) in &w.fields {
         if v.is_null() {
             obj.remove(k);
@@ -451,8 +540,10 @@ pub fn write_artifact(dir: &Path, w: &mut Write, registry: bool) -> Result<(Path
     }
     let f = if registry {
         w.fields.insert("path".into(), Value::String(dir.to_string_lossy().into()));
-        let slug: String = dir.to_string_lossy().trim_start_matches('/').chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '.' { c } else { '_' }).collect();
-        registry_dir().join(format!("{}.json", &slug[slug.len().saturating_sub(180)..]))
+        let full = dir.to_string_lossy();
+        let slug: String = full.trim_start_matches('/').chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '.' { c } else { '_' }).collect();
+        // The hash keeps /a/b_c and /a_b/c apart.
+        registry_dir().join(format!("{}-{}.json", &slug[slug.len().saturating_sub(160)..], crate::util::short_hash(&full)))
     } else {
         dir.join(FOLDER_HINT)
     };

@@ -2150,10 +2150,14 @@ fn real_main(cli: Cli) -> R {
                 set("keep", keep.then(|| json!(true)));
                 poo::hints::write_artifact(&dir, &mut w, registry).map_err(|e| anyhow::anyhow!(e))?
             };
+            let on = ctx.cfg.hints.enabled;
             if out.json {
-                emit(&out, &json!({"file": file, "hint": v}));
+                emit(&out, &json!({"file": file, "hint": v, "hints_enabled": on}));
             } else {
                 println!("Wrote {}", tilde(&file));
+                if !on {
+                    println!("Hints are off, so poo does not read it yet (poo config set hints.enabled true).");
+                }
             }
         }
         Cmd::Gc => {

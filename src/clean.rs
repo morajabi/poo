@@ -444,6 +444,16 @@ fn floor_check_inner(item: &Item, rule_kind: Option<RuleKind>, rule_system: bool
     if md.file_type().is_symlink() {
         return Err("is a symlink".into());
     }
+    // Known only from a hint: never with hints off, and never anything git tracks or a
+    // checkout inside, in any mode.
+    if crate::hints::declared(&item.rule, &item.meta) {
+        if !crate::hints::enabled() {
+            return Err("only a hint says it is build output, and hints are off (hints.enabled)".into());
+        }
+        if let Err(e) = crate::hints::deletable(&p) {
+            return Err(format!("a hint calls it build output, but it {}; poo never deletes it because of a hint", e));
+        }
+    }
     if rule_kind == Some(RuleKind::Artifact) && md.is_dir() && p.join(".git").exists() {
         if mode < RiskLevel::Danger {
             return Err("contains a .git entry (needs --dangerously-include-protected)".into());
@@ -570,29 +580,8 @@ fn delete_path(p: &Path, contents_only: bool, background: bool, bytes: u64) -> R
         Err(e) => return Err(e.to_string()),
     };
     if contents_only {
-        // One graveyard entry holds all the children; a child that cannot move is erased in place.
-        let mut staging = crate::delete::Staging::grave(p, Some(bytes)).ok();
-        let mut errors = vec![];
-        for e in read_entries(p) {
-            if staging.as_mut().is_none_or(|s| s.take(&e.path).is_err()) {
-                if let Err(err) = crate::delete::erase(&e.path, false) {
-                    errors.push(err);
-                }
-            }
-        }
-        let buried = match staging {
-            Some(s) if !s.is_empty() => s.commit(None).ok(),
-            Some(s) => {
-                let _ = s.undo();
-                None
-            }
-            None => None,
-        };
-        let background = finish_burial(buried, background, &mut errors);
-        return match errors.first() {
-            None => Ok(background),
-            Some(e) => Err(e.clone()),
-        };
+        let entries: Vec<PathBuf> = read_entries(p).into_iter().map(|e| e.path).collect();
+        return delete_entries(p, &entries, background, bytes);
     }
     if !md.is_dir() {
         return std::fs::remove_file(p).map(|_| false).map_err(|e| e.to_string());
@@ -610,6 +599,65 @@ fn delete_path(p: &Path, contents_only: bool, background: bool, bytes: u64) -> R
         Err(_) if std::fs::symlink_metadata(p).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) => Err(GONE.into()),
         Err(_) => crate::delete::erase(p, false).map(|_| false),
     }
+}
+
+/// Deletes `entries` (paths inside `p`): one graveyard entry holds them all, and one that
+/// cannot move is erased in place. Returns whether erasing continues in the background.
+fn delete_entries(p: &Path, entries: &[PathBuf], background: bool, bytes: u64) -> Result<bool, String> {
+    if std::fs::symlink_metadata(p).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+        return Err(GONE.into());
+    }
+    let mut staging = crate::delete::Staging::grave(p, Some(bytes)).ok();
+    let mut errors = vec![];
+    for e in entries {
+        if staging.as_mut().is_none_or(|s| s.take(e).is_err()) {
+            if let Err(err) = crate::delete::erase(e, false) {
+                errors.push(err);
+            }
+        }
+    }
+    let buried = match staging {
+        Some(s) if !s.is_empty() => s.commit(None).ok(),
+        Some(s) => {
+            let _ = s.undo();
+            None
+        }
+        None => None,
+    };
+    let background = finish_burial(buried, background, &mut errors);
+    match errors.first() {
+        None => Ok(background),
+        Some(e) => Err(e.clone()),
+    }
+}
+
+/// Items the scan listed on their own inside this one (`inner`): its size leaves them out,
+/// so cleaning it leaves them too.
+fn inner_items(item: &Item) -> Vec<PathBuf> {
+    let base = Path::new(&item.path);
+    item.meta
+        .get("inner")
+        .and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|x| x.as_str().map(PathBuf::from)).filter(|q| q.starts_with(base) && q != base).collect())
+        .unwrap_or_default()
+}
+
+/// Everything in `dir` except the `keep` paths and the folders on the way to them, without
+/// following links.
+fn outside(dir: &Path, keep: &[PathBuf]) -> Vec<PathBuf> {
+    let mut out = vec![];
+    for e in read_entries(dir) {
+        if keep.iter().any(|k| *k == e.path) {
+            continue;
+        }
+        let real_dir = std::fs::symlink_metadata(&e.path).is_ok_and(|m| m.is_dir());
+        if real_dir && keep.iter().any(|k| k.starts_with(&e.path)) {
+            out.extend(outside(&e.path, keep));
+        } else {
+            out.push(e.path);
+        }
+    }
+    out
 }
 
 /// Erases a graveyard entry now unless a background reaper will. Returns whether it will.
@@ -766,6 +814,23 @@ fn worktree_admit(item: &Item, cat: &Catalog, opts: &CleanOptions, procs_list: &
             return Err(format!("{} (needs --include-in-use)", e));
         }
         warnings.push(format!("agent-active: {}", e));
+    }
+    // Its agent's poo.json as it is now: one written after the scan still counts.
+    if let Some(h) = crate::hints::checkout_hint(wt) {
+        let held: Vec<String> = h.keep_paths.iter().filter(|p| std::fs::symlink_metadata(p).is_ok()).map(|p| p.strip_prefix(wt).unwrap_or(p).display().to_string()).collect();
+        let why = if h.status == Some(crate::hints::Status::Keep) {
+            Some(format!("{} asks to keep this checkout (its poo.json)", h.by.as_deref().unwrap_or("its agent")))
+        } else if !held.is_empty() {
+            Some(format!("its poo.json says {} holds work", held.join(", ")))
+        } else {
+            None
+        };
+        if let Some(e) = why {
+            if mode < RiskLevel::Force {
+                return Err(format!("{} (needs --include-in-use)", e));
+            }
+            warnings.push(format!("kept-by-hint: {}", e));
+        }
     }
     let hot_secs = opts.hot_minutes as i64 * 60;
     if let Some(t) = git::last_activity(wt).filter(|t| now() - t < hot_secs) {
@@ -1035,6 +1100,16 @@ fn perform(item: &Item, cat: &Catalog, opts: &CleanOptions, notes: &mut Vec<Stri
     let p = Path::new(&item.path);
     match item.action.kind {
         ActionKind::None => Err("this item has no clean action".into()),
+        ActionKind::Delete | ActionKind::Trash if !inner_items(item).is_empty() => {
+            // Items listed on their own inside it stay: only the rest goes.
+            let doomed = outside(p, &inner_items(item));
+            if opts.trash || item.action.kind == ActionKind::Trash {
+                doomed.iter().try_for_each(|d| trash_path(d)).map(|_| None)
+            } else {
+                *erasing = delete_entries(p, &doomed, opts.background_delete, item.total_bytes)?;
+                Ok(None)
+            }
+        }
         ActionKind::Delete if opts.trash => trash_path(p).map(|_| None),
         ActionKind::Trash => trash_path(p).map(|_| None),
         ActionKind::Delete => {

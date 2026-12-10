@@ -84,7 +84,7 @@ fn artifacts_below_generic_locations_are_their_own_items() {
     std::fs::create_dir_all(cache.join("clone/.git")).unwrap();
     derived_data(&cache.join("clone/dd"), None, None);
 
-    std::fs::write(base.join("poo/config/config.toml"), "[scan]\nmin_item_bytes = 1\n").unwrap();
+    std::fs::write(base.join("poo/config/config.toml"), "[scan]\nmin_item_bytes = 1\n[hints]\nenabled = true\n").unwrap();
     std::env::set_var("HOME", &home);
     std::env::set_var("TMPDIR", &tmp);
     std::env::set_var("POO_HOME", base.join("poo"));

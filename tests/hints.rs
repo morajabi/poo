@@ -113,7 +113,7 @@ fn hints_inform_but_never_decide_alone() {
         ]),
     );
 
-    std::fs::write(poo_home.join("config/config.toml"), "[scan]\nmin_item_bytes = 1\nlanded_idle_hours = 720\nworktree_idle_hours = 720\n").unwrap();
+    std::fs::write(poo_home.join("config/config.toml"), "[scan]\nmin_item_bytes = 1\nlanded_idle_hours = 720\nworktree_idle_hours = 720\n[hints]\nenabled = true\n").unwrap();
     std::env::set_var("HOME", &home);
     std::env::set_var("TMPDIR", base.join("tmp"));
     std::env::set_var("POO_HOME", &poo_home);

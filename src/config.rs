@@ -389,7 +389,17 @@ pub struct Config {
     pub menubar: MenubarConfig,
     pub schedule: Vec<Schedule>,
     pub telemetry: TelemetryConfig,
+    pub hints: HintsConfig,
     pub app: AppConfig,
+}
+
+/// Hints agents leave about build output (`.poo.json`, the hint registry, a checkout's
+/// poo.json). Off until they have had more testing: poo reads none of them, and `poo hint`
+/// still writes them.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct HintsConfig {
+    pub enabled: bool,
 }
 
 /// Anonymous error reports: what failed and why, never paths, names or file contents.
@@ -449,6 +459,7 @@ pub const KEYS: &[(&str, &str)] = &[
     ("menubar.notify", "Notify once when free space falls below menubar.warn_below (default off)."),
     ("menubar.sections", "Panel sections in order: health, disk, areas, buckets, freed, schedules (default [areas])."),
     ("menubar.area_order / menubar.max_areas", "Areas in the panel by size | bucket | name, and how many before the rest fold (default size, 6)."),
+    ("hints.enabled", "Read the hints agents leave about their build output (.poo.json, ~/.config/poo/hints, a checkout's poo.json) (default off while they get more testing). Off, poo reads none of them; `poo hint` still writes them. On or off, nothing git tracks and no checkout inside is ever deleted because of a hint."),
     ("telemetry.enabled", "Send anonymous error reports when a clean fails or poo crashes: the built-in rule, the error with every path and name removed, poo and macOS versions, and a random install id (default off). POO_NO_TELEMETRY=1 / DO_NOT_TRACK=1 always send nothing."),
     ("updates.check", "Check for new versions once a day, in the background, from an interactive terminal (default on). Poo.app follows it for its own automatic update checks."),
     ("updates.auto", "Install new versions in the background when poo was installed by the script (default on). Off: print a one-line hint instead. Poo.app follows it for downloading and installing updates on its own; Homebrew installs update through brew."),

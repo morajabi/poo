@@ -431,13 +431,14 @@ kind = "artifact"
 # Agents and scripts that put build output somewhere unusual leave a .poo.json at its root
 # naming its owner (see `poo --skill`). Specific rules win and read the hint too; this catches
 # the rest. A hint never outranks running builds, uncommitted work or the safety floor.
+# Off unless hints.enabled is on, like every rule tagged "hints".
 names = ["*"]
 children_all = [".poo.json"]
 children_none = [".git", "Cargo.toml", "package.json", "Package.swift", "CMakeLists.txt", "*.xcodeproj", "*.xcworkspace"]
 cost = "rebuild"
 rebuild = "Recreated by the tool that made it (see its .poo.json)"
 warm_days = 14
-tags = ["build-output", "fallback"]
+tags = ["build-output", "fallback", "hints"]
 stacks = ["macos"]
 description = "A folder whose .poo.json says it is build output, and which project or worktree owns it."
 
@@ -453,7 +454,7 @@ provider = "hints"
 cost = "rebuild"
 rebuild = "Recreated by the tool that made it (see its hint)"
 warm_days = 14
-tags = ["build-output"]
+tags = ["build-output", "hints"]
 stacks = ["macos"]
 description = "Build output an agent declared in the hint registry or in its checkout's poo.json."
 

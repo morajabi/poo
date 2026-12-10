@@ -184,7 +184,11 @@ first (review), kept (protected).
 ## Hints
 
 Agents and scripts can tell poo what they made. A hint informs; it never decides alone.
-poo re-checks what it can on every scan and again before cleaning. A hint that asks for more
+Hints are off by default while they get more testing: turn them on with
+`poo config set hints.enabled true`. Off, poo reads none of them (`poo hint` still writes them).
+On or off, nothing git tracks and no checkout anywhere below is ever deleted because a hint
+calls it build output: poo asks git and looks for `.git` on every scan and again right before
+cleaning, in every mode. poo re-checks what it can on every scan and again before cleaning. A hint that asks for more
 care is taken as is. One that allows less only shortens a wait: running builds, recent use,
 an open agent or editor, uncommitted or unpushed work, `[safety]` and the floor still decide.
 
@@ -206,7 +210,7 @@ runs), `status` (`active`: an agent is present, ignored after 72 hours without a
 once its `pid` is gone; `done` or `abandoned`: skips `landed_idle_hours` and
 `worktree_idle_hours`, cancelled by any commit or edit after it; `keep`: review), `outputs`
 (paths inside the checkout; each becomes an item, and is not uncommitted work, only while it
-exists, is not a symlink, holds no checkout and git tracks nothing in it; a string or
+exists, is not a symlink, holds no checkout anywhere inside and git tracks nothing in it; a string or
 `{"path", "kind", "rebuild", "cost"}`), `keep_paths` (untracked paths that hold work; the
 checkout goes to review while one exists).
 

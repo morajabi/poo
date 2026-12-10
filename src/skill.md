@@ -220,7 +220,8 @@ poo mods docs               the full mod format
 
 poo cleans up after agents best when you say what you made. Hints are optional and may go
 stale: poo checks what it can on every scan and never deletes on a hint alone (running
-builds, recent use, uncommitted work and its safety floor still decide).
+builds, recent use, uncommitted work and its safety floor still decide). poo reads hints only
+when `hints.enabled` is on (off by default for now), but writing them is always fine.
 
 `poo hint` writes these files for you (`poo hint --help`); the JSON below is what it writes.
 
