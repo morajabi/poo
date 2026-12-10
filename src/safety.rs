@@ -201,6 +201,10 @@ pub fn loosens(old: &Config, new: &Config) -> Vec<String> {
     for e in new.safety.disposable.iter().filter(|e| !old.safety.disposable.contains(e)) {
         out.push(format!("adds {} to safety.disposable", e));
     }
+    // Hints let agents declare build output and shorten waits: a person turns them on.
+    if new.hints.enabled && !old.hints.enabled {
+        out.push("turns on hints.enabled".into());
+    }
     let (o, n) = (&old.scan, &new.scan);
     for (key, a, b) in [
         ("scan.hot_minutes", o.hot_minutes, n.hot_minutes),

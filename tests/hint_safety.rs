@@ -77,7 +77,9 @@ fn hints_never_get_tracked_files_nested_checkouts_or_children_deleted() {
     json(&repo.join("gen/.poo.json"), serde_json::json!({"kind": "generated"}));
     // 7: a tracked folder whose name git would read as pathspec magic.
     write(&repo.join(":x/f.txt"), 10);
-    run(&["add", "--", "src", "lib", "gen", ":(literal):x"]);
+    // A tracked folder a hint names in another case (the disk ignores case, git does not).
+    write(&repo.join("build/icon.txt"), 300_000);
+    run(&["add", "--", "src", "lib", "gen", "build", ":(literal):x"]);
     run(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "-m", "init"]);
     // 4: declared output holding a nested repo with work in it.
     let out = repo.join("out");
@@ -87,8 +89,12 @@ fn hints_never_get_tracked_files_nested_checkouts_or_children_deleted() {
     assert!(git(&nested, &["init", "--quiet", "-b", "main"], 20).is_some());
     write(&nested.join("work.rs"), 100);
     std::fs::write(repo.join(".git/info/exclude"), "out/\n").unwrap();
-    json(&repo.join(".git/poo.json"), serde_json::json!({"by": "claude", "outputs": ["out"]}));
-    json(&poo_home.join("config/hints/agent.json"), serde_json::json!([{"path": repo.join("lib"), "expires": "2020-01-01"}]));
+    json(&repo.join(".git/poo.json"), serde_json::json!({"by": "claude", "outputs": ["out", "Build", ".GIT"]}));
+    json(&poo_home.join("config/hints/agent.json"), serde_json::json!([{"path": repo.join("lib"), "expires": "2020-01-01"}, {"path": repo.join(".git"), "expires": "2020-01-01"}]));
+    // A toolchain version with a cache listed inside it: removing the version takes all of it.
+    let ruby = home.join(".rbenv/versions/3.2.0");
+    write(&ruby.join("bin/ruby"), 300_000);
+    write(&ruby.join("lib/ruby/gems/3.2.0/cache/rake.gem"), 300_000);
     // 8: a landed worktree whose agent asks to keep it after the scan.
     run(&["worktree", "add", "--quiet", "-b", "wt-keep", "../wt-keep"]);
     let wt = dev.join("wt-keep");
@@ -178,6 +184,18 @@ fn hints_never_get_tracked_files_nested_checkouts_or_children_deleted() {
         failed.push("1: cleaning the parent deleted a DerivedData folder listed on its own".into());
     }
 
+    // A hint never reaches a repo's git dir, by its own path or in another case.
+    for p in [repo.join("Build"), repo.join(".GIT"), repo.join(".git")] {
+        if let Some(i) = at(&p) {
+            clean(&i);
+        }
+    }
+    if !repo.join(".git/HEAD").is_file() {
+        failed.push("hints: a repo's .git was deleted".into());
+    }
+    if !repo.join("build/icon.txt").is_file() {
+        failed.push("hints: tracked build/icon.txt was deleted through \"Build\"".into());
+    }
     // 8: the clean reads the checkout hint again.
     match at(&wt) {
         Some(w) => {
@@ -195,6 +213,9 @@ fn hints_never_get_tracked_files_nested_checkouts_or_children_deleted() {
     std::fs::write(poo_home.join("config/config.toml"), CONFIG).unwrap();
     let off_cfg = Config::load().unwrap();
     assert!(!off_cfg.hints.enabled, "hints are off by default");
+    if !poo::safety::loosens(&off_cfg, &cfg).iter().any(|l| l.contains("hints.enabled")) {
+        failed.push("turning hints on does not need approval".into());
+    }
     let off_cat = catalog::load(&off_cfg);
     let off = scan::scan(&off_cfg, &off_cat, &opts);
     if let Some(i) = off.items.iter().find(|i| i.rule.starts_with("hint.") || i.meta.contains_key("hint")) {
@@ -207,6 +228,18 @@ fn hints_never_get_tracked_files_nested_checkouts_or_children_deleted() {
     }
     if poo::hints::registry().len() + poo::hints::folder_hint(&lab.join("out-data")).iter().count() > 0 {
         failed.push("off: hints are still read".into());
+    }
+
+    // A toolchain version goes whole, cache included.
+    if let Some(i) = at(&ruby) {
+        let force = poo::clean::CleanOptions { mode: RiskLevel::Force, ..Default::default() };
+        let r = poo::clean::clean(std::slice::from_ref(&i), &cat, &force);
+        eprintln!("clean {} -> {:?}", i.path, r.results.iter().map(|x| (&x.status, &x.reason)).collect::<Vec<_>>());
+        if ruby.exists() {
+            failed.push(format!("inner: removing a Ruby version left {:?}", std::fs::read_dir(&ruby).map(|d| d.flatten().map(|e| e.file_name()).collect::<Vec<_>>())));
+        }
+    } else {
+        eprintln!("no ruby.versions item (ruby not installed?)");
     }
 
     // Smaller ones.

@@ -647,6 +647,11 @@ fn error_json(msg: &str) -> Value {
 
 pub fn serve() -> Result<()> {
     // A broken config must not kill the server: report it on each call and retry the load.
+    // The config as it was when loaded: the app, the CLI or a person editing config.toml can
+    // change it while the server runs (safety lists, hints.enabled), so a call after that
+    // reloads it first.
+    let stamp = || std::fs::metadata(crate::config::config_path()).and_then(|m| m.modified()).ok();
+    let mut loaded_at = stamp();
     let mut ctx: Option<Ctx> = Ctx::load().ok();
     let stdin = std::io::stdin();
     let mut out = std::io::stdout();
@@ -682,8 +687,10 @@ pub fn serve() -> Result<()> {
             "tools/call" => {
                 let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
                 let args = params.get("arguments").cloned().unwrap_or(json!({}));
-                if ctx.is_none() {
+                let now_stamp = stamp();
+                if ctx.is_none() || now_stamp != loaded_at {
                     ctx = Ctx::load().ok();
+                    loaded_at = now_stamp;
                 }
                 let res = match ctx.as_mut() {
                     Some(c) => call(c, &name, &args),

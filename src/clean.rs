@@ -631,8 +631,9 @@ fn delete_entries(p: &Path, entries: &[PathBuf], background: bool, bytes: u64) -
     }
 }
 
-/// Items the scan listed on their own inside this one (`inner`): its size leaves them out,
-/// so cleaning it leaves them too.
+/// Items the scan listed on their own inside this one (`inner`: build output in a tool's
+/// cache, output a hint names): its size leaves them out, so deleting it leaves them too.
+/// Command-cleaned items carry none.
 fn inner_items(item: &Item) -> Vec<PathBuf> {
     let base = Path::new(&item.path);
     item.meta
@@ -1104,7 +1105,11 @@ fn perform(item: &Item, cat: &Catalog, opts: &CleanOptions, notes: &mut Vec<Stri
             // Items listed on their own inside it stay: only the rest goes.
             let doomed = outside(p, &inner_items(item));
             if opts.trash || item.action.kind == ActionKind::Trash {
-                doomed.iter().try_for_each(|d| trash_path(d)).map(|_| None)
+                // One that vanished meanwhile is not a failure of the rest.
+                doomed.iter().try_for_each(|d| match trash_path(d) {
+                    Err(e) if e == GONE => Ok(()),
+                    r => r,
+                }).map(|_| None)
             } else {
                 *erasing = delete_entries(p, &doomed, opts.background_delete, item.total_bytes)?;
                 Ok(None)
@@ -1385,6 +1390,11 @@ pub fn clean_with(items: &[Item], cat: &Catalog, opts: &CleanOptions, progress: 
         crate::backup::enforce(&opts.backup);
         // Folders an interrupted clean moved aside go back (or to the reaper) first.
         crate::delete::recover_staging();
+    }
+    // Hints turned off since this process loaded its catalog (a long-running MCP server or
+    // app session) are off for this clean too. Turning them on takes a reload.
+    if crate::hints::enabled() && !crate::config::Config::load().is_ok_and(|c| c.hints.enabled) {
+        crate::hints::set_enabled(false);
     }
     let before = crate::fsutil::disk_info(&home()).free;
     // Unknown means skip: without the process list poo cannot tell whether a build or an

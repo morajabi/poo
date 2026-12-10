@@ -260,7 +260,7 @@ pub fn registry() -> Vec<(PathBuf, ArtifactHint)> {
         };
         for e in list.iter().take(1000) {
             let Some(p) = abs_path(e, "path") else { continue };
-            if std::fs::symlink_metadata(&p).map_or(true, |m| m.file_type().is_symlink()) || out.iter().any(|(q, _)| q == &p) {
+            if std::fs::symlink_metadata(&p).map_or(true, |m| m.file_type().is_symlink()) || in_git_dir(&p) || is_git_dir(&p) || out.iter().any(|(q, _)| q == &p) {
                 continue;
             }
             out.push((p, parse_artifact(e, "registry", written)));
@@ -283,7 +283,7 @@ fn parse_output(v: &Value, checkout: &Path) -> Option<Output> {
     let p = clean_path(raw.trim_end_matches('/'))?;
     let p = if p.is_absolute() { p } else { checkout.join(p) };
     // Inside the checkout and not the checkout itself.
-    if !p.starts_with(checkout) || p == checkout || p.components().any(|c| c.as_os_str() == ".git") {
+    if !p.starts_with(checkout) || p == checkout || in_git_dir(&p) {
         return None;
     }
     Some(Output { path: p, kind: obj.and_then(|o| text(o, "kind")), rebuild: obj.and_then(|o| text(o, "rebuild")), cost: obj.and_then(cost_of) })
@@ -337,6 +337,9 @@ pub fn alive<'a>(procs: &'a [Proc], pid: i32, process: Option<&str>) -> Option<&
 /// Whether git tracks anything at or below `path` in `checkout` (unknown counts as yes).
 /// The path is literal: a folder named `:x` or `*` is not a pathspec.
 pub fn tracked(checkout: &Path, path: &Path) -> bool {
+    // On disk names, so `Build` asks git about the `build` it is (git matches case exactly).
+    let (Ok(checkout), Ok(path)) = (std::fs::canonicalize(checkout), std::fs::canonicalize(path)) else { return true };
+    let (checkout, path) = (checkout.as_path(), path.as_path());
     let Ok(rel) = path.strip_prefix(checkout) else { return true };
     let rel = rel.to_string_lossy().to_string();
     let rel = if rel.is_empty() { ".".to_string() } else { rel };
@@ -344,6 +347,16 @@ pub fn tracked(checkout: &Path, path: &Path) -> bool {
         Some(out) => !out.trim_matches('\0').trim().is_empty(),
         None => true,
     }
+}
+
+/// A path through a `.git` folder or file, in any case (the disk ignores case).
+pub fn in_git_dir(p: &Path) -> bool {
+    p.components().any(|c| c.as_os_str().to_string_lossy().eq_ignore_ascii_case(".git"))
+}
+
+/// A git dir by its shape (a bare repo, a `.git` reached by another name).
+pub fn is_git_dir(p: &Path) -> bool {
+    p.join("HEAD").is_file() && p.join("objects").is_dir() && p.join("refs").is_dir()
 }
 
 /// The first `.git` at or below `dir`, without following links. Err when there are too many
@@ -377,6 +390,12 @@ pub fn deletable(path: &Path) -> Result<(), String> {
     if md.file_type().is_symlink() {
         return Err("is a symlink".into());
     }
+    // Its name on disk: `.GIT` is `.git`, `Build` is `build`.
+    let real = std::fs::canonicalize(path).map_err(|e| format!("could not resolve it: {}", e))?;
+    let path = real.as_path();
+    if in_git_dir(path) || is_git_dir(path) {
+        return Err("is a git folder".into());
+    }
     if md.is_dir() {
         if let Some(g) = git_below(path)? {
             let at = g.parent().unwrap_or(path);
@@ -395,7 +414,7 @@ pub fn deletable(path: &Path) -> Result<(), String> {
 /// Whether an item is there only because a hint says so: the hint rules, and output the
 /// registry or a checkout hint declared that an artifact rule then recognised.
 pub fn declared(rule: &str, meta: &std::collections::BTreeMap<String, Value>) -> bool {
-    rule.starts_with("hint.") || matches!(meta.get("hint").and_then(|h| h.get("source")).and_then(|s| s.as_str()), Some("registry" | "checkout"))
+    rule.starts_with("hint.") || meta.get("declared").and_then(|v| v.as_bool()) == Some(true) || matches!(meta.get("hint").and_then(|h| h.get("source")).and_then(|s| s.as_str()), Some("registry" | "checkout"))
 }
 
 /// Checks a declared output before poo believes it: there, not a link, inside its checkout
@@ -404,6 +423,9 @@ pub fn verify_output(checkout: &Path, o: &Output) -> Result<(), String> {
     let md = std::fs::symlink_metadata(&o.path).map_err(|_| "not there".to_string())?;
     if md.file_type().is_symlink() {
         return Err("is a symlink".into());
+    }
+    if std::fs::canonicalize(&o.path).map_or(true, |r| in_git_dir(&r) || is_git_dir(&r)) {
+        return Err("is a git folder".into());
     }
     let mut a = o.path.parent();
     while let Some(d) = a {
@@ -534,6 +556,9 @@ pub fn write_artifact(dir: &Path, w: &mut Write, registry: bool) -> Result<(Path
     }
     if dir.join(".git").exists() {
         return Err(format!("{} is a checkout, not build output; use --checkout", dir.display()));
+    }
+    if in_git_dir(&dir) || is_git_dir(&dir) {
+        return Err(format!("{} is a git folder, not build output", dir.display()));
     }
     if dir == crate::util::home() || dir.parent().is_none() {
         return Err(format!("{} is too broad to be build output", dir.display()));

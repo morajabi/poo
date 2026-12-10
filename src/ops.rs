@@ -203,8 +203,18 @@ pub fn forget_cleaned(ctx: &Ctx, r: &mut Report, res: &crate::clean::CleanResult
     if gone.is_empty() {
         return;
     }
+    // Items a cleaned folder kept (`inner`) are still there.
+    let stayed: std::collections::HashSet<String> = r
+        .items
+        .iter()
+        .filter(|i| gone.contains(i.path.as_str()))
+        .filter_map(|i| i.meta.get("inner").and_then(|v| v.as_array()))
+        .flatten()
+        .filter_map(|v| v.as_str().map(String::from))
+        .collect();
     r.items.retain(|i| {
-        !gone.contains(i.path.as_str()) && !gone.iter().any(|g| i.path.starts_with(&format!("{}/", g)))
+        let under_kept = stayed.iter().any(|k| i.path == *k || i.path.starts_with(&format!("{}/", k)));
+        !gone.contains(i.path.as_str()) && (under_kept || !gone.iter().any(|g| i.path.starts_with(&format!("{}/", g))))
     });
     r.total_bytes = r.items.iter().map(|i| i.bytes).sum();
     for b in &mut r.buckets {

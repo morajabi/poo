@@ -1497,24 +1497,6 @@ fn build_report(
         }
         kept.push(r);
     }
-    // Items listed inside another item (DerivedData in a tool's cache): the outer one is
-    // sized without them, so cleaning it leaves them (`inner`). `kept` is sorted by path, so
-    // what is inside an item follows it.
-    for i in 0..kept.len() {
-        if kept[i].is_virtual || kept[i].action == Some(ActionKind::WorktreeRemove) {
-            continue;
-        }
-        let inner: Vec<Value> = kept[i + 1..]
-            .iter()
-            .take_while(|k| k.path.starts_with(&kept[i].path))
-            .filter(|k| !k.is_virtual && k.path != kept[i].path)
-            .map(|k| Value::from(k.path.to_string_lossy().to_string()))
-            .collect();
-        if !inner.is_empty() {
-            kept[i].meta.insert("inner".into(), Value::Array(inner));
-        }
-    }
-
     // What the makers of build output and the agents in each checkout said (`hints`). Read
     // fresh for every report: hints change without anything in the folder changing.
     let registry = crate::hints::registry();
@@ -1543,6 +1525,10 @@ fn build_report(
         let Some(rule) = cat.rule(&raw.rule) else { return };
         if rule.kind == RuleKind::Provider && rule.provider.as_deref() != Some("hints") {
             return;
+        }
+        // Here because the registry or a checkout hint names it, whatever rule took it.
+        if registry.iter().any(|(p, _)| p == &raw.path) || outputs.contains_key(raw.path.as_path()) {
+            raw.meta.insert("declared".into(), Value::Bool(true));
         }
         let hint = crate::hints::artifact_hint(&raw.path, &registry).or_else(|| {
             outputs.get(raw.path.as_path()).map(|(k, h, o)| crate::hints::ArtifactHint {
@@ -1583,6 +1569,26 @@ fn build_report(
             raw.project = ws.parent().map(Path::to_path_buf);
         }
     });
+    // Build output found inside a tool's cache or temp folder (`artifacts_below`), and output a
+    // hint names, is its own item: the folder around it is sized without it, and cleaning that
+    // folder leaves it (`inner`). Anything else inside another item (a version's gem cache) is
+    // part of it and goes with it. `kept` is sorted by path, so what is inside follows.
+    for i in 0..kept.len() {
+        if kept[i].is_virtual || kept[i].action == Some(ActionKind::WorktreeRemove) {
+            continue;
+        }
+        let opted = cat.rule(&kept[i].rule).is_some_and(|r| r.param_u64("artifacts_below").unwrap_or(0) > 0);
+        let inner: Vec<Value> = kept[i + 1..]
+            .iter()
+            .take_while(|k| k.path.starts_with(&kept[i].path))
+            .filter(|k| !k.is_virtual && k.path != kept[i].path)
+            .filter(|k| opted || k.hint.is_some() || crate::hints::declared(&k.rule, &k.meta))
+            .map(|k| Value::from(k.path.to_string_lossy().to_string()))
+            .collect();
+        if !inner.is_empty() {
+            kept[i].meta.insert("inner".into(), Value::Array(inner));
+        }
+    }
     // Normalize each item's checkout to the project root that holds it.
     for raw in kept.iter_mut() {
         let base = raw.project.clone().or_else(|| (!raw.is_virtual).then(|| raw.path.clone()));
@@ -1774,6 +1780,10 @@ fn build_report(
         };
         if rule.contents {
             raw.meta.insert("contents".into(), Value::Bool(true));
+        }
+        // A command cleans the whole folder its own way: nothing inside it is kept.
+        if !matches!(action_kind, ActionKind::Delete | ActionKind::Trash) {
+            raw.meta.remove("inner");
         }
         items.push(Item {
             id: crate::util::short_hash(&format!("{}|{}", rule.id, path_s)),
