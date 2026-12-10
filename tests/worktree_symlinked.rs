@@ -76,5 +76,19 @@ fn worktrees_are_removed_by_the_path_git_recorded() {
     assert_eq!(res.results[0].status, "skipped", "{:?}", res.results[0]);
     assert_eq!(res.results[0].reason.as_deref(), Some("no longer exists"));
 
+    // Still on disk, but git forgot it after the scan: left alone with that reason, before
+    // any backup is taken.
+    let lost = home.join("dev/lost");
+    git(&repo, &["worktree", "add", "-q", "-b", "lost", &lost.to_string_lossy()]);
+    std::fs::remove_dir_all(repo.join(".git/worktrees/lost")).unwrap();
+    let backups = || std::fs::read_dir(base.join("poo/state/backups")).map(|d| d.count()).unwrap_or(0);
+    let before = backups();
+    let res = clean::clean(&[item(&lost, &repo)], &cat, &force);
+    let reason = res.results[0].reason.clone().unwrap_or_default();
+    assert!(reason.contains("git no longer lists this folder"), "{:?}", res.results[0]);
+    assert!(lost.join("a.txt").exists());
+    assert!(!git(&repo, &["branch", "--list", "poo/*"]).contains("poo/"), "no rescue branch for it");
+    assert_eq!(backups(), before, "no backup for it");
+
     std::fs::remove_dir_all(&base).unwrap();
 }
