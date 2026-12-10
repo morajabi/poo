@@ -345,3 +345,30 @@ fn full_disk_access_flapping_keeps_the_index() {
     assert!(stderr.contains("full walk: settings changed: exclude"), "{}", stderr);
     assert_eq!(index()["full_reason"], "settings changed: exclude");
 }
+
+/// A folder in a tool's cache that stops being its own item (its hint is removed) counts in
+/// the cache folder again after an incremental scan, as after a full one.
+#[test]
+fn a_child_that_stops_being_an_item_counts_in_its_parent_again() {
+    let env = Env::new("unclaim");
+    let cfg = env.dir.join("poo/config/config.toml");
+    let text = std::fs::read_to_string(&cfg).unwrap();
+    std::fs::write(&cfg, format!("{}[hints]\nenabled = true\n", text)).unwrap();
+    let cache = env.dir.join("home/.cache/check");
+    write_mb(&cache.join("history.bin"), 2);
+    write_mb(&cache.join("lab/out/blob"), 3);
+    std::fs::write(cache.join("lab/out/.poo.json"), "{\"kind\": \"lab\"}").unwrap();
+    let mb = |env: &Env, full: bool| -> (u64, bool) {
+        let (_, incremental) = env.items(full);
+        let (v, _) = env.poo(&["ls", "-n", "0", "--json"]);
+        let item = v["items"].as_array().unwrap().iter().find(|i| i["path"].as_str() == cache.to_str()).cloned().expect("cache item");
+        ((item["bytes"].as_u64().unwrap() + 500_000) / 1_000_000, incremental)
+    };
+    assert_eq!(mb(&env, true).0, 2, "the hinted folder is its own item");
+    std::fs::remove_file(cache.join("lab/out/.poo.json")).unwrap();
+    settle();
+    let (inc, was_incremental) = mb(&env, false);
+    assert!(was_incremental, "the second scan replays the journal");
+    assert_eq!(inc, 5, "the parent counts the folder again");
+    assert_eq!(mb(&env, true).0, 5, "full scans agree");
+}

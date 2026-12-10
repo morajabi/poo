@@ -377,6 +377,12 @@ fn dedupe_roots(mut roots: Vec<PathBuf>) -> Vec<PathBuf> {
     out
 }
 
+fn sorted(set: HashSet<PathBuf>) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = set.into_iter().collect();
+    v.sort();
+    v
+}
+
 /// Expands every enabled path rule into candidate paths. Exact paths beat `each` children.
 fn path_candidates(cat: &Catalog) -> Vec<(PathBuf, &Rule, bool)> {
     let rules: Vec<&Rule> = cat.enabled_rules().filter(|r| r.kind == RuleKind::Path).collect();
@@ -706,6 +712,7 @@ pub fn scan(cfg: &Config, cat: &Catalog, opts: &ScanOptions) -> Report {
                             name: path_label(path, rule),
                             rule: rule.id.clone(),
                             sized: Some((s, children)),
+                            sized_without: sorted(excl),
                             disjoint: true,
                             origin: "global".into(),
                             ..Default::default()
@@ -2767,13 +2774,15 @@ pub fn scan_incremental(cfg: &Config, cat: &Catalog, opts: &ScanOptions) -> Opti
             // Reuse the old size unless an item appeared inside it since: that one is counted
             // on its own now (a new DerivedData folder in a tool's cache).
             let excl: HashSet<PathBuf> = all_claimed.below(path).map(|p| p.to_path_buf()).collect();
+            // The same children left out as last time, too: one that is no longer an item
+            // counts here again.
             if let Some(old) = old_global.get(path) {
-                if old.rule == rule.id && excl.iter().all(|p| known.contains(p)) {
+                if old.rule == rule.id && excl.iter().all(|p| known.contains(p)) && old.sized_without.len() == excl.len() && old.sized_without.iter().all(|p| excl.contains(p)) {
                     return Some(old.clone());
                 }
             }
             let (s, children) = ctx.size_path(path, &excl)?;
-            Some(Raw { path: path.clone(), name: path_label(path, rule), rule: rule.id.clone(), sized: Some((s, children)), disjoint: true, origin: "global".into(), ..Default::default() })
+            Some(Raw { path: path.clone(), name: path_label(path, rule), rule: rule.id.clone(), sized: Some((s, children)), sized_without: sorted(excl), disjoint: true, origin: "global".into(), ..Default::default() })
         })
         .collect();
     raws.extend(globals);

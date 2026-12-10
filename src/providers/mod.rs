@@ -62,6 +62,10 @@ pub struct Raw {
     /// Sized without its claimed descendants, so nested items are not double counted.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub disjoint: bool,
+    /// The claimed descendants its size leaves out. An incremental scan re-measures it when
+    /// that set changes (a child that stops being an item counts here again).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sized_without: Vec<PathBuf>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub risks: Vec<crate::model::Risk>,
     /// Shown and sized, never cleaned by poo (its owner manages it).
