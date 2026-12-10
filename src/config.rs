@@ -446,7 +446,7 @@ pub const KEYS: &[(&str, &str)] = &[
     ("backup.stash_dirty", "Stash uncommitted work before an --include-in-use worktree removal (default on; off refuses it, except --dangerously-include-protected, which discards the work)."),
     ("backup.rescue_branches", "Save detached commits to a poo/ branch before removing (default on)."),
     ("backup.use_trash", "Move deleted folders to the Trash instead of deleting (default off)."),
-    ("backup.max_backup_bytes", "Budget for file backups; the oldest go first (default 2 GB)."),
+    ("backup.max_backup_bytes", "Budget for file backups; the oldest go first (default 2 GB). A worktree whose backup would not fit in it stays."),
     ("backup.auto_prune_days", "Drop file backups older than this (default 90; 0 keeps them until you prune)."),
     ("backup.auto_prune_git", "Also drop poo's stashes and rescue branches after auto_prune_days (default off)."),
     ("hooks.on_agent_done", "After `poo hooks install`: landed (default) | always | off."),

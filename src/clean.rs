@@ -291,6 +291,16 @@ pub fn on_external_volume(canon: &Path, dev: u64, boot_devs: &[u64]) -> bool {
         && !boot_devs.contains(&dev)
 }
 
+/// Whether the volume holding `p` is one Finder shows. macOS mounts its own volumes (Recovery,
+/// Preboot, VM, Update) `nobrowse`, under /Volumes too; a drive or volume the user added is not.
+#[cfg(target_os = "macos")]
+fn browsable_mount(p: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(c) = std::ffi::CString::new(p.as_os_str().as_bytes()) else { return false };
+    let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+    unsafe { libc::statfs(c.as_ptr(), &mut st) == 0 && st.f_flags & libc::MNT_DONTBROWSE as u32 == 0 }
+}
+
 /// The user's own `config.roots` that sit on an external volume (see `on_external_volume`),
 /// canonicalized: the single place outside home and temp that standard mode cleans in. Only
 /// pass the config file's roots, never mod or detected ones. Computed once per scan, plan or
@@ -314,7 +324,7 @@ pub fn safe_configured_roots(roots: &[String]) -> Vec<PathBuf> {
                 let cl = lower(&canon);
                 // A home on an external disk is governed by the home checks, not this.
                 let near_home = hl.starts_with(&cl) || cl.starts_with(&hl);
-                (md.is_dir() && !near_home && on_external_volume(&canon, md.dev(), &boot)).then_some(canon)
+                (md.is_dir() && !near_home && on_external_volume(&canon, md.dev(), &boot) && browsable_mount(&canon)).then_some(canon)
             })
             .collect()
     }
@@ -881,6 +891,18 @@ fn worktree_admit(item: &Item, cat: &Catalog, opts: &CleanOptions, procs_list: &
 /// Removes a linked worktree while keeping everything recoverable. Returns whether part of it
 /// is still being erased in the background.
 fn remove_worktree(item: &Item, cat: &Catalog, opts: &CleanOptions, notes: &mut Vec<String>) -> Result<bool, String> {
+    let mut made: Option<(String, String)> = None;
+    let res = remove_worktree_steps(item, cat, opts, notes, &mut made);
+    // Kept: the files are still in the worktree, so a copy would only crowd the budget (and
+    // a retry makes another).
+    if let (Err(_), Some((id, note))) = (&res, made) {
+        let _ = crate::backup::prune(&[id], None, true, false);
+        notes.retain(|n| *n != note);
+    }
+    res
+}
+
+fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes: &mut Vec<String>, made: &mut Option<(String, String)>) -> Result<bool, String> {
     let mode = opts.mode;
     let cfgb = &opts.backup;
     let repo = item.repo.clone().ok_or("worktree has no repo")?;
@@ -922,6 +944,23 @@ fn remove_worktree(item: &Item, cat: &Catalog, opts: &CleanOptions, notes: &mut 
             }
             None => {}
         }
+        // The budget for all file backups drops the oldest first: one bigger than all of it
+        // would be gone by the next clean.
+        let small_bytes: u64 = small.iter().filter_map(|f| std::fs::symlink_metadata(wt.join(f)).ok()).map(|m| m.len()).sum();
+        let planned = small_bytes + if files.len() > small.len() { data.bytes } else { 0 };
+        if !files.is_empty() && cfgb.max_backup_bytes > 0 && planned > cfgb.max_backup_bytes {
+            let e = format!(
+                "holds {} of ignored files to back up, more than backup.max_backup_bytes ({}) keeps",
+                crate::util::bytes(planned),
+                crate::util::bytes(cfgb.max_backup_bytes)
+            );
+            if mode < RiskLevel::Danger {
+                return Err(format!("{} (needs --dangerously-include-protected, which erases them)", e));
+            }
+            erased = Some(format!("erased {}", e.trim_start_matches("holds ")));
+            // The config files alone still fit, nearly always: they are kept.
+            files = if small_bytes <= cfgb.max_backup_bytes { small.clone() } else { vec![] };
+        }
         if !files.is_empty() {
             let dest = crate::backup::new_folder(&label).map_err(|e| format!("could not create worktree backup: {}", e))?;
             let total = copy_ignored_files(wt, &dest, &files, cfgb.max_total_bytes).map_err(|e| {
@@ -951,7 +990,9 @@ fn remove_worktree(item: &Item, cat: &Catalog, opts: &CleanOptions, notes: &mut 
             if files.len() > small.len() {
                 what.push(format!("{} of ignored data ({})", crate::util::bytes(data.bytes), data.describe()));
             }
-            notes.push(format!("backed up {} to {} (backup {})", what.join(" and "), tilde(&dest), b.id));
+            let note = format!("backed up {} to {} (backup {})", what.join(" and "), tilde(&dest), b.id);
+            notes.push(note.clone());
+            *made = Some((b.id.clone(), note));
         }
     }
     let has = |tag: &str| item.risks.iter().any(|r| r.tag == tag);
@@ -1386,6 +1427,7 @@ pub fn clean_with(items: &[Item], cat: &Catalog, opts: &CleanOptions, progress: 
     let total_count = items.len();
     let total_bytes: u64 = items.iter().map(|i| i.total_bytes).sum();
     let mut cancelled = false;
+    let started = now();
     if !opts.dry_run {
         crate::backup::enforce(&opts.backup);
         // Folders an interrupted clean moved aside go back (or to the reaper) first.
@@ -1517,8 +1559,8 @@ pub fn clean_with(items: &[Item], cat: &Catalog, opts: &CleanOptions, progress: 
         cb(&CleanProgress { event: "clean-progress", done: results.len(), total: total_count, freed_bytes: freed, total_bytes, current: String::new(), status: status.into() });
     }
     if !opts.dry_run {
-        // New backups may push past the budget.
-        crate::backup::enforce(&opts.backup);
+        // New backups may push past the budget; the ones this clean made stay (it just said so).
+        crate::backup::enforce_keeping(&opts.backup, started);
     }
     // A detached reaper erases what this clean (or an interrupted earlier one) buried.
     let graveyard_busy = !opts.dry_run && opts.background_delete && !crate::delete::pending().is_empty();

@@ -1578,13 +1578,34 @@ fn build_report(
             continue;
         }
         let opted = cat.rule(&kept[i].rule).is_some_and(|r| r.param_u64("artifacts_below").unwrap_or(0) > 0);
-        let inner: Vec<Value> = kept[i + 1..]
-            .iter()
-            .take_while(|k| k.path.starts_with(&kept[i].path))
-            .filter(|k| !k.is_virtual && k.path != kept[i].path)
-            .filter(|k| opted || k.hint.is_some() || crate::hints::declared(&k.rule, &k.meta))
-            .map(|k| Value::from(k.path.to_string_lossy().to_string()))
-            .collect();
+        // Too small to be listed (min_item_bytes): not its own item, so part of this one again.
+        let listed = |k: &Raw| {
+            let min = cfg.scan.min_item_bytes.max(cat.rule(&k.rule).map_or(0, |r| r.min_bytes));
+            k.action == Some(ActionKind::WorktreeRemove)
+                || k.meta.get("size_unknown").and_then(|v| v.as_bool()) == Some(true)
+                || k.sized.as_ref().is_some_and(|s| s.0.bytes >= min)
+        };
+        let mut inner: Vec<Value> = vec![];
+        let mut unlisted = Sized::default();
+        for k in kept[i + 1..].iter().take_while(|k| k.path.starts_with(&kept[i].path)) {
+            if k.is_virtual || k.path == kept[i].path || !(opted || k.hint.is_some() || crate::hints::declared(&k.rule, &k.meta)) {
+                continue;
+            }
+            if listed(k) {
+                inner.push(Value::from(k.path.to_string_lossy().to_string()));
+            } else if let Some((s, _)) = &k.sized {
+                unlisted.bytes += s.bytes;
+                unlisted.files += s.files;
+                unlisted.frees += s.frees;
+            }
+        }
+        if kept[i].disjoint && unlisted.bytes > 0 {
+            if let Some((s, _)) = kept[i].sized.as_mut() {
+                s.bytes += unlisted.bytes;
+                s.files += unlisted.files;
+                s.frees += unlisted.frees;
+            }
+        }
         if !inner.is_empty() {
             kept[i].meta.insert("inner".into(), Value::Array(inner));
         }

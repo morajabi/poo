@@ -67,6 +67,12 @@ pub fn new_folder(label: &str) -> std::io::Result<PathBuf> {
 /// Applies the age limit and the size budget from config. Stashes and branches are only
 /// pruned by age, and only when `auto_prune_git` is on.
 pub fn enforce(cfg: &crate::config::BackupConfig) -> PruneResult {
+    enforce_keeping(cfg, i64::MAX)
+}
+
+/// `enforce`, but the size budget never drops a file backup made at or after `since` (the
+/// ones the clean that just ran made: it reported them as kept).
+pub fn enforce_keeping(cfg: &crate::config::BackupConfig, since: i64) -> PruneResult {
     let mut res = PruneResult { pruned: vec![], failed: vec![], freed_bytes: 0, dry_run: false };
     if cfg.auto_prune_days > 0 {
         let r = prune(&[], Some(cfg.auto_prune_days), !cfg.auto_prune_git, false);
@@ -80,7 +86,7 @@ pub fn enforce(cfg: &crate::config::BackupConfig) -> PruneResult {
         let mut total: u64 = files.iter().map(|b| b.bytes).sum();
         let mut drop = vec![];
         for b in &files {
-            if total <= cfg.max_backup_bytes {
+            if total <= cfg.max_backup_bytes || b.at >= since {
                 break;
             }
             total -= b.bytes;
@@ -106,7 +112,8 @@ fn index_path() -> PathBuf {
 
 pub fn record(mut b: Backup) -> Result<Backup> {
     if b.id.is_empty() {
-        b.id = short_hash(&format!("{}|{}|{}|{:?}", b.kind, b.source, b.at, b.r#ref));
+        // The folder too: two backups of one worktree in the same second differ only there.
+        b.id = short_hash(&format!("{}|{}|{}|{:?}|{:?}", b.kind, b.source, b.at, b.r#ref, b.path));
     }
     std::fs::create_dir_all(dir())?;
     let mut f = std::fs::OpenOptions::new().create(true).append(true).open(index_path())?;
@@ -286,17 +293,36 @@ pub fn restore(id: &str, to: Option<&Path>) -> Result<(String, u64)> {
                 );
             }
             let mut n = 0;
+            let mut through_links = vec![];
             for f in walk(&from) {
                 let rel = f.strip_prefix(&from)?;
                 let dest = to.join(rel);
-                if dest.exists() {
+                // Never write through a link (even a dangling one) out of the folder.
+                let mut at = to.clone();
+                let linked = rel.components().any(|c| {
+                    at.push(c);
+                    std::fs::symlink_metadata(&at).is_ok_and(|m| m.file_type().is_symlink())
+                });
+                if linked {
+                    through_links.push(rel.to_path_buf());
+                    continue;
+                }
+                if std::fs::symlink_metadata(&dest).is_ok() {
                     continue;
                 }
                 std::fs::create_dir_all(dest.parent().unwrap())?;
                 std::fs::copy(&f, &dest)?;
                 n += 1;
             }
-            Ok((format!("restored {} into {}", crate::util::plural(n, "file"), tilde(&to)), n))
+            let mut msg = format!("restored {} into {}", crate::util::plural(n, "file"), tilde(&to));
+            if !through_links.is_empty() {
+                msg.push_str(&format!(
+                    "; skipped {} whose place there is a symbolic link (copy them from {})",
+                    crate::util::plural(through_links.len() as u64, "file"),
+                    tilde(&from)
+                ));
+            }
+            Ok((msg, n))
         }
         "stash" => Ok((
             format!(

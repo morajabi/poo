@@ -92,14 +92,15 @@ pub fn describe_roots(roots: &[String]) -> String {
 }
 
 /// The enabled artifact rules, gathered once per scan or clean, that say a folder is build
-/// output or a cache.
+/// output or a cache. Rules for data poo cannot recreate (archives, local databases,
+/// notebook checkpoints) explain nothing: those folders are data like any other.
 pub struct Explainer<'a> {
     rules: Vec<&'a Rule>,
 }
 
 impl<'a> Explainer<'a> {
     pub fn new(cat: &'a Catalog) -> Self {
-        Self { rules: cat.enabled_rules().filter(|r| r.kind == RuleKind::Artifact).collect() }
+        Self { rules: cat.enabled_rules().filter(|r| r.kind == RuleKind::Artifact && r.cost != crate::model::Cost::Data).collect() }
     }
 
     /// Whether a rule says this folder is build output. The folder and its parent are only
