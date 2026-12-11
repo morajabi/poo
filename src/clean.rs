@@ -1227,9 +1227,15 @@ fn perform(item: &Item, cat: &Catalog, opts: &CleanOptions, notes: &mut Vec<Stri
 /// scan measured and the command is pinned to it. No placeholders: the endpoint goes as is.
 fn docker_argv(item: &Item) -> Result<Vec<String>, String> {
     let target = crate::providers::checked_docker_target(item)?;
-    let argv = item.action.command.clone().ok_or("no command")?;
-    let pinned = target.command(&[]);
-    if argv.len() <= pinned.len() || !argv.starts_with(&pinned) {
+    pinned_docker_argv(item.action.command.clone().ok_or("no command")?, &target.command(&[]))
+}
+
+/// `argv` if it is `docker --context <name> <args>` for the pinned `docker --context <name>`.
+/// The scan keeps the docker it found by its full path (so a schedule's minimal PATH runs the
+/// same one), so the program matches by name; the context must match exactly.
+pub(crate) fn pinned_docker_argv(argv: Vec<String>, pinned: &[String]) -> Result<Vec<String>, String> {
+    let is_docker = argv.first().is_some_and(|p| Path::new(p).file_name().is_some_and(|n| n == "docker"));
+    if argv.len() <= pinned.len() || !is_docker || argv[1..pinned.len()] != pinned[1..] {
         return Err("Docker command does not match the reviewed target. Run a full scan and review the new preview.".into());
     }
     Ok(argv)
@@ -1627,6 +1633,25 @@ fn snapshot_hint_for(listing: &str) -> Option<String> {
             crate::util::plural(n as u64, "local Time Machine snapshot")
         )
     })
+}
+
+#[cfg(test)]
+#[test]
+fn docker_commands_match_the_pinned_context_by_program_name() {
+    let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let pinned = v(&["docker", "--context", "default"]);
+    // As 0.1.24 stored it, and as 0.1.25's scan stores it (the docker it found, by full path).
+    assert!(pinned_docker_argv(v(&["docker", "--context", "default", "builder", "prune", "-f"]), &pinned).is_ok());
+    assert!(pinned_docker_argv(v(&["/usr/local/bin/docker", "--context", "default", "image", "prune", "-a", "-f"]), &pinned).is_ok());
+    // Another program, another context, no context, or nothing to run.
+    for bad in [
+        v(&["/tmp/not-docker", "--context", "default", "image", "prune"]),
+        v(&["/usr/local/bin/docker", "--context", "remote", "image", "prune"]),
+        v(&["/usr/local/bin/docker", "image", "prune", "-a", "-f"]),
+        v(&["/usr/local/bin/docker", "--context", "default"]),
+    ] {
+        assert!(pinned_docker_argv(bad.clone(), &pinned).is_err(), "{:?}", bad);
+    }
 }
 
 #[cfg(test)]
