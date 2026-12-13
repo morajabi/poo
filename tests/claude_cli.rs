@@ -44,3 +44,12 @@ fn install_runs_claude_from_local_bin() {
     assert!(log[1].starts_with("mcp add --scope user poo -- ") && log[1].ends_with(" mcp"), "{}", log[1]);
     let _ = std::fs::remove_dir_all(&home);
 }
+
+#[test]
+fn uninstall_runs_claude_from_local_bin() {
+    let home = fake_home("uninstall");
+    let out = poo(&home, &["uninstall", "claude"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(argv(&home), ["mcp remove --scope user poo"]);
+    let _ = std::fs::remove_dir_all(&home);
+}

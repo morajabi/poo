@@ -279,9 +279,11 @@ pub fn uninstall(id: &str) -> Result<Vec<String>> {
         }
     }
     match &spec.mcp {
-        McpKind::ClaudeCli if which("claude").is_some() => {
-            let _ = std::process::Command::new("claude").args(["mcp", "remove", "--scope", "user", "poo"]).output();
-            done.push("claude mcp remove poo".into());
+        McpKind::ClaudeCli => {
+            if let Some(claude) = which("claude") {
+                let _ = claude_cmd(&claude).args(["mcp", "remove", "--scope", "user", "poo"]).output();
+                done.push("claude mcp remove poo".into());
+            }
         }
         McpKind::JsonServers(p) if p.exists() => {
             merge_json(p, |v| {
