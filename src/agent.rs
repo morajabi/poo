@@ -4,7 +4,7 @@
 use crate::catalog::Catalog;
 use crate::config::Config;
 use crate::model::{Report, RuleKind, Tier};
-use crate::util::{bytes, home, tilde, which};
+use crate::util::{bytes, home, tilde, tool_path, which};
 use anyhow::{Context, Result};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -48,6 +48,14 @@ fn poo_bin() -> String {
         .and_then(|p| std::fs::canonicalize(p).ok())
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_else(|| "poo".into())
+}
+
+/// `claude` by the path `which` found it at: the app's launchd PATH has neither `~/.local/bin`
+/// nor the node that a script installed beside it needs.
+fn claude_cmd(claude: &Path) -> std::process::Command {
+    let mut c = std::process::Command::new(claude);
+    c.env("PATH", tool_path(&claude.to_string_lossy()));
+    c
 }
 
 fn env_dir(var: &str, default: &str) -> PathBuf {
@@ -209,9 +217,9 @@ pub fn install(id: &str, skill: bool, mcp: bool) -> Result<Vec<String>> {
     if mcp {
         match &spec.mcp {
             McpKind::ClaudeCli => {
-                if which("claude").is_some() {
-                    let _ = std::process::Command::new("claude").args(["mcp", "remove", "--scope", "user", "poo"]).output();
-                    let out = std::process::Command::new("claude")
+                if let Some(claude) = which("claude") {
+                    let _ = claude_cmd(&claude).args(["mcp", "remove", "--scope", "user", "poo"]).output();
+                    let out = claude_cmd(&claude)
                         .args(["mcp", "add", "--scope", "user", "poo", "--", &bin, "mcp"])
                         .output()?;
                     if !out.status.success() {
