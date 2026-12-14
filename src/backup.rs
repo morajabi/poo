@@ -407,13 +407,17 @@ pub fn record_recovery(mut recovery: Recovery) -> Result<Recovery> {
     let folder = dir().join("recoveries");
     std::fs::create_dir_all(&folder)?;
     let path = folder.join(format!("{}.json", recovery.id));
-    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
+    static TEMP_NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let temp = folder.join(format!(".{}.tmp-{}-{}", recovery.id, std::process::id(),
+        TEMP_NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&temp)?;
     let result = (|| -> Result<()> {
         serde_json::to_writer(&mut f, &recovery)?;
         f.sync_all()?;
+        std::fs::hard_link(&temp, &path)?;
         Ok(())
     })();
-    if result.is_err() { let _ = std::fs::remove_file(path); }
+    let _ = std::fs::remove_file(&temp);
     result?;
     Ok(recovery)
 }
@@ -441,7 +445,11 @@ fn recovery_records() -> Result<Vec<Recovery>> {
     for entry in entries {
         let entry = entry?;
         if entry.path().extension().is_some_and(|ext| ext == "json") {
-            records.push(parse_recovery(&std::fs::read(entry.path())?)?);
+            let path = entry.path();
+            match std::fs::read(&path).map_err(anyhow::Error::from).and_then(|data| parse_recovery(&data)) {
+                Ok(record) => records.push(record),
+                Err(e) => eprintln!("poo: skipping unreadable recovery {}: {e}", path.display()),
+            }
         }
     }
     records.sort_by(|a, b| a.id.cmp(&b.id));
@@ -526,19 +534,6 @@ pub struct RecoveryPlan {
     pub skipped_files: Vec<String>,
     pub ok: bool,
     pub message: String,
-}
-
-pub fn recover(id: &str, to: &Path, dry_run: bool, skip_missing_files: bool, expected_skipped: Option<&[String]>) -> Result<RecoveryPlan> {
-    let to = if to.is_absolute() { to.to_path_buf() } else { std::env::current_dir()?.join(to) };
-    let to = to.as_path();
-    let recovery = recovery(id)?.ok_or_else(|| anyhow!("no recovery `{}`", id))?;
-    let mut plan = preview_recovery(recovery, to, skip_missing_files)?;
-    if !dry_run && expected_skipped.is_some_and(|expected| expected != plan.skipped_files) {
-        plan.missing.push("file backup availability changed; preview again".into());
-        plan.ok = false;
-    }
-    if dry_run || !plan.ok { return Ok(plan); }
-    execute_recovery(plan, skip_missing_files)
 }
 
 pub fn preview_recovery(recovery: Recovery, to: &Path, skip_missing_files: bool) -> Result<RecoveryPlan> {

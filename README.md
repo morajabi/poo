@@ -126,6 +126,8 @@ Schedules and the low-disk guard stop at `idle` by default. Nothing automatic ev
 - Worktrees are backed up first: uncommitted work is stashed, detached commits saved to a
   branch, small ignored files like `.env` copied aside. `poo backups` restores them.
   `poo backups recover <id> --to <new-folder>` recreates a saved worktree and its backups together.
+  The recovered checkout is detached at the saved commit. File availability checks compare paths
+  and sizes, so they cannot detect same-size content changes; ignored symbolic links are not backed up.
   If an entire files backup is missing, `--skip-missing-files` explicitly skips it; other missing pieces still block recovery.
   Other ignored files go with the worktree; `backup.ignored_data = true` backs up the ones
   no rule explains (run output, notes) and data like archives and local databases too, and

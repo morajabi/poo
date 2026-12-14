@@ -1132,7 +1132,7 @@ fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes:
     if let Some(listing) = ignored.as_deref() {
         use std::os::unix::ffi::OsStrExt;
         let ex = crate::ignored::Explainer::new(cat);
-        if ignored_links_present(wt, listing) { omitted.push("ignored symbolic links were omitted".into()); }
+        omitted.push("ignored symbolic links are not backed up".into());
         if listing.split(|b| *b == 0).filter(|entry| entry.ends_with(b"/"))
             .any(|entry| ex.explains(&wt.join(std::ffi::OsStr::from_bytes(&entry[..entry.len()-1])))) {
             omitted.push("ignored build output was omitted".into());
@@ -1178,20 +1178,6 @@ fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes:
             Ok(false)
         }
     }
-}
-
-// Inspect ignored entries without following links, including links inside ignored folders.
-fn ignored_links_present(wt: &Path, listing: &[u8]) -> bool {
-    use std::os::unix::ffi::OsStrExt;
-    fn has_link(path: &Path) -> bool {
-        let Ok(md) = std::fs::symlink_metadata(path) else { return false };
-        if md.file_type().is_symlink() { return true; }
-        md.is_dir() && std::fs::read_dir(path).is_ok_and(|entries| entries.flatten().any(|e| has_link(&e.path())))
-    }
-    listing.split(|b| *b == 0).filter(|s| !s.is_empty()).any(|entry| {
-        let entry = entry.strip_suffix(b"/").unwrap_or(entry);
-        has_link(&wt.join(std::ffi::OsStr::from_bytes(entry)))
-    })
 }
 
 /// Moves a worktree's ignored folders into a staging area on the same volume, so removing the
