@@ -15,7 +15,8 @@
 //! use, an open agent or editor, uncommitted or unpushed work, your safety lists and the
 //! safety floor still decide.
 //!
-//! Off by default (`hints.enabled`): until it is on, poo reads no hint at all. On or off,
+//! These hints are off by default (`hints.enabled`). Session lists are a separate opt-in
+//! (`hints.claims`) because they can only keep worktrees. On or off,
 //! nothing git tracks and no checkout below is ever deleted because a hint called it build
 //! output (`deletable`, checked on every scan and again right before cleaning).
 
@@ -143,6 +144,74 @@ fn read_json(f: &Path) -> Option<(Value, i64)> {
 
 fn text(v: &Value, k: &str) -> Option<String> {
     v.get(k).and_then(|x| x.as_str()).map(str::trim).filter(|x| !x.is_empty()).map(|s| s.chars().take(500).collect())
+}
+
+/// Each configured file is a complete snapshot. A partial list could silently drop
+/// a session, so if any entry is invalid we cannot trust even its coverage roots.
+struct SessionList {
+    expires: i64,
+    roots: Vec<PathBuf>,
+    claims: Vec<(PathBuf, String)>,
+}
+
+fn session_path(v: &Value) -> Option<PathBuf> {
+    let s = v.as_str()?;
+    let p = Path::new(s);
+    if !p.is_absolute() || s.contains('\0') || p.components().any(|c| c == Component::ParentDir) {
+        return None;
+    }
+    // Resolve aliases like /tmp even if the last component does not exist yet.
+    for parent in p.ancestors() {
+        if let Ok(real) = std::fs::canonicalize(parent) {
+            return Some(real.join(p.strip_prefix(parent).ok()?));
+        }
+    }
+    Some(p.into())
+}
+
+impl SessionList {
+    fn parse(v: &Value) -> Option<Self> {
+        let expires = v.get("expires")?.as_i64()?;
+        let roots = v.get("coverage_roots")?.as_array()?.iter().map(session_path).collect::<Option<_>>()?;
+        let mut claims = vec![];
+        for c in v.get("claims")?.as_array()? {
+            claims.push((session_path(c.get("path")?)?, text(c, "holder")?));
+        }
+        Some(Self { expires, roots, claims })
+    }
+}
+
+pub(crate) struct Claims(Vec<(String, Option<SessionList>)>);
+
+impl Claims {
+    pub fn load(files: &[String]) -> Self {
+        Self(files.iter().map(|file| {
+            let list = read_json(&crate::util::expand(file)).and_then(|(v, _)| SessionList::parse(&v));
+            (file.clone(), list)
+        }).collect())
+    }
+
+    pub fn holds(&self, wt: &Path) -> Option<String> {
+        if self.0.is_empty() {
+            return None;
+        }
+        let wt = std::fs::canonicalize(wt).unwrap_or_else(|_| wt.to_owned());
+        let now = crate::util::now();
+        for (file, list) in &self.0 {
+            let Some(list) = list else {
+                return Some(format!("could not read session list {} (missing, a symlink, over 64 KB or invalid format), keeping all worktrees", file));
+            };
+            let claim = list.claims.iter().find(|(p, _)| wt.starts_with(p) || p.starts_with(&wt));
+            if list.expires <= now {
+                if claim.is_some() || list.roots.iter().any(|r| wt.starts_with(r)) {
+                    return Some(format!("{} expired {}, keeping worktrees it covers", file, crate::util::age(list.expires.max(0))));
+                }
+            } else if let Some((_, holder)) = claim {
+                return Some(format!("held by {} ({})", holder, file));
+            }
+        }
+        None
+    }
 }
 
 fn clean_path(s: &str) -> Option<PathBuf> {
@@ -467,6 +536,20 @@ pub fn still_declared(path: &Path, project: Option<&Path>) -> Result<(), String>
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn session_paths_overlap_by_component_and_expire_at_the_deadline() {
+        let now = crate::util::now();
+        let claims = |expires| Claims(vec![("manager.json".into(), SessionList::parse(&json!({
+            "expires": expires, "coverage_roots": ["/w"], "claims": [{"path": "/w/a", "holder": "agent"}]
+        })))]);
+        let live = claims(now + 3600);
+        for path in ["/w", "/w/a", "/w/a/sub"] {
+            assert!(live.holds(Path::new(path)).unwrap().contains("held by agent"));
+        }
+        assert!(live.holds(Path::new("/w/ab")).is_none());
+        assert!(claims(now).holds(Path::new("/w/ab")).unwrap().contains("expired"));
+    }
 
     #[test]
     fn times() {

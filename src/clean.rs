@@ -819,6 +819,15 @@ fn unreachable_head(item: &Item) -> Result<Option<String>, String> {
     Ok((!git::reachable(Path::new(repo), &head)).then_some(head))
 }
 
+/// A session can start or pause after a scan, and even after admission. No mode
+/// overrides a live hold. The list must release the checkout first.
+fn recheck_claim(item: &Item, cat: &Catalog) -> Result<(), String> {
+    if let Some(reason) = crate::hints::Claims::load(&cat.claims).holds(Path::new(&item.path)) {
+        return Err(format!("{}; kept by its session manager", reason));
+    }
+    Ok(())
+}
+
 /// What a worktree holds now that removing it would lose for good, whatever the report said:
 /// checkouts inside it (a clone in vendor/, an agent's worktree, a submodule) go with it, and
 /// poo cannot stash or rescue their work. Refused below danger mode; warnings in it.
@@ -828,6 +837,7 @@ fn worktree_admit(item: &Item, cat: &Catalog, opts: &CleanOptions, procs_list: &
     // In use since the scan: an agent, editor or shell opened in it, or a commit, checkout
     // or rebase in the last scan.hot_minutes. Same level as the scan's risks.
     let wt = Path::new(&item.path);
+    recheck_claim(item, cat)?;
     let present = procs::presence_inside(procs_list, wt);
     if !present.is_empty() {
         let e = format!("{} is open here; cleaning costs it a rebuild", present.join(", "));
@@ -926,6 +936,7 @@ fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes:
             GONE.to_string()
         }
     })?;
+    recheck_claim(item, cat)?;
     let label = wt.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "worktree".into());
     let label = if label == Path::new(&repo).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default() {
         // ~/.codex/worktrees/<task>/<repo>: the task folder names it.
@@ -1096,7 +1107,8 @@ fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes:
     let staged = stage_ignored(wt, ignored.as_deref());
     // 5. Remove. What is left is committed, stashed, ignored or known build output, so
     // --force only skips git's refusal over untracked build folders.
-    if let Err(e) = git_out(&repo, &["worktree", "remove", "--force", &registered]) {
+    let removed = recheck_claim(item, cat).and_then(|_| git_out(&repo, &["worktree", "remove", "--force", &registered]));
+    if let Err(e) = removed {
         return match staged.map(|s| s.undo()) {
             Some(Err(stuck)) => Err(format!("{}; {}", e, stuck)),
             _ => Err(e),
@@ -1633,6 +1645,34 @@ fn snapshot_hint_for(listing: &str) -> Option<String> {
             crate::util::plural(n as u64, "local Time Machine snapshot")
         )
     })
+}
+
+#[cfg(test)]
+#[test]
+fn session_claim_stops_removal_before_unlock_even_without_admission() {
+    let root = std::env::temp_dir().join(format!("poo-claim-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let repo = root.to_str().unwrap();
+    let wt = root.join("checkout");
+    git_out(repo, &["init", "-q"]).unwrap();
+    git_out(repo, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-qm", "init"]).unwrap();
+    git_out(repo, &["worktree", "add", "--detach", "--lock", "checkout"]).unwrap();
+    let file = root.join("sessions.json");
+    let doc = serde_json::json!({"expires": now() + 3600, "coverage_roots": [root], "claims": [{"path": wt, "holder": "review"}]});
+    std::fs::write(&file, doc.to_string()).unwrap();
+    let cat = Catalog { claims: vec![file.to_string_lossy().into()], ..Default::default() };
+    let item: Item = serde_json::from_value(serde_json::json!({
+        "id": "test", "name": "checkout", "rule": "test", "bucket": "test", "group": "test", "repo": root, "path": wt,
+        "bytes": 0, "total_bytes": 0, "files": 0, "tier": "cold", "cost": "rebuild", "reasons": [],
+        "action": {"kind": "worktree-remove"}, "risks": [{"tag": "locked", "level": "in-use", "message": "locked"}]
+    })).unwrap();
+    let mut notes = vec![];
+    let opts = CleanOptions { mode: RiskLevel::Danger, ..Default::default() };
+    let err = remove_worktree(&item, &cat, &opts, &mut notes).unwrap_err();
+    assert!(err.contains("held by review"), "{}", err);
+    assert!(notes.is_empty() && wt.join(".git").exists());
+    assert!(git_out(repo, &["worktree", "list", "--porcelain"]).unwrap().contains("locked"));
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[cfg(test)]

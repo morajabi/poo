@@ -184,7 +184,7 @@ first (review), kept (protected).
 ## Hints
 
 Agents and scripts can tell poo what they made. A hint informs; it never decides alone.
-Hints are off by default while they get more testing: turn them on with
+Build and checkout hints are off by default while they get more testing: turn them on with
 `poo config set hints.enabled true`. Off, poo reads none of them (`poo hint` still writes them).
 On or off, nothing git tracks and no checkout anywhere below is ever deleted because a hint
 calls it build output: poo asks git and looks for `.git` on every scan and again right before
@@ -197,6 +197,22 @@ an open agent or editor, uncommitted or unpushed work, `[safety]` and the floor 
 | `.poo.json` in a folder | that folder is build output (rule `hint.folder` when no specific rule knows it) |
 | `~/.config/poo/hints/*.json` | the same with a `path`, one object or an array, for places poo does not walk (rule `hint.declared`) |
 | `poo.json` in a checkout's git dir | the agent working there, its task's status, and untracked `outputs` |
+| a session list named in `hints.claims` | worktrees a session manager needs, even while the agent is away |
+
+Use `poo config add hints.claims /path/to/sessions.json` for each manager. This works even
+with `hints.enabled` off. Have the manager replace the file atomically before it expires.
+
+```json
+{"expires": 1893456000, "coverage_roots": ["/dev/work"], "claims": [{"path": "/dev/work/login", "holder": "review"}]}
+```
+
+All fields are required. Use integer Unix seconds for `expires`, absolute paths without
+`..` and a nonempty name for `holder`. A claim at, above or below a worktree keeps that
+checkout out of plans and cleanup in every mode. Build output inside it follows the usual
+rules. poo checks again before removal. After expiry, poo keeps the listed checkouts and
+every worktree under `coverage_roots`. A missing or invalid file, a symlink or a file over
+64 KiB keeps all worktrees because coverage is unknown. To release a checkout, drop its
+claim from a fresh list (use `"claims": []` to release all). The usual checks apply again.
 
 Artifact fields: `owner` (absolute path of the project or worktree; gone means orphaned
 unless `"delete_with_owner": false`), `kind`, `by`, `session`, `rebuild` (shown instead of the

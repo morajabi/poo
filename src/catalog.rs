@@ -304,6 +304,7 @@ pub struct Catalog {
     pub guards: Vec<Guard>,
     pub roots: Vec<String>,
     pub worktree_homes: Vec<WorktreeHome>,
+    pub claims: Vec<String>,
     pub stacks: Vec<Stack>,
     pub launchers: Vec<Launcher>,
     pub errors: Vec<String>,
@@ -797,6 +798,7 @@ pub fn load(cfg: &Config) -> Catalog {
         plans: plan_list,
         roots,
         worktree_homes: homes,
+        claims: cfg.hints.claims.clone(),
         build_tools: {
             let mut v: Vec<String> = stacks.iter().flat_map(|s| s.tools.iter().cloned()).collect();
             v.extend(guards.iter().filter(|g| g.kind == "process").flat_map(|g| g.names.iter().cloned()));

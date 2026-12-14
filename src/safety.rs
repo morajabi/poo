@@ -193,7 +193,11 @@ pub fn loosens(old: &Config, new: &Config) -> Vec<String> {
     };
     tier("safety.auto_max_tier", old.safety.auto_tier(), new.safety.auto_tier(), &mut out);
     tier("agents.auto_clean_max_tier", old.agents.auto_clean_max_tier, new.agents.auto_clean_max_tier, &mut out);
-    for (key, a, b) in [("safety.keep", &old.safety.keep, &new.safety.keep), ("safety.check_first", &old.safety.check_first, &new.safety.check_first)] {
+    for (key, a, b) in [
+        ("safety.keep", &old.safety.keep, &new.safety.keep),
+        ("safety.check_first", &old.safety.check_first, &new.safety.check_first),
+        ("hints.claims", &old.hints.claims, &new.hints.claims),
+    ] {
         for e in a.iter().filter(|e| !b.contains(e)) {
             out.push(format!("removes {} from {}", e, key));
         }
@@ -392,6 +396,15 @@ mod tests {
     fn bad_entries_are_skipped_not_fatal() {
         let s = Safety::new(&SafetyConfig { keep: vec!["relative/path".into(), "".into()], ..Default::default() });
         assert!(s.is_empty());
+    }
+
+    #[test]
+    fn dropping_a_session_list_needs_approval() {
+        let old = Config::default();
+        let mut new = old.clone();
+        new.hints.claims.push("~/sessions.json".into());
+        assert!(loosens(&old, &new).is_empty());
+        assert_eq!(loosens(&new, &old), ["removes ~/sessions.json from hints.claims"]);
     }
 
     #[test]

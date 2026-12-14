@@ -2,6 +2,7 @@
 //! evaluates them against a report.
 
 use crate::catalog::{Catalog, Plan};
+use crate::hints::Claims;
 use crate::model::{ActionKind, Item, PlanSummary, Report, RiskLevel, Tier};
 use serde::Serialize;
 
@@ -105,7 +106,11 @@ impl Admission<'_> {
         Self { mode, ..Default::default() }
     }
     pub fn admits(&self, cat: &Catalog, i: &Item) -> bool {
+        self.admits_with_claims(cat, i, &Claims::load(&cat.claims))
+    }
+    fn admits_with_claims(&self, cat: &Catalog, i: &Item, claims: &Claims) -> bool {
         crate::clean::admit_static(i, cat, self.mode, self.max_tier, self.allowed_roots).is_ok()
+            && (i.action.kind != ActionKind::WorktreeRemove || claims.holds(i.path.as_ref()).is_none())
     }
 }
 
@@ -125,10 +130,12 @@ pub fn default_target(plan: &Plan, report: &Report) -> Option<u64> {
 }
 
 pub fn evaluate(plan: &Plan, report: &Report, filter: &Filter, target: Option<u64>, cat: &Catalog, adm: Admission) -> PlanResult {
+    // A cached report may predate a session. Read each list once for this plan.
+    let claims = Claims::load(&cat.claims);
     let mut items: Vec<Item> = report
         .items
         .iter()
-        .filter(|i| eligible(plan, i) && filter.matches(i) && adm.admits(cat, i))
+        .filter(|i| eligible(plan, i) && filter.matches(i) && adm.admits_with_claims(cat, i, &claims))
         .cloned()
         .collect();
     let mut target_bytes = None;

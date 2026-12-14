@@ -1694,6 +1694,7 @@ fn build_report(
     }
 
     let safety = crate::safety::Safety::new(&cfg.safety);
+    let claims = crate::hints::Claims::load(&cat.claims);
     let mut items: Vec<Item> = vec![];
     for mut raw in kept {
         let Some(rule) = cat.rule(&raw.rule) else { continue };
@@ -1761,6 +1762,16 @@ fn build_report(
         let (mut tier, mut reasons, mut risks) = (verdict.tier, verdict.reasons, verdict.risks);
         if let Some(k) = tool_kept.get(raw.path.to_string_lossy().as_ref()) {
             tool_keeps(k, sized.bytes, now(), &mut tier, &mut reasons, &mut risks);
+        }
+        // Apply holds after classification so active and protected checkouts keep their risks.
+        if raw.action == Some(ActionKind::WorktreeRemove) {
+            if let Some(why) = claims.holds(&raw.path) {
+                if matches!(tier, Tier::Junk | Tier::Cold | Tier::Idle | Tier::Warm) {
+                    tier = Tier::Review;
+                }
+                reasons.insert(0, why.clone());
+                risks.push(Risk::new("session-claim", RiskLevel::Force, why));
+            }
         }
         // Removing a whole checkout is more disruptive than deleting its build output:
         // only cold (landed or long unused) worktrees go without --force.

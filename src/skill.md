@@ -251,6 +251,10 @@ folders of build output you made there; `keep_paths` are untracked files that ho
 Rewrite the file when that changes: an `active` nobody rewrote for 3 days is ignored, and
 commits or edits after `done` cancel it.
 
+**Session managers** can keep paused worktrees even with hints off. For each file in
+`hints.claims`, publish `{"expires":1893456000,"coverage_roots":["/work"],"claims":[{"path":"/work/a","holder":"review"}]}`.
+Refresh before expiry (Unix seconds) and remove released claims. Stale lists keep covered worktrees.
+
 ## Teach poo the user's setup
 
 poo can only act on what a rule matches. Most machines have more than the built-in rules
