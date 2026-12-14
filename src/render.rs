@@ -730,11 +730,12 @@ pub fn backups(list: &[crate::backup::Backup], total: u64, cfg: &crate::config::
     for b in list {
         let wh = match b.kind.as_str() {
             "files" => b.path.as_deref().map(|p| tilde(Path::new(p))).unwrap_or_default(),
+            "secret" => format!("{} · {}{}", b.file.as_deref().unwrap_or(""), b.r#ref.as_deref().unwrap_or(""), if b.exists { "" } else { " (unavailable)" }),
             _ => format!("{} in {}", b.r#ref.clone().unwrap_or_default(), b.repo.as_deref().map(|r| tilde(Path::new(r))).unwrap_or_default()),
         };
         println!(
             "{}  {}  {}  {}  {}  {}",
-            st.dim(&pad(&b.id, 12)),
+            st.dim(&if b.kind == "secret" { b.id.clone() } else { pad(&b.id, 12) }),
             pad(&b.kind, 7),
             rpad(&if b.kind == "files" { bytes(b.bytes) } else { format!("{} files", b.files) }, 9),
             st.dim(&rpad(&age(b.at), 9)),

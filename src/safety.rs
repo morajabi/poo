@@ -339,6 +339,11 @@ pub fn loosens_with(old: &Config, new: &Config, cat: &Catalog) -> Vec<String> {
         }
     }
     let (ob, nb) = (&old.backup, &new.backup);
+    for (file, reference) in &ob.secrets {
+        if nb.secrets.get(file) != Some(reference) {
+            out.push(format!("stops keeping {} out of plain backups", file));
+        }
+    }
     for (on, off, what) in [
         (ob.config_files, nb.config_files, "turns off backups of ignored config files"),
         (ob.ignored_data, nb.ignored_data, "turns off backups of ignored data no rule explains"),

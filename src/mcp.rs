@@ -88,7 +88,7 @@ fn tools() -> Value {
             "dry_run": {"type": "boolean", "default": true},
             "approved_by_user": {"type": "boolean", "default": false, "description": "For add, enable, and run with dry_run false: only after the user saw the preview and said yes"}
          }, "required": ["action"]}},
-        {"name": "backups", "description": "What poo saved before cleaning (copies of small ignored files and, with backup.ignored_data, ignored data no rule explains, stashes of uncommitted work, rescue branches). Actions: list, prune (ids or older_than_days; permanent: dry_run false returns the list and needs_approval until you pass approved_by_user: true after the user agreed), restore (id; copies files back without overwriting).",
+        {"name": "backups", "description": "What poo saved before cleaning (copies of small ignored files and, with backup.ignored_data, ignored data no rule explains, stashes of uncommitted work, rescue branches). Secret backups expose references and availability only; pruning drops their records but keeps the keychain items. Actions: list, prune (ids or older_than_days; permanent: dry_run false returns the list and needs_approval until you pass approved_by_user: true after the user agreed), restore (id; copies files back without overwriting; secret restore is CLI-only).",
          "inputSchema": {"type": "object", "properties": {
             "action": {"type": "string", "enum": ["list", "prune", "restore"]},
             "ids": {"type": "array", "items": {"type": "string"}}, "older_than_days": {"type": "integer"},
@@ -465,12 +465,15 @@ fn call(ctx: &mut Ctx, name: &str, a: &Value) -> Result<Value> {
                     let approved = a.get("approved_by_user").and_then(|v| v.as_bool()).unwrap_or(false);
                     if !dry && !approved {
                         let preview = serde_json::to_value(crate::backup::prune(&ids, days, false, true))?;
-                        return Ok(json!({"status": "needs_approval", "message": "Not pruned. Backups are the only copy of what poo saved before cleaning, and pruning is permanent. Show the user this list and call again with approved_by_user: true once they agree.", "would_prune": preview}));
+                        return Ok(json!({"status": "needs_approval", "message": "Not pruned. Backups are the only copy of what poo saved before cleaning, and pruning is permanent. Secret records removed by pruning cannot be restored by poo; their keychain items remain. Show the user this list and call again with approved_by_user: true once they agree.", "would_prune": preview}));
                     }
                     Ok(serde_json::to_value(crate::backup::prune(&ids, days, false, dry))?)
                 }
                 "restore" => {
                     let id = s(a, "id").ok_or_else(|| anyhow!("id is required"))?;
+                    if crate::backup::kind(&id).as_deref() == Some("secret") {
+                        return Err(anyhow!("secret backups can only be restored with the CLI and --to <folder>"));
+                    }
                     let (m, n) = crate::backup::restore(&id, None)?;
                     Ok(json!({"ok": true, "message": m, "files": n}))
                 }
@@ -725,4 +728,19 @@ pub fn serve() -> Result<()> {
         }
     }
     Ok(())
+}
+
+
+#[cfg(test)]
+mod secret_mcp_tests {
+    use super::*;
+    #[test]
+    fn secret_mcp_refuses_restore_and_hides_values() {
+        if crate::isolated_secret_test("mcp::secret_mcp_tests::secret_mcp_refuses_restore_and_hides_values") { return; }
+        let mut ctx = Ctx::load().unwrap();
+        crate::backup::record(crate::backup::Backup { id: "fixture".into(), at: 1, kind: "secret".into(), label: "fixture".into(), source: "fixture".into(), item: None, file: Some(".env".into()), path: None, repo: None, r#ref: Some("keychain:bad#foreign".into()), files: 1, bytes: 0, exists: false }).unwrap();
+        let list = call(&mut ctx, "backups", &json!({"action":"list"})).unwrap();
+        assert_eq!(list["backups"][0]["exists"], false);
+        assert!(call(&mut ctx, "backups", &json!({"action":"restore", "id":"fixture", "to":"/tmp/unused"})).is_err());
+    }
 }

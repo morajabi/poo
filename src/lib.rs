@@ -25,6 +25,7 @@ pub mod plan;
 pub mod procs;
 pub mod providers;
 pub mod scan;
+pub mod secrets;
 pub mod schedule;
 pub mod telemetry;
 pub mod tui;
@@ -34,3 +35,26 @@ pub mod watch;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const REPO: &str = "morajabi/poo";
+
+#[cfg(test)]
+pub(crate) fn isolated_secret_test(name: &str) -> bool {
+    if std::env::var_os("POO_SECRET_TEST_CHILD").is_some() {
+        let root = std::path::PathBuf::from(std::env::var_os("POO_HOME").unwrap());
+        assert!(root.starts_with(std::env::temp_dir()));
+        assert!(crate::config::config_dir().starts_with(&root));
+        assert!(crate::config::state_dir().starts_with(&root));
+        assert_eq!(crate::util::home(), root);
+        return false;
+    }
+    let root = std::env::temp_dir().join(format!("poo-secret-test-{}-{}-{}", std::process::id(), crate::util::short_hash(name), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir(&root).unwrap();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--nocapture"])
+        .env("POO_SECRET_TEST_CHILD", "1").env("POO_HOME", &root)
+        .env("HOME", &root).env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_TEMPLATE_DIR", "/dev/null")
+        .env_remove("POO_CONFIG_DIR").env_remove("POO_STATE_DIR").env_remove("CODEX_HOME").env_remove("CLAUDE_CONFIG_DIR").env_remove("PI_CODING_AGENT_DIR")
+        .status().unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    assert!(status.success());
+    true
+}

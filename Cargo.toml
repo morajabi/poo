@@ -42,3 +42,7 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10.1"
+security-framework = "3.7.0"

@@ -20,6 +20,8 @@ pub struct Backup {
     pub source: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
     /// Where copied files live (files kind).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
@@ -73,12 +75,13 @@ pub fn enforce(cfg: &crate::config::BackupConfig) -> PruneResult {
 /// `enforce`, but the size budget never drops a file backup made at or after `since` (the
 /// ones the clean that just ran made: it reported them as kept).
 pub fn enforce_keeping(cfg: &crate::config::BackupConfig, since: i64) -> PruneResult {
-    let mut res = PruneResult { pruned: vec![], failed: vec![], freed_bytes: 0, dry_run: false };
+    let mut res = PruneResult { pruned: vec![], failed: vec![], freed_bytes: 0, dry_run: false, retained_secrets: vec![] };
     if cfg.auto_prune_days > 0 {
-        let r = prune(&[], Some(cfg.auto_prune_days), !cfg.auto_prune_git, false);
+        let r = prune_selected(&[], Some(cfg.auto_prune_days), !cfg.auto_prune_git, false);
         res.pruned.extend(r.pruned);
         res.failed.extend(r.failed);
         res.freed_bytes += r.freed_bytes;
+        res.retained_secrets.extend(r.retained_secrets);
     }
     if cfg.max_backup_bytes > 0 {
         let mut files: Vec<Backup> = read_all().into_iter().filter(|b| b.kind == "files").collect();
@@ -113,7 +116,14 @@ fn index_path() -> PathBuf {
 pub fn record(mut b: Backup) -> Result<Backup> {
     if b.id.is_empty() {
         // The folder too: two backups of one worktree in the same second differ only there.
-        b.id = short_hash(&format!("{}|{}|{}|{:?}|{:?}", b.kind, b.source, b.at, b.r#ref, b.path));
+        let base = format!("{}|{}|{}|{:?}|{:?}|{:?}", b.kind, b.source, b.at, b.r#ref, b.path, b.file);
+        let existing = read_all();
+        let mut n = 0u64;
+        loop {
+            b.id = short_hash(&format!("{}|{}", base, n));
+            if !existing.iter().any(|old| old.id == b.id) { break; }
+            n += 1;
+        }
     }
     std::fs::create_dir_all(dir())?;
     let mut f = std::fs::OpenOptions::new().create(true).append(true).open(index_path())?;
@@ -158,8 +168,17 @@ fn find_stash(repo: &str, message: &str) -> Option<String> {
     })
 }
 
+fn secret_parts(b: &Backup) -> Result<(crate::secrets::Reference, &str)> {
+    let file = b.file.as_deref().ok_or_else(|| anyhow!("secret backup has no file"))?;
+    let reference = crate::secrets::Reference::parse(b.r#ref.as_deref().ok_or_else(|| anyhow!("secret backup has no reference"))?)?;
+    let rel = Path::new(file);
+    if file.is_empty() || !rel.components().all(|c| matches!(c, std::path::Component::Normal(_))) || file.split('/').any(|c| c.is_empty() || c == "." || c == "..") { bail!("invalid secret file path"); }
+    Ok((reference, file))
+}
+
 fn exists(b: &Backup) -> bool {
     match b.kind.as_str() {
+        "secret" => secret_parts(b).ok().and_then(|(r, _)| crate::secrets::Store::present(&crate::secrets::Keychain, &r).ok()).unwrap_or(false),
         "files" => b.path.as_deref().map_or(false, |p| Path::new(p).exists()),
         "stash" => match (&b.repo, &b.r#ref) {
             (Some(repo), Some(msg)) => find_stash(repo, msg).is_some(),
@@ -181,7 +200,7 @@ pub fn list() -> Vec<Backup> {
             b.exists = exists(&b);
             b
         })
-        .filter(|b| b.exists)
+        .filter(|b| b.exists || b.kind == "secret")
         .collect();
     v.sort_by(|a, b| b.at.cmp(&a.at));
     v
@@ -189,6 +208,7 @@ pub fn list() -> Vec<Backup> {
 
 fn remove(b: &Backup) -> Result<()> {
     match b.kind.as_str() {
+        "secret" => {},
         "files" => {
             let p = b.path.as_deref().ok_or_else(|| anyhow!("backup has no path"))?;
             let p = Path::new(p);
@@ -223,23 +243,32 @@ pub struct PruneResult {
     pub failed: Vec<(String, String)>,
     pub freed_bytes: u64,
     pub dry_run: bool,
+    pub retained_secrets: Vec<String>,
 }
 
 /// Prunes backups by id, or every backup older than `older_than_days` (files kind only when
 /// `files_only`, which automatic pruning uses so stashes and branches stay until a person acts).
 pub fn prune(ids: &[String], older_than_days: Option<u32>, files_only: bool, dry_run: bool) -> PruneResult {
+    prune_selected(ids, older_than_days, files_only, dry_run)
+}
+
+fn selected(b: &Backup, ids: &[String], cutoff: Option<i64>, all_ages: bool, files_only: bool) -> bool {
+    (ids.contains(&b.id) || cutoff.is_some_and(|c| all_ages || b.at < c)) && (!files_only || b.kind == "files" || b.kind == "secret")
+}
+
+fn prune_selected(ids: &[String], older_than_days: Option<u32>, files_only: bool, dry_run: bool) -> PruneResult {
     let dry_run = dry_run || crate::clean::read_only();
     let all = read_all();
     let cutoff = older_than_days.map(|d| now() - d as i64 * 86400);
-    let selected = |b: &Backup| {
-        (ids.contains(&b.id) || cutoff.map_or(false, |c| b.at < c)) && (!files_only || b.kind == "files")
-    };
-    let mut res = PruneResult { pruned: vec![], failed: vec![], freed_bytes: 0, dry_run };
+    let mut res = PruneResult { pruned: vec![], failed: vec![], freed_bytes: 0, dry_run, retained_secrets: vec![] };
     let mut keep = vec![];
     for b in all {
-        if !selected(&b) {
+        if !selected(&b, ids, cutoff, older_than_days == Some(0), files_only) {
             keep.push(b);
             continue;
+        }
+        if b.kind == "secret" {
+            if let Some(reference) = &b.r#ref { res.retained_secrets.push(reference.clone()); }
         }
         if dry_run {
             res.pruned.push(b.id.clone());
@@ -269,14 +298,47 @@ pub fn prune(ids: &[String], older_than_days: Option<u32>, files_only: bool, dry
     res
 }
 
-/// Copies a files backup back into its source folder, or into `to` (an existing folder, such
-/// as the worktree recreated elsewhere), without overwriting anything.
+/// Looks up one manifest entry without checking unrelated backups.
+pub fn kind(id: &str) -> Option<String> {
+    read_all().into_iter().find(|b| b.id == id).map(|b| b.kind)
+}
+
+/// Restores a backup without overwriting files.
 pub fn restore(id: &str, to: Option<&Path>) -> Result<(String, u64)> {
+    restore_with(id, to, &crate::secrets::Keychain)
+}
+
+fn restore_with(id: &str, to: Option<&Path>, store: &dyn crate::secrets::Store) -> Result<(String, u64)> {
     let b = read_all().into_iter().find(|b| b.id == id).ok_or_else(|| anyhow!("no backup `{}`", id))?;
-    if to.is_some() && b.kind != "files" {
+    if to.is_some() && b.kind != "files" && b.kind != "secret" {
         bail!("--to only applies to file backups; backup `{}` is a {}", id, b.kind);
     }
     match b.kind.as_str() {
+        "secret" => {
+            use std::os::unix::fs::OpenOptionsExt;
+            let to = to.ok_or_else(|| anyhow!("secrets restore only with --to <folder>"))?;
+            if !to.is_dir() || std::fs::symlink_metadata(to).is_ok_and(|m| m.file_type().is_symlink()) { bail!("destination is not a folder or is a symbolic link"); }
+            let (reference, file) = secret_parts(&b)?;
+            let rel = Path::new(file);
+            if file.is_empty() || !rel.components().all(|c| matches!(c, std::path::Component::Normal(_))) { bail!("invalid secret file path"); }
+            let mut at = to.to_path_buf();
+            for c in rel.components() {
+                at.push(c);
+                if std::fs::symlink_metadata(&at).is_ok_and(|m| m.file_type().is_symlink()) { bail!("refusing to restore through a symbolic link"); }
+            }
+            if std::fs::symlink_metadata(&at).is_ok() { bail!("destination already exists"); }
+            let value = store.get(&reference).map_err(|e| anyhow!("{}: {}", reference.as_string(), e))?.ok_or_else(|| anyhow!("{}: item missing", reference.as_string()))?;
+            std::fs::create_dir_all(at.parent().ok_or_else(|| anyhow!("invalid destination"))?)?;
+            let mut dest = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&at)?;
+            if let Err(e) = dest.write_all(&value) {
+                drop(dest);
+                if let Err(cleanup) = std::fs::remove_file(&at) {
+                    bail!("restore failed: {}; could not remove partial file {}: {}", e, tilde(&at), cleanup);
+                }
+                return Err(e.into());
+            }
+            Ok((format!("restored {} into {}", file, tilde(to)), 1))
+        }
         "files" => {
             let from = PathBuf::from(b.path.clone().ok_or_else(|| anyhow!("backup has no path"))?);
             let to = match to {
@@ -353,4 +415,40 @@ fn walk(d: &Path) -> Vec<PathBuf> {
         }
     }
     out
+}
+
+
+#[cfg(test)]
+mod secret_backup_tests {
+    use super::*;
+    use crate::secrets::{Reference, Store, testsupport::Fake};
+    #[test]
+    fn secret_restore_and_prune() {
+        if crate::isolated_secret_test("backup::secret_backup_tests::secret_restore_and_prune") { return; }
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let store = Fake::default(); let reference = Reference::parse("keychain:fixture").unwrap();
+        store.set(&reference, b"fixture secret").unwrap();
+        let b = Backup { id: String::new(), at: 1, kind: "secret".into(), label: "fixture".into(), source: "fixture".into(), item: None, file: Some("private/.env".into()), path: None, repo: None, r#ref: Some(reference.as_string()), files: 1, bytes: 0, exists: false };
+        let first = record(b.clone()).unwrap(); let second = record(b).unwrap(); assert_ne!(first.id, second.id);
+        assert!(restore_with(&first.id, None, &store).is_err());
+        let dest = crate::config::state_dir().join("destination"); std::fs::create_dir_all(&dest).unwrap();
+        symlink("missing", dest.join("private")).unwrap(); assert!(restore_with(&first.id, Some(&dest), &store).is_err()); std::fs::remove_file(dest.join("private")).unwrap();
+        restore_with(&first.id, Some(&dest), &store).unwrap();
+        assert_eq!(std::fs::read(dest.join("private/.env")).unwrap(), b"fixture secret");
+        assert_eq!(std::fs::metadata(dest.join("private/.env")).unwrap().permissions().mode() & 0o777, 0o600);
+        assert!(restore_with(&first.id, Some(&dest), &store).is_err());
+        std::fs::remove_file(dest.join("private/.env")).unwrap();
+        store.items.borrow_mut().insert("fixture".into(), b"current value".to_vec());
+        restore_with(&first.id, Some(&dest), &store).unwrap();
+        assert_eq!(std::fs::read(dest.join("private/.env")).unwrap(), b"current value");
+        std::fs::remove_file(dest.join("private/.env")).unwrap(); store.items.borrow_mut().clear();
+        assert!(restore_with(&first.id, Some(&dest), &store).unwrap_err().to_string().contains("keychain:fixture"));
+        assert!(!dest.join("private/.env").exists());
+        store.set(&reference, b"fixture secret").unwrap();
+        let mut forged = first.clone(); forged.r#ref = Some("keychain:external#id".into()); assert!(secret_parts(&forged).is_err());
+        let old = serde_json::json!({"id":"old", "at":0, "kind":"files", "label":"old", "source":"fixture"}); assert!(serde_json::from_value::<Backup>(old).is_ok());
+        let cfg = crate::config::BackupConfig { auto_prune_days: 1, ..Default::default() };
+        assert_eq!(enforce(&cfg).pruned.len(), 2);
+        assert_eq!(store.get(&reference).unwrap().unwrap(), b"fixture secret");
+    }
 }

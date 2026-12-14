@@ -320,6 +320,11 @@ enum Cmd {
         #[command(subcommand)]
         cmd: Option<BackupsCmd>,
     },
+    /// Register files kept in the macOS keychain.
+    Secrets {
+        #[command(subcommand)]
+        cmd: Option<SecretsCmd>,
+    },
     /// Opt-in agent hooks: clean a worktree's build output when an agent finishes there.
     Hooks {
         #[command(subcommand)]
@@ -638,6 +643,16 @@ enum ConfigCmd {
     },
     /// Open config.toml in your editor ($VISUAL, $EDITOR, or the default text editor).
     Edit,
+}
+
+#[derive(Subcommand)]
+enum SecretsCmd {
+    /// List registered files and availability.
+    Ls,
+    /// Register a file and a user-managed keychain reference.
+    Add { file: String, reference: String, #[arg(long)] yes: bool },
+    /// Remove a registration without touching the keychain.
+    Rm { file: String, #[arg(long)] yes: bool },
 }
 
 #[derive(Subcommand)]
@@ -1993,6 +2008,7 @@ fn real_main(cli: Cli) -> R {
         }
         Cmd::Schedule { cmd } => schedule_cmd(&mut ctx, &out, cmd.unwrap_or(ScheduleCmd::Ls))?,
         Cmd::Backups { cmd } => backups_cmd(&ctx, &out, cmd.unwrap_or(BackupsCmd::Ls))?,
+        Cmd::Secrets { cmd } => secrets_cmd(&ctx, &out, cmd.unwrap_or(SecretsCmd::Ls))?,
         Cmd::Prompt { target } => {
             let r = ops::report(&ctx, false, scan_opts(&out, false))?;
             clear_progress(&out);
@@ -2505,6 +2521,39 @@ fn schedule_cmd(ctx: &mut Ctx, out: &Out, cmd: ScheduleCmd) -> R {
     }
 }
 
+fn secrets_cmd(ctx: &Ctx, out: &Out, cmd: SecretsCmd) -> R {
+    secrets_cmd_with(ctx, out, cmd, &poo::secrets::Keychain)
+}
+
+fn secrets_cmd_with(ctx: &Ctx, out: &Out, cmd: SecretsCmd, store: &dyn poo::secrets::Store) -> R {
+    use poo::secrets::Reference;
+    match cmd {
+        SecretsCmd::Ls => {
+            let rows: Vec<_> = ctx.cfg.backup.secrets.iter().map(|(file, reference)| {
+                let status = Reference::parse(reference).and_then(|r| store.present(&r)).map(|v| if v { "available".to_string() } else { "missing".to_string() }).unwrap_or_else(|e| e.to_string());
+                json!({"file": file, "ref": reference, "status": status})
+            }).collect();
+            if out.json { emit(out, &json!({"secrets": rows})); }
+            else { for row in rows { println!("{} · {} · {}", row["file"].as_str().unwrap_or(""), row["ref"].as_str().unwrap_or(""), row["status"].as_str().unwrap_or("")); } }
+            Ok(())
+        }
+        SecretsCmd::Add { file, reference, yes } => {
+            let parsed = Reference::parse(&reference)?;
+            let path = ops::secret_file_path(&file)?;
+            let mut cfg = ctx.cfg.clone();
+            cfg.backup.secrets.insert(path.to_str().ok_or_else(|| CliError::new("usage", 2, "secret path must be valid UTF-8"))?.to_owned(), reference);
+            let status = match store.present(&parsed) { Ok(true) => "available".into(), Ok(false) => "missing".into(), Err(e) => e.to_string() };
+            change_config(ctx, out, cfg, yes, &format!("secret registered: {}", status))
+        }
+        SecretsCmd::Rm { file, yes } => {
+            let path = ops::secret_file_path(&file)?;
+            let mut cfg = ctx.cfg.clone();
+            if cfg.backup.secrets.remove(path.to_str().ok_or_else(|| CliError::new("usage", 2, "secret path must be valid UTF-8"))?).is_none() { return Err(CliError::new("not_found", 3, "file is not registered")); }
+            change_config(ctx, out, cfg, yes, "secret registration removed")
+        }
+    }
+}
+
 fn backups_cmd(ctx: &Ctx, out: &Out, cmd: BackupsCmd) -> R {
     use poo::backup;
     match cmd {
@@ -2529,10 +2578,15 @@ fn backups_cmd(ctx: &Ctx, out: &Out, cmd: BackupsCmd) -> R {
             if ids.is_empty() && days.is_none() {
                 return Err(CliError::new("usage", 2, "pass backup ids, --older-than 30d or --all"));
             }
+            let preview = backup::prune(&ids, days, false, true);
+            if !out.json && !preview.retained_secrets.is_empty() {
+                eprintln!("Pruning removes these secret records; their keychain items remain, but poo cannot restore them:");
+                for reference in &preview.retained_secrets { eprintln!("  {}", reference); }
+            }
             if !dry_run && !yes && (!is_tty(0) || out.json) {
                 return Err(CliError::new("needs_approval", 5, "pruning backups is permanent").hint("pass --yes"));
             }
-            if !dry_run && !yes && !confirm("Prune these backups permanently (stashes are dropped, rescue branches deleted)?") {
+            if !dry_run && !yes && !confirm("Prune these backups permanently? Secret records are removed, but their keychain items remain; poo cannot restore them after pruning.") {
                 println!("Cancelled.");
                 return Ok(());
             }
@@ -2541,6 +2595,9 @@ fn backups_cmd(ctx: &Ctx, out: &Out, cmd: BackupsCmd) -> R {
                 emit(out, &serde_json::to_value(&r).unwrap_or_default());
             } else {
                 println!("{} {} backup(s), {}.", if dry_run { "Would prune" } else { "Pruned" }, r.pruned.len(), bytes(r.freed_bytes));
+                for reference in &r.retained_secrets {
+                    println!("Keychain item retained; backup reference {}: {}", if dry_run { "would be removed" } else { "removed" }, reference);
+                }
                 for (id, e) in &r.failed {
                     println!("✗ {}: {}", id, e);
                 }
@@ -2549,10 +2606,11 @@ fn backups_cmd(ctx: &Ctx, out: &Out, cmd: BackupsCmd) -> R {
         }
         BackupsCmd::Restore { id, to, yes } => {
             // An unknown id fails before asking for --yes.
-            if !backup::list().iter().any(|b| b.id == id) {
+            if backup::kind(&id).is_none() {
                 return Err(CliError::new("not_found", 3, format!("no backup `{}`", id)).hint("ids come from `poo backups`"));
             }
-            if !yes && !is_tty(0) {
+            if backup::kind(&id).as_deref() == Some("secret") && to.is_none() { return Err(CliError::new("usage", 2, "secret backups restore only with --to <folder>")); }
+            if backup::kind(&id).as_deref() != Some("secret") && !yes && !is_tty(0) {
                 return Err(CliError::new("needs_approval", 5, "restoring writes files into the original folder (or --to)").hint("pass --yes"));
             }
             let (msg, n) = backup::restore(&id, to.as_deref())?;
@@ -2645,7 +2703,7 @@ fn human_setup(ctx: &mut Ctx) -> R {
 /// visible subcommand must appear in exactly one group (a test checks).
 const HELP_GROUPS: &[(&str, &[&str])] = &[
     ("Look", &["ui", "overview", "ls", "show", "projects", "worktrees", "growth", "history"]),
-    ("Clean", &["plan", "clean", "free", "backups", "gc"]),
+    ("Clean", &["plan", "clean", "free", "backups", "secrets", "gc"]),
     ("Keep it tidy", &["scan", "watch", "schedule", "hooks"]),
     ("Agents", &["mcp", "integration", "prompt", "ask", "hint"]),
     ("Set up and extend", &["setup", "roots", "config", "buckets", "rules", "mods", "catalog", "suggest", "doctor", "update"]),
@@ -2773,4 +2831,41 @@ mod tests {
     fn cli_definition_is_valid() {
         cli_command().debug_assert();
     }
+    #[test]
+    fn secret_cli_register_and_check() {
+        if std::env::var_os("POO_SECRET_CLI_CHILD").is_none() {
+            let root = std::env::temp_dir().join(format!("poo-secret-cli-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+            std::fs::create_dir(&root).unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", "tests::secret_cli_register_and_check", "--nocapture"])
+                .env("POO_SECRET_CLI_CHILD", "1").env("POO_HOME", &root).env("HOME", &root).env("POO_AGENT", "fixture").env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_TEMPLATE_DIR", "/dev/null")
+                .env_remove("POO_CONFIG_DIR").env_remove("POO_STATE_DIR").env_remove("CODEX_HOME").env_remove("CLAUDE_CONFIG_DIR").env_remove("PI_CODING_AGENT_DIR").status().unwrap();
+            std::fs::remove_dir_all(&root).unwrap(); assert!(status.success()); return;
+        }
+        let root = std::path::PathBuf::from(std::env::var_os("POO_HOME").unwrap());
+        assert!(root.starts_with(std::env::temp_dir())); assert_eq!(poo::util::home(), root); assert!(poo::config::config_dir().starts_with(&root)); assert!(poo::config::state_dir().starts_with(&root));
+        struct Fake;
+        impl poo::secrets::Store for Fake {
+            fn get(&self, _: &poo::secrets::Reference) -> anyhow::Result<Option<Vec<u8>>> { Ok(None) }
+            fn set(&self, _: &poo::secrets::Reference, _: &[u8]) -> anyhow::Result<()> { panic!("registration must not write a provider") }
+            fn present(&self, _: &poo::secrets::Reference) -> anyhow::Result<bool> { Ok(false) }
+        }
+        let repo = root.join("repo"); std::fs::create_dir(&repo).unwrap();
+        assert!(std::process::Command::new("git").arg("-C").arg(&repo).args(["init", "-q"]).status().unwrap().success());
+        std::fs::write(repo.join("tracked"), "fixture").unwrap();
+        let run_git = |args: &[&str]| { let o = std::process::Command::new("git").arg("-C").arg(&repo).args(args).output().unwrap(); assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr)); };
+        run_git(&["add", "tracked"]); run_git(&["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture"]);
+        let wt = root.join("linked"); run_git(&["worktree", "add", "-qb", "linked", wt.to_str().unwrap()]);
+        let file = wt.join(".env").to_string_lossy().into_owned();
+        let parse = |args: Vec<&str>| match Cli::try_parse_from(args).unwrap().cmd.unwrap() { Cmd::Secrets { cmd } => cmd.unwrap_or(SecretsCmd::Ls), _ => panic!("wrong command") };
+        let out = Out { json: true }; let ctx = Ctx::load().unwrap();
+        secrets_cmd_with(&ctx, &out, parse(vec!["poo", "secrets", "add", &file, "keychain:fixture"]), &Fake).unwrap();
+        let ctx = Ctx::load().unwrap(); assert_eq!(ctx.cfg.backup.secrets.len(), 1);
+        assert!(ctx.cfg.backup.secrets.contains_key(&std::fs::canonicalize(&repo).unwrap().join(".env").to_string_lossy().into_owned()));
+        secrets_cmd_with(&ctx, &out, parse(vec!["poo", "secrets"]), &Fake).unwrap();
+        let err = secrets_cmd_with(&ctx, &out, parse(vec!["poo", "secrets", "add", &file, "keychain:new"]), &Fake).unwrap_err(); assert_eq!(err.kind, "needs_approval");
+        let err = secrets_cmd_with(&ctx, &out, parse(vec!["poo", "secrets", "rm", &file]), &Fake).unwrap_err(); assert_eq!(err.kind, "needs_approval");
+        secrets_cmd_with(&ctx, &out, parse(vec!["poo", "secrets", "rm", &file, "--yes"]), &Fake).unwrap();
+        assert!(Ctx::load().unwrap().cfg.backup.secrets.is_empty());
+    }
+
 }

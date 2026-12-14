@@ -139,7 +139,7 @@ struct BackupsView: View {
             Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)]) }
             Button("Restore…") { confirmRestore = b }.disabled(b.exists == false)
         }
-        if let ref = b.ref {
+        if b.kind != "secret", let ref = b.ref {
             Button(b.kind == "stash" ? "Copy Stash Message" : "Copy Branch Name") {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(ref, forType: .string)
@@ -207,6 +207,7 @@ struct BackupRow: View {
     private func detail(_ b: Backup) -> String {
         var parts: [String] = []
         if let s = b.source { parts.append(String(localized: "from \(Fmt.tilde(s))")) }
+        if let file = b.file { parts.append(file) }
         if b.kind != "files" {
             if let r = b.repo { parts.append(String(localized: "in \(Fmt.tilde(r))")) }
             if let ref = b.ref { parts.append(ref) }

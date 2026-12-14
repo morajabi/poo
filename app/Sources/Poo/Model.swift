@@ -559,6 +559,7 @@ struct Backup: Codable, Identifiable, Hashable {
     var label: String?
     var source: String?
     var item: String?
+    var file: String?
     var path: String?
     var repo: String?
     var ref: String?

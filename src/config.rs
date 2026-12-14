@@ -169,6 +169,9 @@ pub struct SetupState {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct BackupConfig {
+    /// Files saved to secret storage instead of plaintext backups.
+    #[serde(deserialize_with = "deserialize_secrets")]
+    pub secrets: std::collections::BTreeMap<String, String>,
     /// Copy small ignored files (.env, Local.xcconfig) before removing a worktree.
     pub config_files: bool,
     /// Opt-in: copy ignored folders and large ignored files no rule explains (run output,
@@ -193,9 +196,39 @@ pub struct BackupConfig {
     pub max_backup_bytes: u64,
 }
 
+fn deserialize_secrets<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<std::collections::BTreeMap<String, String>, D::Error> {
+    use serde::de::Error;
+    let entries = std::collections::BTreeMap::<String, String>::deserialize(d)?;
+    for (file, reference) in &entries {
+        let p = std::path::Path::new(file);
+        if !p.is_absolute() || file.split('/').any(|s| s == "." || s == "..") || p.file_name().is_none() {
+            return Err(D::Error::custom("secret file must be an absolute path without . or .."));
+        }
+        crate::secrets::Reference::parse(reference).map_err(D::Error::custom)?;
+    }
+    Ok(entries)
+}
+
+impl BackupConfig {
+    pub fn secret_rels(&self, repo: &std::path::Path) -> Result<Vec<(std::path::PathBuf, crate::secrets::Reference)>, String> {
+        let mut result = Vec::new();
+        for (file, value) in &self.secrets {
+            let p = std::path::Path::new(file);
+            if !p.is_absolute() || file.split('/').any(|s| s == "." || s == "..") || p.file_name().is_none() { return Err("invalid secret file path".into()); }
+            let reference = crate::secrets::Reference::parse(value).map_err(|e| e.to_string())?;
+            if let Ok(rel) = p.strip_prefix(repo) {
+                if rel.as_os_str().is_empty() { return Err("invalid secret file path".into()); }
+                result.push((rel.to_path_buf(), reference));
+            }
+        }
+        Ok(result)
+    }
+}
+
 impl Default for BackupConfig {
     fn default() -> Self {
         Self {
+            secrets: Default::default(),
             config_files: true,
             ignored_data: false,
             max_file_bytes: 1_000_000,
@@ -440,6 +473,7 @@ pub const KEYS: &[(&str, &str)] = &[
     ("scan.worktree_idle_hours", "Builds of agent worktrees nobody has open go idle after this many hours (default 4)."),
     ("scan.pr_lookup", "Ask GitHub through `gh` whether a worktree's pull request merged (default on; answers cached)."),
     ("scan.max_depth / scan.exclude / scan.min_item_bytes / scan.fresh_seconds / scan.cache_minutes", "How deep and where poo walks, the smallest item shown, how long a report is reused before it updates from the file-change journal, and how long it is reused when a full walk would be needed."),
+    ("backup.secrets", "Absolute main-checkout files and their keychain references."),
     ("backup.config_files", "Copy small ignored files (.env, Local.xcconfig) before removing a worktree (default on)."),
     ("backup.ignored_data", "Copy ignored folders and large ignored files no rule explains (run output, notes, saves) before removing a worktree (default off: they are erased with it). A worktree holding more than max_total_bytes of them, or an ignored folder poo cannot read, then stays, except with --dangerously-include-protected, which erases them."),
     ("backup.max_file_bytes / backup.max_total_bytes", "Largest config file, and most copied per worktree in all (1 MB / 50 MB)."),
@@ -599,5 +633,32 @@ fn prune_defaults(v: &mut toml::Value, d: &toml::Value) {
                 t.remove(&k);
             }
         }
+    }
+}
+
+
+#[cfg(test)]
+mod secret_config_tests {
+    use super::*;
+    #[test]
+    fn secret_config_validates_and_scopes() {
+        if crate::isolated_secret_test("config::secret_config_tests::secret_config_validates_and_scopes") { return; }
+        for text in ["[backup.secrets]\n'foo'='keychain:x'", "[backup.secrets]\n'/repo/../x'='keychain:x'", "[backup.secrets]\n'/repo/x'='other:x'", "[backup.secrets]\n'/repo/x'='keychain:x#foo'", "[backup.secrets]\n'/repo/x'='keychain:'"] {
+            assert!(toml::from_str::<Config>(text).is_err(), "{text}");
+        }
+        assert!(toml::from_str::<Config>("").unwrap().backup.secrets.is_empty());
+        let c: Config = toml::from_str("[backup.secrets]\n'/repo/.env'='keychain:x'\n'/other/x'='keychain:y'").unwrap();
+        let rels = c.backup.secret_rels(std::path::Path::new("/repo")).unwrap();
+        assert_eq!(rels.len(), 1);
+        assert_eq!(rels[0].0, PathBuf::from(".env"));
+        let path = config_path(); std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "[backup.secrets]\n'relative'='keychain:x'").unwrap();
+        assert!(Config::load().is_err());
+        let cat = crate::catalog::load(&Config::default());
+        let mut added = Config::default(); added.backup.secrets = c.backup.secrets.clone();
+        assert!(crate::safety::loosens_with(&Config::default(), &added, &cat).is_empty());
+        assert!(!crate::safety::loosens_with(&added, &Config::default(), &cat).is_empty());
+        let mut repointed = added.clone(); repointed.backup.secrets.insert("/repo/.env".into(), "keychain:z".into());
+        assert!(!crate::safety::loosens_with(&added, &repointed, &cat).is_empty());
     }
 }

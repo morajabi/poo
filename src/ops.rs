@@ -799,3 +799,33 @@ pub fn rebuilt_after_clean(report: &Report, days: i64) -> Vec<Rebuilt> {
     }
     out
 }
+
+/// Resolve a file in any checkout to its corresponding main-checkout path.
+pub fn secret_file_path(file: &str) -> Result<PathBuf> {
+    use std::path::Component;
+    let input = expand(file);
+    let input = if input.is_absolute() { input } else { std::env::current_dir()?.join(input) };
+    if input.components().any(|c| matches!(c, Component::ParentDir | Component::CurDir)) { bail!("secret path cannot contain . or .."); }
+    let mut ancestor = input.as_path();
+    while !ancestor.exists() { ancestor = ancestor.parent().ok_or_else(|| anyhow!("no existing parent"))?; }
+    if !ancestor.is_dir() { ancestor = ancestor.parent().ok_or_else(|| anyhow!("no parent folder"))?; }
+    let git = |args: &[&str]| -> Result<PathBuf> {
+        let out = std::process::Command::new("git").arg("-C").arg(ancestor).args(args).output()?;
+        if !out.status.success() { bail!("file must be in a git checkout"); }
+        Ok(PathBuf::from(String::from_utf8(out.stdout)?.trim()))
+    };
+    let top = std::fs::canonicalize(git(&["rev-parse", "--show-toplevel"])?)?;
+    let common = std::fs::canonicalize(git(&["rev-parse", "--path-format=absolute", "--git-common-dir"])?)?;
+    let repo = common.parent().ok_or_else(|| anyhow!("cannot find main checkout"))?;
+    let resolved_parent = std::fs::canonicalize(ancestor)?;
+    let relative = input.strip_prefix(ancestor)?;
+    let path = resolved_parent.join(relative);
+    let rel = path.strip_prefix(&top).map_err(|_| anyhow!("file must be inside the checkout"))?;
+    if rel.as_os_str().is_empty() { bail!("expected a file within the checkout"); }
+    let mut at = top.clone();
+    for c in rel.components() {
+        at.push(c);
+        if std::fs::symlink_metadata(&at).is_ok_and(|m| m.file_type().is_symlink()) { bail!("secret path cannot cross a symbolic link"); }
+    }
+    Ok(repo.join(rel))
+}

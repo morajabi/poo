@@ -129,11 +129,24 @@ Schedules and the low-disk guard stop at `idle` by default. Nothing automatic ev
   no rule explains (run output, notes) and data like archives and local databases too, and
   keeps a worktree whose backup would not fit in `backup.max_backup_bytes`. Once a worktree
   is gone, `poo backups restore <id> --to <folder>` puts its files into the recreated checkout.
+  On macOS, opt in to Keychain storage for an ignored, untracked worktree file with
+  `poo secrets add ~/dev/app/.env keychain:app-env`. Eligible files must be regular
+  files within `backup.max_file_bytes`. `poo secrets ls` lists registrations and their
+  item status; `poo secrets rm ~/dev/app/.env` removes a registration, not its item.
+  poo checks the named keychain item before removing a worktree and creates it only
+  if missing. If its value differs, removal is refused; register a fresh name for
+  the changed file. Restore with `poo backups restore <id> --to <folder>`; this
+  reads the current item, so keep a separate name for each value you need. Pruning
+  removes the record, never the user-managed keychain item.
+  In Keychain Access, find retained items by service
+  `com.poo.secret.<name>` (for example, `com.poo.secret.app-env`) and account `poo`;
+  manage or delete them there, including after pruning.
 - Folders git ignores in a project that no rule explains are shown, never cleaned.
 - poo skips projects with a running build or agent, never deletes through a symlink or
-  outside your home and temp folders, and never touches `.ssh`, Keychains or iCloud Drive.
+  outside your home and temp folders, and never cleans `.ssh`, Keychains or iCloud Drive.
   The one exception is a root you added on an external drive (`poo roots add
   /Volumes/SSD/dev`): build output and dependencies inside it clean as they do in home.
+  Keychain access for registered secret backups is opt-in.
 - Every clean is logged (`poo history`).
 - No account. Error reports are off unless you turn them on, and never include paths or names.
 

@@ -132,7 +132,16 @@ pub fn config_file_bytes(b: &BackupConfig) -> Option<u64> {
 /// small files the config backup copies (backup.config_files), and the data no rule explains,
 /// counted up to what is left of backup.max_total_bytes. `walk` false only names the data's
 /// roots (what removal erases when backup.ignored_data is off), which needs no walk.
-pub fn worktree(wt: &Path, listing: &[u8], b: &BackupConfig, walk: bool, explained: &dyn Fn(&Path) -> bool) -> Result<(Vec<PathBuf>, IgnoredData), String> {
+pub fn worktree(wt: &Path, listing: &[u8], b: &BackupConfig, secret: &[PathBuf], walk: bool, explained: &dyn Fn(&Path) -> bool) -> Result<(Vec<PathBuf>, IgnoredData), String> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut filtered = Vec::new();
+    for entry in listing.split(|b| *b == 0).filter(|e| !e.is_empty()) {
+        if !secret.iter().any(|s| s.as_os_str().as_bytes() == entry) {
+            filtered.extend_from_slice(entry);
+            filtered.push(0);
+        }
+    }
+    let listing = filtered.as_slice();
     let small = if b.config_files { git::small_ignored_files_in(wt, listing, b.max_file_bytes)? } else { vec![] };
     let small_bytes: u64 = small.iter().filter_map(|f| std::fs::symlink_metadata(wt.join(f)).ok()).map(|m| m.len()).sum();
     let count = Count {
@@ -140,6 +149,7 @@ pub fn worktree(wt: &Path, listing: &[u8], b: &BackupConfig, walk: bool, explain
         limit: b.max_total_bytes.saturating_sub(small_bytes),
         walk,
         explained,
+        excluded: secret,
     };
     Ok((small, unexplained(wt, listing, &count)))
 }
@@ -154,6 +164,7 @@ pub struct Count<'a> {
     pub walk: bool,
     /// Whether a rule calls a folder build output.
     pub explained: &'a dyn Fn(&Path) -> bool,
+    pub excluded: &'a [PathBuf],
 }
 
 /// The ignored content of `checkout` that is neither build output nor a small file the config
@@ -240,6 +251,7 @@ fn add(out: &mut IgnoredData, rel: PathBuf, len: u64, limit: u64) {
 /// Counts one ignored path, relative to the checkout: a file (bigger than `small`), or a
 /// folder no rule explains, walked; a checkout by its own ignored listing.
 fn count_path(out: &mut IgnoredData, checkout: &Path, rel: &Path, small: Option<u64>, c: &Count) {
+    if c.excluded.iter().any(|s| s == rel) { return; }
     let abs = checkout.join(rel);
     let md = match std::fs::symlink_metadata(&abs) {
         Ok(md) => md,
@@ -316,7 +328,7 @@ mod tests {
     }
 
     fn count<'a>(small: Option<u64>, limit: u64, explained: &'a dyn Fn(&Path) -> bool) -> Count<'a> {
-        Count { small_file_bytes: small, limit, walk: true, explained }
+        Count { small_file_bytes: small, limit, walk: true, explained, excluded: &[] }
     }
 
     #[test]
