@@ -612,7 +612,7 @@ pub fn open_inside(roots: &[PathBuf], timeout: std::time::Duration) -> Result<Op
         check_deadline(deadline)?;
         for path in paths {
             check_deadline(deadline)?;
-            if roots.iter().any(|root| path.starts_with(root)) {
+            if roots.iter().any(|root| path != *root && path.starts_with(root)) {
                 return Ok(Some(OpenFile { pid, name: process_name(pid), path }));
             }
         }

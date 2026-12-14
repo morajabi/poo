@@ -60,9 +60,11 @@ fn live_descriptors_block_all_clean_modes() {
         let target = if git_file { gitdir.join("HEAD") } else { wt.join("a.txt") };
         let entry = item(&wt, &repo);
         let preview = CleanOptions { dry_run: true, ..standard.clone() };
-        assert_eq!(clean::clean(&[entry.clone()], &cat, &preview).results[0].status, "would-clean");
         let cwd = base.join(format!("cwd{i}"));
         std::fs::create_dir(&cwd).unwrap();
+        // An open root directory alone is not a file inside it.
+        let root_holder = holder(if git_file { &gitdir } else { &wt }, &cwd);
+        assert_eq!(clean::clean(&[entry.clone()], &cat, &preview).results[0].status, "would-clean");
         let h = holder(&target, &cwd);
         if i == 2 { std::fs::remove_dir(&cwd).unwrap(); }
         wait_for(if git_file { &gitdir } else { &wt }, h.0.id());
@@ -83,6 +85,7 @@ fn live_descriptors_block_all_clean_modes() {
         let result = clean::clean(&[entry], &cat, &standard);
         assert_eq!(result.results[0].status, "cleaned", "{:?}", result.results[0]);
         assert!(!wt.exists());
+        drop(root_holder);
     }
     // Start a holder after admission, while git checks dirty work during removal.
     // The wrapper waits for the fixture's child, making the late recheck deterministic.
