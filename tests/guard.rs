@@ -83,6 +83,14 @@ cost = "rebuild"
     // on to items in use, least regret first, rather than letting the disk fill.
     let rec = run(&guard(Some("100%")));
     assert_eq!(rec.cleaned, 2, "{:?}", rec);
+    let report = poo::scan::scan_auto_saved(&ctx.cfg, &ctx.cat, &Default::default()).unwrap();
+    let warm = report.items.iter().find(|i| i.path.ends_with("/usedcache")).unwrap();
+    let mut limited = guard(Some("100%"));
+    limited.max_items = Some(1);
+    let rec = run(&limited);
+    assert_eq!(rec.cleaned, 1, "{:?}", rec);
+    assert!(rec.deferred.contains(&warm.id), "the warm cache stays behind the cold cache");
+    assert!(!rec.message.contains("so it also cleaned items in use"));
 
     // Junk only: nothing here is junk, and the emergency pass is still there when needed.
     config("[safety]\nauto_max_tier = \"junk\"\n");
