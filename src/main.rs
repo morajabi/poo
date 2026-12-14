@@ -2583,15 +2583,11 @@ fn backups_cmd(ctx: &Ctx, out: &Out, cmd: BackupsCmd) -> R {
             dry_run,
             yes,
         } => {
-            if !backup::recoveries().iter().any(|r| r.id == id) {
-                return Err(CliError::new(
-                    "not_found",
-                    3,
-                    format!("no recovery `{}`", id),
-                ));
-            }
-            let preview = backup::recover(&id, &to, true)?;
-            if !preview.ok {
+            let recovery = backup::recovery(&id).ok_or_else(|| CliError::new(
+                "not_found", 3, format!("no recovery `{}`", id)))?;
+            let to = if to.is_absolute() { to } else { std::env::current_dir().map_err(|e| CliError::new("io", 1, e.to_string()))?.join(to) };
+            let preview = backup::preview_recovery(recovery, &to);
+            if !dry_run && !preview.ok {
                 return Err(CliError::new("missing", 2, preview.missing.join("; ")));
             }
             if !dry_run && !yes && (!is_tty(0) || out.json) {
@@ -2607,7 +2603,7 @@ fn backups_cmd(ctx: &Ctx, out: &Out, cmd: BackupsCmd) -> R {
             let plan = if dry_run {
                 preview
             } else {
-                backup::recover(&id, &to, false)?
+                backup::execute_recovery(preview)?
             };
             if out.json {
                 emit(out, &serde_json::to_value(&plan).unwrap_or_default());
@@ -2619,9 +2615,6 @@ fn backups_cmd(ctx: &Ctx, out: &Out, cmd: BackupsCmd) -> R {
                 for m in &plan.missing {
                     println!("missing: {}", m);
                 }
-            }
-            if !plan.ok {
-                return Err(CliError::new("missing", 2, plan.missing.join("; ")));
             }
             Ok(())
         }

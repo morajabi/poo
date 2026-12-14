@@ -917,14 +917,6 @@ fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes:
     let cfgb = &opts.backup;
     let repo = item.repo.clone().ok_or("worktree has no repo")?;
     let wt = Path::new(&item.path);
-    let head = git_out(&item.path, &["rev-parse", "--verify", "HEAD"])?
-        .trim()
-        .to_string();
-    let branch = git_out(&item.path, &["symbolic-ref", "-q", "--short", "HEAD"])
-        .ok()
-        .map(|s| s.trim().to_string());
-    let mut parts = Vec::new();
-    let mut omitted = Vec::new();
     // git knows the worktree by the path it was added with (/tmp/x, a symlinked ~/code),
     // which the scan's resolved path need not match ("is not a working tree").
     let registered = registered_worktree(&repo, wt).ok_or_else(|| {
@@ -934,6 +926,14 @@ fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes:
             GONE.to_string()
         }
     })?;
+    let head = git_out(&item.path, &["rev-parse", "--verify", "HEAD"])?
+        .trim()
+        .to_string();
+    let branch = git_out(&item.path, &["symbolic-ref", "-q", "--short", "HEAD"])
+        .ok()
+        .map(|s| s.trim().to_string());
+    let mut parts = Vec::new();
+    let mut omitted = Vec::new();
     let label = wt.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "worktree".into());
     let label = if label == Path::new(&repo).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default() {
         // ~/.codex/worktrees/<task>/<repo>: the task folder names it.
@@ -1010,14 +1010,7 @@ fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes:
                 exists: true,
             })
             .map_err(|e| format!("could not record worktree backup: {}", e))?;
-            parts.push(crate::backup::RecoveryPart::from_backup(
-                &b,
-                None,
-                files
-                    .iter()
-                    .map(|p| p.to_string_lossy().to_string())
-                    .collect(),
-            ));
+            parts.push(crate::backup::RecoveryPart::from_backup(&b, None));
             let mut what = vec![];
             if !small.is_empty() {
                 what.push(crate::util::plural(small.len() as u64, "ignored config file"));
@@ -1083,14 +1076,13 @@ fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes:
                 bytes: 0,
                 exists: true,
             }).map_err(|e| format!("could not record worktree stash: {}", e))?;
-            parts.push(crate::backup::RecoveryPart::from_backup(&b, Some(stash_oid), vec![]));
+            parts.push(crate::backup::RecoveryPart::from_backup(&b, Some(stash_oid)));
             notes.push(format!("stashed uncommitted work as \"{}\" in {} (backup {})", msg, tilde(Path::new(&repo)), b.id));
         } else if mode < RiskLevel::Danger {
             return Err("has uncommitted work and backup.stash_dirty is off; needs --dangerously-include-protected, which discards it".into());
         } else {
             let note = format!("discarded uncommitted work ({}) because backup.stash_dirty is off", dirty.summary());
             omitted.push(note.clone());
-            notes.push(note);
         }
     }
     // 3. Detached commits on no branch get a rescue branch. Asked now, not from the report:
@@ -1113,7 +1105,7 @@ fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes:
                 bytes: 0,
                 exists: true,
             }).map_err(|e| format!("could not record worktree rescue branch: {}", e))?;
-            parts.push(crate::backup::RecoveryPart::from_backup(&b, None, vec![]));
+            parts.push(crate::backup::RecoveryPart::from_backup(&b, None));
             notes.push(format!("kept detached commits on branch {} (backup {})", branch, b.id));
         } else if mode < RiskLevel::Danger {
             return Err("detached commits on no branch, and backup.rescue_branches is off; needs --dangerously-include-protected, which loses them".into());
@@ -1123,18 +1115,34 @@ fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes:
                 &head[..head.len().min(12)]
             );
             omitted.push(note.clone());
-            notes.push(note);
         }
     }
-    if let Ok(nested) = git::nested_checkouts(wt, &artifacts) {
-        omitted.extend(
-            nested
-                .iter()
-                .filter(|n| n.loses.is_some())
-                .map(|n| format!("erased {}", n.describe())),
-        );
+    if mode == RiskLevel::Danger {
+        if let Ok(nested) = git::nested_checkouts(wt, &artifacts) {
+            omitted.extend(
+                nested.iter().filter(|n| n.loses.is_some())
+                    .map(|n| format!("erased {}", n.describe())),
+            );
+        }
     }
     omitted.extend(erased.clone());
+    if let Some(listing) = ignored.as_deref() {
+        use std::os::unix::ffi::OsStrExt;
+        let ex = crate::ignored::Explainer::new(cat);
+        if listing.split(|b| *b == 0).filter(|entry| entry.ends_with(b"/"))
+            .any(|entry| ex.explains(&wt.join(std::ffi::OsStr::from_bytes(&entry[..entry.len()-1])))) {
+            omitted.push("ignored build output was omitted".into());
+        }
+    }
+    let recovery = crate::backup::Recovery {
+        id: String::new(), at: now(), label, source: item.path.clone(),
+        repo: repo.clone(), head, branch, parts, omitted: omitted.clone(),
+    };
+    // Once referenced by a recovery, file backups must survive a later failure.
+    *made = None;
+    let recovery = crate::backup::record_recovery(recovery)
+        .map_err(|e| format!("could not record recovery; left the worktree in place: {}", e))?;
+    notes.push(format!("saved as recovery {}: poo backups recover {} --to <folder>", recovery.id, recovery.id));
     if has("locked") {
         let _ = git_out(&repo, &["worktree", "unlock", &registered]);
     }
@@ -1149,27 +1157,7 @@ fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes:
             _ => Err(e),
         };
     }
-    notes.extend(erased);
-    if !parts.is_empty() {
-        let recovery = crate::backup::Recovery {
-            id: String::new(),
-            at: now(),
-            label,
-            source: item.path.clone(),
-            repo,
-            head,
-            branch,
-            parts,
-            omitted,
-        };
-        match crate::backup::record_recovery(recovery) {
-            Ok(r) => notes.push(format!(
-                "saved as recovery {}: poo backups recover {} --to <folder>",
-                r.id, r.id
-            )),
-            Err(e) => notes.push(format!("could not record recovery: {}", e)),
-        }
-    }
+    notes.extend(omitted);
     let Some(staged) = staged else { return Ok(false) };
     match staged.commit(None) {
         Ok(grave) => {

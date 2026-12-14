@@ -47,9 +47,10 @@ fn recover_saved_worktree_and_refuse_missing_pieces() {
     std::env::remove_var("POO_READ_ONLY");
     let cat = catalog::load(&Config::load().unwrap());
     git(&repo, &["init", "-q"]);
-    std::fs::write(repo.join(".gitignore"), ".env\nlocal.env\n").unwrap();
+    std::fs::write(repo.join(".gitignore"), ".env\nlocal.env\nbad-*\nnode_modules/\n").unwrap();
     std::fs::write(repo.join("tracked"), "before\n").unwrap();
-    git(&repo, &["add", ".gitignore", "tracked"]);
+    std::fs::write(repo.join("package.json"), "{}\n").unwrap();
+    git(&repo, &["add", ".gitignore", "tracked", "package.json"]);
     git(&repo, &["commit", "-qm", "base"]);
     let head = git(&repo, &["rev-parse", "HEAD"]);
     let wt = home.join("dev/task");
@@ -57,9 +58,14 @@ fn recover_saved_worktree_and_refuse_missing_pieces() {
         &repo,
         &["worktree", "add", "-qb", "feat", wt.to_str().unwrap()],
     );
+    std::fs::write(wt.join("tracked"), "staged\n").unwrap();
+    git(&wt, &["add", "tracked"]);
     std::fs::write(wt.join("tracked"), "changed\n").unwrap();
     std::fs::write(wt.join(".env"), "synthetic\n").unwrap();
     std::fs::write(wt.join("local.env"), "another synthetic file\n").unwrap();
+    use std::os::unix::ffi::OsStrExt;
+    let non_utf = std::ffi::OsStr::from_bytes(b"bad-\xff.env");
+    let supports_non_utf = std::fs::write(wt.join(non_utf), "synthetic non utf\n").is_ok();
     let item: Item = serde_json::from_value(serde_json::json!({"id": "recovery-test", "path": wt, "name": "task", "rule": "git.worktrees", "bucket": "worktrees", "group": "G", "bytes": 1, "total_bytes": 1, "files": 1, "tier": "cold", "cost": "rebuild", "reasons": [], "action": {"kind": "worktree-remove"}, "repo": repo})).unwrap();
     let res = clean::clean(
         &[item],
@@ -96,6 +102,7 @@ fn recover_saved_worktree_and_refuse_missing_pieces() {
     let target = home.join("dev/restored");
     assert!(backup::recover(&r.id, &target, true).unwrap().ok);
     assert!(!target.exists());
+    assert!(!backup::recover(&r.id, &home.join("no-parent/target"), true).unwrap().ok);
     let occupied = home.join("dev/occupied");
     std::fs::create_dir(&occupied).unwrap();
     assert!(!backup::recover(&r.id, &occupied, false).unwrap().ok);
@@ -122,6 +129,8 @@ fn recover_saved_worktree_and_refuse_missing_pieces() {
         "synthetic\n"
     );
     assert_eq!(git(&target, &["rev-parse", "HEAD"]), head);
+    assert_eq!(git(&target, &["show", ":tracked"]), "staged");
+    if supports_non_utf { assert_eq!(std::fs::read_to_string(target.join(non_utf)).unwrap(), "synthetic non utf\n"); }
     let stash = r.parts.iter().find(|p| p.kind == "stash").unwrap();
     assert!(git(&repo, &["stash", "list", "--format=%H"])
         .lines()
@@ -135,7 +144,7 @@ fn recover_saved_worktree_and_refuse_missing_pieces() {
     git(&repo, &["commit", "-qm", "conflicting change"]);
     let changed_head = git(&repo, &["rev-parse", "HEAD"]);
     let b = backup::record(backup::Backup { id: String::new(), at: 1, kind: "stash".into(), label: "conflict".into(), source: wt.to_string_lossy().into(), item: None, path: None, repo: Some(repo.to_string_lossy().into()), r#ref: Some("same synthetic message".into()), files: 1, bytes: 0, exists: true }).unwrap();
-    let conflict = backup::record_recovery(backup::Recovery { id: String::new(), at: 1, label: "conflict".into(), source: wt.to_string_lossy().into(), repo: repo.to_string_lossy().into(), head: changed_head, branch: None, parts: vec![backup::RecoveryPart::from_backup(&b, Some(oid.clone()), vec![])], omitted: vec![] }).unwrap();
+    let conflict = backup::record_recovery(backup::Recovery { id: String::new(), at: 1, label: "conflict".into(), source: wt.to_string_lossy().into(), repo: repo.to_string_lossy().into(), head: changed_head, branch: None, parts: vec![backup::RecoveryPart::from_backup(&b, Some(oid.clone()))], omitted: vec![] }).unwrap();
     // A newer stash with the same subject must not replace the recorded object.
     std::fs::write(repo.join("tracked"), "newer change\n").unwrap();
     git(&repo, &["stash", "push", "-qm", "same synthetic message"]);
@@ -155,10 +164,15 @@ fn recover_saved_worktree_and_refuse_missing_pieces() {
         .args(["backups", "recover", &r.id, "--to", missing.to_str().unwrap(), "--dry-run", "--json"])
         .env("HOME", &home).env("POO_HOME", base.join("poo"))
         .env("POO_ISOLATED", "1").env("POO_NO_UPDATE_CHECK", "1").output().unwrap();
-    assert!(!cli.status.success());
-    assert!(cli.stdout.is_empty());
-    let json: serde_json::Value = serde_json::from_slice(&cli.stderr).expect("one JSON document");
+    assert!(cli.status.success());
+    let json: serde_json::Value = serde_json::from_slice(&cli.stdout).expect("one JSON document");
+    assert_eq!(json["ok"], false);
     assert!(json.to_string().contains("missing"));
+    let cli = Command::new(env!("CARGO_BIN_EXE_poo"))
+        .args(["backups", "recover", &r.id, "--to", missing.to_str().unwrap(), "--yes", "--json"])
+        .env("HOME", &home).env("POO_HOME", base.join("poo"))
+        .env("POO_ISOLATED", "1").env("POO_NO_UPDATE_CHECK", "1").output().unwrap();
+    assert!(!cli.status.success());
     assert!(!missing.exists());
     // Dropping the exact stash leaves its index record but makes the part unavailable.
     let stash_list = git(&repo, &["stash", "list", "--format=%H"]);
@@ -178,5 +192,50 @@ fn recover_saved_worktree_and_refuse_missing_pieces() {
     assert!(pruned_record.parts.iter().all(|p| !p.available && p.r#ref.is_some()));
     assert!(!backup::recover(&r.id, &missing, false).unwrap().ok);
     assert!(!missing.exists());
+    // Clean removals have distinct records even when made in the same second.
+    let clean_wt = home.join("dev/clean");
+    for branch in ["clean-one", "clean-two"] {
+        git(&repo, &["worktree", "add", "-qb", branch, clean_wt.to_str().unwrap()]);
+        if branch == "clean-one" {
+            std::fs::create_dir(clean_wt.join("node_modules")).unwrap();
+            std::fs::write(clean_wt.join("node_modules/dependency"), "synthetic\n").unwrap();
+        }
+        let item: Item = serde_json::from_value(serde_json::json!({"id": branch, "path": clean_wt, "name": "clean", "rule": "git.worktrees", "bucket": "worktrees", "group": "G", "bytes": 1, "total_bytes": 1, "files": 1, "tier": "cold", "cost": "rebuild", "reasons": [], "action": {"kind": "worktree-remove"}, "repo": repo})).unwrap();
+        let result = clean::clean(&[item], &cat, &CleanOptions { mode: RiskLevel::Force, ..Default::default() });
+        assert_eq!(result.results[0].status, "cleaned", "{:?}", result.results[0]);
+    }
+    let clean_records: Vec<_> = backup::recoveries().into_iter().filter(|r| r.source == clean_wt.to_string_lossy()).collect();
+    assert_eq!(clean_records.len(), 2);
+    assert_ne!(clean_records[0].id, clean_records[1].id);
+    assert!(clean_records.iter().all(|r| r.parts.is_empty()));
+    assert!(clean_records.iter().find(|r| r.branch.as_deref() == Some("clean-one")).unwrap().omitted.iter().any(|s| s.contains("build output")));
+
+    // A record write failure must leave the checkout and its file backup intact.
+    let fail_wt = home.join("dev/fail");
+    git(&repo, &["worktree", "add", "-qb", "fail", fail_wt.to_str().unwrap()]);
+    std::fs::write(fail_wt.join(".env"), "synthetic failure\n").unwrap();
+    let index = backup::dir().join("recoveries.jsonl");
+    let saved = backup::dir().join("saved-recoveries.jsonl");
+    std::fs::rename(&index, &saved).unwrap();
+    std::fs::create_dir(&index).unwrap();
+    let item: Item = serde_json::from_value(serde_json::json!({"id": "fail", "path": fail_wt, "name": "fail", "rule": "git.worktrees", "bucket": "worktrees", "group": "G", "bytes": 1, "total_bytes": 1, "files": 1, "tier": "cold", "cost": "rebuild", "reasons": [], "action": {"kind": "worktree-remove"}, "repo": repo})).unwrap();
+    let result = clean::clean(&[item], &cat, &CleanOptions { mode: RiskLevel::Force, ..Default::default() });
+    assert_eq!(result.results[0].status, "failed", "{:?}", result.results[0]);
+    assert!(fail_wt.join(".env").exists());
+    assert!(backup::list().iter().any(|b| b.source == fail_wt.to_string_lossy() && b.kind == "files"));
+    std::fs::remove_dir(&index).unwrap();
+    std::fs::rename(&saved, &index).unwrap();
+    // A later Git removal failure keeps the recovery and its file backup usable.
+    let locked = home.join("dev/locked");
+    git(&repo, &["worktree", "add", "-qb", "locked", locked.to_str().unwrap()]);
+    std::fs::write(locked.join(".env"), "synthetic locked\n").unwrap();
+    git(&repo, &["worktree", "lock", locked.to_str().unwrap()]);
+    let item: Item = serde_json::from_value(serde_json::json!({"id": "locked", "path": locked, "name": "locked", "rule": "git.worktrees", "bucket": "worktrees", "group": "G", "bytes": 1, "total_bytes": 1, "files": 1, "tier": "cold", "cost": "rebuild", "reasons": [], "action": {"kind": "worktree-remove"}, "repo": repo})).unwrap();
+    let result = clean::clean(&[item], &cat, &CleanOptions { mode: RiskLevel::Force, ..Default::default() });
+    assert_eq!(result.results[0].status, "failed", "{:?}", result.results[0]);
+    assert!(locked.join(".env").exists());
+    let record = backup::recoveries().into_iter().find(|r| r.source == locked.to_string_lossy()).unwrap();
+    assert!(record.parts.iter().any(|p| p.kind == "files" && p.available));
+    assert!(!result.results[0].notes.iter().any(|n| n.contains("erased")));
     std::fs::remove_dir_all(base).unwrap();
 }
