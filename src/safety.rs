@@ -13,6 +13,21 @@ use anyhow::{bail, Result};
 use globset::{Glob, GlobMatcher};
 use std::path::{Path, PathBuf};
 
+/// A local veto, independent of opt-in JSON hints. Use the nearest checkout on disk:
+/// a nested package can own the build folder, and a saved report can predate the marker.
+pub(crate) fn check_checkout_keep(path: &Path) -> Result<(), String> {
+    if !path.is_absolute() {
+        return Ok(());
+    }
+    if let Some(root) = path.ancestors().find(|p| std::fs::symlink_metadata(p.join(".git")).is_ok()) {
+        let marker = root.join("DISK_SPACE_KEEP");
+        if std::fs::symlink_metadata(&marker).is_ok_and(|m| m.is_file()) {
+            return Err(format!("kept by {}; remove the file and rescan to allow cleanup", marker.display()));
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pin {
     Keep,

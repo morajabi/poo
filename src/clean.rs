@@ -1032,6 +1032,8 @@ fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes:
             ];
             args.extend(dirty.modified.iter().cloned());
             args.extend(dirty.untracked.iter().cloned());
+            // An untracked marker added during backup must not be stashed away.
+            crate::safety::check_checkout_keep(wt)?;
             git_out(&item.path, &args)?;
             let again = git::dirty_state(wt, &artifacts).ok_or("could not read git status after stashing")?;
             if again.is_dirty() {
@@ -1063,6 +1065,7 @@ fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes:
     if let Some(head) = unreachable_head(item)? {
         if cfgb.rescue_branches {
             let branch = format!("poo/{}-{}", label, now());
+            crate::safety::check_checkout_keep(wt)?;
             git_out(&repo, &["branch", &branch, &head])?;
             let b = crate::backup::record(crate::backup::Backup {
                 id: String::new(),
@@ -1088,6 +1091,7 @@ fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes:
             ));
         }
     }
+    crate::safety::check_checkout_keep(wt)?;
     if has("locked") {
         let _ = git_out(&repo, &["worktree", "unlock", &registered]);
     }
@@ -1096,7 +1100,8 @@ fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes:
     let staged = stage_ignored(wt, ignored.as_deref());
     // 5. Remove. What is left is committed, stashed, ignored or known build output, so
     // --force only skips git's refusal over untracked build folders.
-    if let Err(e) = git_out(&repo, &["worktree", "remove", "--force", &registered]) {
+    let remove = crate::safety::check_checkout_keep(wt).and_then(|_| git_out(&repo, &["worktree", "remove", "--force", &registered]));
+    if let Err(e) = remove {
         return match staged.map(|s| s.undo()) {
             Some(Err(stuck)) => Err(format!("{}; {}", e, stuck)),
             _ => Err(e),
@@ -1350,6 +1355,7 @@ pub fn admit_static(item: &Item, cat: &Catalog, mode: RiskLevel, max_tier: Optio
 
 /// Why an item cannot be cleaned in this mode, or the warnings accepted to clean it.
 pub fn admit(item: &Item, cat: &Catalog, opts: &CleanOptions, procs_list: &[Proc]) -> Result<Vec<String>, String> {
+    crate::safety::check_checkout_keep(Path::new(&item.path))?;
     // Snapshots are backups: never removed by a schedule or a hook, only when someone asks.
     let snapshot_cmd = item.action.command.as_ref().is_some_and(|c| c.iter().any(|a| a == "deletelocalsnapshots"));
     let report_only = item.report_only || cat.rule(&item.rule).is_some_and(|r| r.report_only);

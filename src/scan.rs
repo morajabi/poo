@@ -1805,6 +1805,12 @@ fn build_report(
         if !raw.is_virtual && action_kind == ActionKind::Command {
             raw.meta.insert("measure".into(), Value::from("path"));
         }
+        if let Err(why) = crate::safety::check_checkout_keep(&raw.path) {
+            tier = Tier::Protected;
+            reasons.insert(0, why.clone());
+            raw.report_only = true;
+            raw.meta.insert("recommend".into(), Value::String(why));
+        }
         let report_only = rule.report_only || raw.report_only;
         let recommend = raw.meta.remove("recommend").and_then(|v| v.as_str().map(String::from)).or_else(|| rule.recommend.clone());
         let path_s = raw.path.to_string_lossy().to_string();

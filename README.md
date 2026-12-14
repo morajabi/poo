@@ -123,6 +123,9 @@ Schedules and the low-disk guard stop at `idle` by default. Nothing automatic ev
 ## Safety
 
 - Nothing is deleted until you confirm it or turn on a schedule or hook.
+- To keep a checkout and the build folders inside it, create an empty `DISK_SPACE_KEEP`
+  file next to its `.git` entry. poo checks again before cleanup, even with
+  `--dangerously-include-protected`. Remove the file and rescan to resume normal checks.
 - Worktrees are backed up first: uncommitted work is stashed, detached commits saved to a
   branch, small ignored files like `.env` copied aside. `poo backups` restores them.
   Other ignored files go with the worktree; `backup.ignored_data = true` backs up the ones
