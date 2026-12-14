@@ -570,19 +570,22 @@ pub fn isolated() -> bool {
     std::env::var_os("POO_ISOLATED").is_some()
 }
 
-/// Threads a scan uses: RAYON_NUM_THREADS when set, else `scan.threads`, else half the logical
-/// cores. A walk over thousands of worktrees on every core starves the rest of the machine.
+/// Threads a scan uses, first that is set: POO_SCAN_THREADS, `scan.threads`, RAYON_NUM_THREADS,
+/// then half the logical cores. A walk over thousands of worktrees on every core starves the rest
+/// of the machine. RAYON_NUM_THREADS comes after the config: it is shared by every rayon program,
+/// so one set for another tool should not beat what the config file asks for.
 pub fn scan_threads(cfg: &Config) -> usize {
-    let env = std::env::var("RAYON_NUM_THREADS").ok().and_then(|v| v.parse::<usize>().ok()).filter(|n| *n > 0);
-    env.unwrap_or_else(|| threads_for(cfg.scan.threads, std::thread::available_parallelism().map_or(2, |n| n.get())))
+    let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
+    threads_for(env_count("POO_SCAN_THREADS"), cfg.scan.threads, env_count("RAYON_NUM_THREADS"), cores)
 }
 
-fn threads_for(configured: usize, cores: usize) -> usize {
-    if configured > 0 {
-        configured
-    } else {
-        (cores / 2).max(1)
-    }
+/// A positive whole number from the environment variable `name`.
+fn env_count(name: &str) -> Option<usize> {
+    std::env::var(name).ok().and_then(|v| v.trim().parse::<usize>().ok()).filter(|n| *n > 0)
+}
+
+fn threads_for(poo_env: Option<usize>, configured: usize, rayon_env: Option<usize>, cores: usize) -> usize {
+    poo_env.or((configured > 0).then_some(configured)).or(rayon_env).unwrap_or((cores / 2).max(1))
 }
 
 /// Runs `f` in a pool of `scan_threads` threads instead of the global one. A scan that runs
@@ -3094,10 +3097,17 @@ mod threads_tests {
 
     #[test]
     fn half_the_cores_unless_set() {
-        assert_eq!(threads_for(0, 14), 7);
-        assert_eq!(threads_for(0, 1), 1);
-        assert_eq!(threads_for(0, 3), 1);
-        assert_eq!(threads_for(5, 14), 5);
+        assert_eq!(threads_for(None, 0, None, 14), 7);
+        assert_eq!(threads_for(None, 0, None, 1), 1);
+        assert_eq!(threads_for(None, 0, None, 3), 1);
+        assert_eq!(threads_for(None, 5, None, 14), 5);
+    }
+
+    #[test]
+    fn poo_env_then_config_then_rayon_env() {
+        assert_eq!(threads_for(Some(2), 5, Some(8), 14), 2);
+        assert_eq!(threads_for(None, 5, Some(8), 14), 5);
+        assert_eq!(threads_for(None, 0, Some(8), 14), 8);
     }
 }
 

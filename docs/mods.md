@@ -457,7 +457,7 @@ hot_minutes = 60
 warm_days = 7
 idle_days = 3
 pace = "default"               # relaxed doubles every window, eager halves
-threads = 0                    # scan threads; 0 is half the logical cores (RAYON_NUM_THREADS overrides)
+threads = 0                    # scan threads; 0 is half the logical cores (POO_SCAN_THREADS overrides)
 
 [menubar]
 show = true                    # Poo.app follows these too, live

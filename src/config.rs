@@ -95,7 +95,7 @@ pub struct ScanConfig {
     /// Ask GitHub (through an installed, signed-in `gh`) whether a worktree's pull request
     /// merged. Catches squash merges of branches that changed after the merge.
     pub pr_lookup: bool,
-    /// Threads a scan uses; 0 is half the logical cores (at least 1). RAYON_NUM_THREADS wins.
+    /// Threads a scan uses; 0 is half the logical cores (at least 1). POO_SCAN_THREADS wins.
     pub threads: usize,
     /// relaxed | default | eager: scales every warm and idle window (x2, x1, x0.5).
     pub pace: Pace,
@@ -441,7 +441,7 @@ pub const KEYS: &[(&str, &str)] = &[
     ("scan.idle_hours", "Builds of other checkouts go idle after this many hours (default 6)."),
     ("scan.landed_idle_hours", "Builds of worktrees whose work landed (merged, squash-merged, rebased, PR merged) go unused after this many hours (default 1)."),
     ("scan.worktree_idle_hours", "Builds of agent worktrees nobody has open go idle after this many hours (default 4)."),
-    ("scan.threads", "Threads a scan uses (default 0: half the logical cores, at least 1). The RAYON_NUM_THREADS environment variable overrides it for one run."),
+    ("scan.threads", "Threads a scan uses (default 0: half the logical cores, at least 1). POO_SCAN_THREADS overrides it for one run; RAYON_NUM_THREADS applies only when this is 0."),
     ("scan.pr_lookup", "Ask GitHub through `gh` whether a worktree's pull request merged (default on; answers cached)."),
     ("scan.max_depth / scan.exclude / scan.min_item_bytes / scan.fresh_seconds / scan.cache_minutes", "How deep and where poo walks, the smallest item shown, how long a report is reused before it updates from the file-change journal, and how long it is reused when a full walk would be needed."),
     ("backup.config_files", "Copy small ignored files (.env, Local.xcconfig) before removing a worktree (default on)."),
