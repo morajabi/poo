@@ -66,10 +66,12 @@ pub fn scope_hash(item: &crate::model::Item) -> String {
 pub fn warning(plan: &PlanResult, id: &Option<String>) -> Option<String> {
     if id.is_none() {
         Some("Could not save a preview; clean by id or try planning again.".into())
-    } else if plan.items.iter().any(|i| {
-        i.action.kind == crate::model::ActionKind::Command && !crate::ops::pinnable_command(i)
-    }) {
-        Some("Some command items cannot be pinned and will be skipped by clean --preview; clean them by id.".into())
+    } else if plan
+        .items
+        .iter()
+        .any(|i| i.action.kind == crate::model::ActionKind::Command)
+    {
+        Some("Plan totals include command items that clean --preview skips because their targets cannot be pinned; clean them by id.".into())
     } else {
         None
     }

@@ -812,8 +812,7 @@ pub fn preview_items(
     let mut items = vec![];
     let mut expect = std::collections::HashMap::new();
     let mut skipped = vec![];
-    let lookup: std::collections::HashMap<(&str, &str), &Item> =
-        r.items.iter().map(|i| ((i.id.as_str(), i.path.as_str()), i)).collect();
+    let lookup: std::collections::HashMap<(&str, &str), &Item> = r.items.iter().map(|i| ((i.id.as_str(), i.path.as_str()), i)).collect();
     for saved in &preview.items {
         let current = lookup.get(&(saved.id.as_str(), saved.path.as_str())).copied();
         let reason = match current {
@@ -823,12 +822,17 @@ pub fn preview_items(
             None => Some("no longer in the scan: removed, or it no longer matches its rule".to_string()),
             Some(i) if i.report_only => Some(crate::clean::report_only_message(i)),
             Some(i) if action_changed(saved, i) => Some("deletion scope changed since the preview; preview again".into()),
-            Some(i) if i.action.kind == ActionKind::Command && !pinnable_command(i) => {
-                Some("this command may clean more than was previewed; clean it by id instead".into())
+            Some(i) if i.action.kind == ActionKind::Command => {
+                let why = if i.path.starts_with("simruntime://") {
+                    "command targets cannot be pinned to a preview: a simulator runtime id can be reused; clean this item by id instead"
+                } else {
+                    "command targets cannot be pinned to a preview; clean this item by id instead"
+                };
+                Some(why.into())
             }
-            Some(i) if !i.path.contains("://") && saved.file.as_ref().is_none_or(|f| f.created_ns.is_none()) => {
-                Some("folder identity including creation time was unavailable at preview, or the folder was created after the scan; rescan and preview again".into())
-            }
+            Some(i) if !i.path.contains("://") && saved.file.as_ref().is_none_or(|f| f.created_ns.is_none()) => Some(
+                "folder identity including creation time was unavailable at preview, or the folder was created after the scan; rescan and preview again".into(),
+            ),
             Some(_) => None,
         };
         if let Some(reason) = reason {
@@ -853,34 +857,16 @@ pub fn preview_items(
 }
 
 fn replaced_since_preview(saved: &crate::preview::Saved) -> bool {
-    let Some(expected) = &saved.file else { return false; };
-    if expected.created_ns.is_none() { return false; }
-    crate::fsutil::file_id(&saved.path).is_some_and(|actual| {
-        actual.dev != expected.dev || actual.ino != expected.ino
-            || actual.created_ns.is_some_and(|created| Some(created) != expected.created_ns)
-    })
+    saved
+        .file
+        .as_ref()
+        .filter(|id| id.created_ns.is_some())
+        .zip(crate::fsutil::file_id(&saved.path))
+        .is_some_and(|(expected, actual)| actual.created_ns.is_some() && !expected.matches(&actual))
 }
 
 fn action_changed(saved: &crate::preview::Saved, item: &Item) -> bool {
     crate::preview::scope_hash(item) != saved.action_hash
-}
-
-pub fn pinnable_command(item: &Item) -> bool {
-    let Some(id) = item.path.strip_prefix("simruntime://") else {
-        return false;
-    };
-    match item.action.command.as_deref() {
-        Some([x, simctl, runtime, delete, target]) => {
-            std::path::Path::new(x).file_name().is_some_and(|name| name == "xcrun")
-                && simctl == "simctl"
-                && runtime == "runtime"
-                && delete == "delete"
-                && target == id
-                && !id.is_empty()
-                && !id.starts_with('-')
-        }
-        _ => false,
-    }
 }
 
 #[cfg(test)]
@@ -922,16 +908,60 @@ mod preview_command_tests {
         assert!(action_changed(&saved, &scoped));
     }
     #[test]
-    fn preview_commands_must_target_one_simulator_runtime() {
-        assert!(!pinnable_command(&command("brew://cleanup", &["brew", "cleanup", "--prune=all"])));
-        assert!(!pinnable_command(&command("docker://images", &["docker", "image", "prune", "-f"])));
-        assert!(pinnable_command(&command(
-            "simruntime://abc",
-            &["/usr/bin/xcrun", "simctl", "runtime", "delete", "abc"]
-        )));
-        assert!(!pinnable_command(&command(
-            "simruntime://abc",
-            &["xcrun", "simctl", "runtime", "delete", "other"]
-        )));
+    fn preview_skips_all_command_items_and_warns_about_plan_totals() {
+        let items = vec![
+            command("brew://cleanup", &["brew", "cleanup", "--prune=all"]),
+            command("docker://images", &["docker", "image", "prune", "-f"]),
+            command("simruntime://abc", &["/usr/bin/xcrun", "simctl", "runtime", "delete", "abc"]),
+        ];
+        let saved = items
+            .iter()
+            .map(|i| crate::preview::Saved {
+                id: i.id.clone(),
+                path: i.path.clone(),
+                name: i.name.clone(),
+                bytes: i.bytes,
+                file: None,
+                action_hash: crate::preview::scope_hash(i),
+            })
+            .collect();
+        let preview = crate::preview::Preview {
+            version: 2,
+            machine: "fixture".into(),
+            made_at: 0,
+            items: saved,
+        };
+        let report: Report = serde_json::from_value(serde_json::json!({
+            "schema": 2, "version": "fixture", "scanned_at": 0, "duration_ms": 0,
+            "disk": {"total": 1, "free": 1, "used": 0}, "roots": [], "total_bytes": 3,
+            "buckets": [], "plans": [], "projects": [], "items": items, "warnings": []
+        }))
+        .unwrap();
+        let (selected, _, skipped) = preview_items(&report, &preview);
+        assert!(selected.is_empty());
+        assert_eq!(skipped.len(), 3);
+        assert!(skipped.iter().all(|row| row.reason.as_deref().unwrap().contains("cannot be pinned")));
+        assert!(skipped
+            .iter()
+            .find(|row| row.path.starts_with("simruntime://"))
+            .unwrap()
+            .reason
+            .as_deref()
+            .unwrap()
+            .contains("id can be reused"));
+        let plan = crate::plan::PlanResult {
+            plan: "fixture".into(),
+            preview: None,
+            preview_warning: None,
+            name: "fixture".into(),
+            description: String::new(),
+            bytes: 3,
+            count: 3,
+            target_bytes: None,
+            items: report.items,
+        };
+        let warning = crate::preview::warning(&plan, &Some("fixture".into())).unwrap();
+        assert!(warning.contains("totals include"), "{warning}");
+        assert!(warning.contains("command items"), "{warning}");
     }
 }

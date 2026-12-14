@@ -92,9 +92,9 @@ Other builds are on the [releases page](https://github.com/morajabi/poo/releases
 
 A preview lasts one hour or until restart. It records folder identity at plan time; the
 report may use cached classifications; a folder replaced before the plan is not reliably
-detectable. Simulator runtimes are identified by their runtime id, which cannot distinguish
-a removal and reinstallation under the same id. Unsupported command items (including Docker prune
-and Homebrew cleanup) are skipped by preview cleaning and can be cleaned by id. As with
+detectable. All command items, including simulator runtimes, Docker prune and Homebrew cleanup, are
+included in plan totals but skipped by preview cleaning because their targets cannot be
+pinned. They can be cleaned by id. As with
 other live checks, a folder can still change between the final check and removal.
 
 - **Agent:** `poo integration install all`, then ask your agent to
