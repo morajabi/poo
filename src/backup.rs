@@ -456,6 +456,8 @@ pub struct RecoveryPlan {
 }
 
 pub fn recover(id: &str, to: &Path, dry_run: bool) -> Result<RecoveryPlan> {
+    let to = if to.is_absolute() { to.to_path_buf() } else { std::env::current_dir()?.join(to) };
+    let to = to.as_path();
     let recovery = recoveries()
         .into_iter()
         .find(|r| r.id == id)
@@ -494,7 +496,7 @@ pub fn recover(id: &str, to: &Path, dry_run: bool) -> Result<RecoveryPlan> {
     let output = std::process::Command::new("git")
         .arg("-C")
         .arg(&plan.recovery.repo)
-        .args(["worktree", "add", "--detach"])
+        .args(["worktree", "add", "--detach", "--"])
         .arg(to)
         .arg(&plan.recovery.head)
         .output();
