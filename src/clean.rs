@@ -734,21 +734,19 @@ pub fn empty_graveyard() -> u64 {
     crate::delete::reap().freed
 }
 
-/// The path git has on record for the worktree at `wt`, matched by where both resolve to.
-fn registered_worktree(repo: &str, wt: &Path) -> Option<String> {
+/// Git's registered spelling of the path and its lock reason, if any.
+fn registered_worktree(repo: &str, wt: &Path) -> Option<(String, Option<String>)> {
     let want = std::fs::canonicalize(wt).unwrap_or_else(|_| wt.to_path_buf());
-    let list = git_out(repo, &["worktree", "list", "--porcelain"]).ok()?;
-    list.lines()
-        .filter_map(|l| l.strip_prefix("worktree "))
-        .find(|p| Path::new(p) == want || std::fs::canonicalize(p).is_ok_and(|c| c == want))
-        .map(String::from)
-}
-
-/// Preserve the reason if a session starts while git is unlocking this checkout.
-fn worktree_lock_reason(repo: &str, registered: &str) -> Option<String> {
     let list = git_out(repo, &["worktree", "list", "--porcelain", "-z"]).ok()?;
-    let entry = list.split("\0\0").find(|s| s.split('\0').next().and_then(|s| s.strip_prefix("worktree ")) == Some(registered))?;
-    entry.split('\0').find_map(|line| line.strip_prefix("locked ").map(String::from))
+    list.split("\0\0").find_map(|entry| {
+        let mut fields = entry.split('\0');
+        let p = fields.next()?.strip_prefix("worktree ")?;
+        if Path::new(p) != want && !std::fs::canonicalize(p).is_ok_and(|c| c == want) {
+            return None;
+        }
+        let reason = fields.find_map(|line| line.strip_prefix("locked ").map(String::from));
+        Some((p.to_string(), reason))
+    })
 }
 
 fn git_out(dir: &str, args: &[impl AsRef<OsStr>]) -> Result<String, String> {
@@ -936,7 +934,7 @@ fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes:
     let wt = Path::new(&item.path);
     // git knows the worktree by the path it was added with (/tmp/x, a symlinked ~/code),
     // which the scan's resolved path need not match ("is not a working tree").
-    let registered = registered_worktree(&repo, wt).ok_or_else(|| {
+    let (registered, lock_reason) = registered_worktree(&repo, wt).ok_or_else(|| {
         if wt.exists() {
             "git no longer lists this folder as a worktree of its repository; left it".to_string()
         } else {
@@ -1116,11 +1114,10 @@ fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes:
     // --force only skips git's refusal over untracked build folders.
     let removed = recheck_claim(item, cat).and_then(|_| {
         if has("locked") {
-            let reason = if cat.claims.is_empty() { None } else { worktree_lock_reason(&repo, &registered) };
             let unlocked = git_out(&repo, &["worktree", "unlock", &registered]).is_ok();
             if let Err(hold) = recheck_claim(item, cat) {
                 if unlocked {
-                    let lock = match reason.as_deref() {
+                    let lock = match lock_reason.as_deref() {
                         Some(why) => git_out(&repo, &["worktree", "lock", "--reason", why, &registered]),
                         None => git_out(&repo, &["worktree", "lock", &registered]),
                     };
@@ -1502,9 +1499,17 @@ pub fn clean_with(items: &[Item], cat: &Catalog, opts: &CleanOptions, progress: 
     }
     // Hints turned off since this process loaded its catalog (a long-running MCP server or
     // app session) are off for this clean too. Turning them on takes a reload.
-    if crate::hints::enabled() && !crate::config::Config::load().is_ok_and(|c| c.hints.enabled) {
+    let current = crate::config::Config::load();
+    if crate::hints::enabled() && !current.as_ref().is_ok_and(|c| c.hints.enabled) {
         crate::hints::set_enabled(false);
     }
+    // Confirmation or waiting for another clean can outlive the catalog.
+    // Never run with fewer protections than are configured now.
+    let retry = match current {
+        Err(_) => Some("could not refresh session lists from config, check the configuration and retry"),
+        Ok(cfg) if cfg.hints.claims.iter().any(|f| !cat.claims.contains(f)) => Some("a session list was added, refresh the report and retry"),
+        _ => None,
+    };
     let before = crate::fsutil::disk_info(&home()).free;
     // Unknown means skip: without the process list poo cannot tell whether a build or an
     // app is using an item.
@@ -1548,7 +1553,9 @@ pub fn clean_with(items: &[Item], cat: &Catalog, opts: &CleanOptions, progress: 
             procs_list = fresh.unwrap_or_default();
             procs_at = Instant::now();
         }
-        let admitted = if procs_unknown {
+        let admitted = if let Some(reason) = retry.filter(|_| Path::new(&item.path).is_absolute()) {
+            Err(format!("{}; {}", reason, SESSION_HOLD))
+        } else if procs_unknown {
             Err("could not read the list of running processes, so poo cannot tell whether something is using this; skipped to be safe".to_string())
         } else {
             admit(item, cat, opts, &procs_list)

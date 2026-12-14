@@ -207,14 +207,16 @@ with `hints.enabled` off. Have the manager replace the file atomically before it
 {"expires": 1893456000, "coverage_roots": ["/dev/work"], "claims": [{"path": "/dev/work/login", "holder": "review"}]}
 ```
 
-This is poo's own format. All fields are required and unknown fields invalidate the list.
+This is poo's own format. All fields are required. Unknown or repeated fields invalidate the list.
 Use integer Unix seconds for `expires`, absolute paths without `..` and a nonempty name
 for `holder`. Plans and cleanup skip each claimed path, everything inside it (including
 build output) and any parent that could erase it. This applies in every mode, including
 when a tool cleans its own folder. The scan shows the hold alongside the usual tier.
 
-After expiry the same protection extends to `coverage_roots`. A missing or invalid file,
-a symlink or a file over 64 KiB keeps all worktrees and folders that may contain a checkout.
+After expiry, listed claims stay in force and poo also keeps worktrees under `coverage_roots`.
+A missing or invalid file, a symlink or a file over 64 KiB keeps all worktrees. In either
+case, poo checks affected folders for hidden checkouts and skips folders it cannot fully
+check. That extra walk can slow down large cleanups until the manager refreshes its list.
 To release a checkout, drop its claim from a fresh list (use `"claims": []` to release all).
 Plans and cleanup read the list again, so the usual checks apply even with a cached report.
 If a claim arrives during a stash, poo keeps the checkout and reports the stash and backup

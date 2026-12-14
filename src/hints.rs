@@ -135,11 +135,18 @@ pub struct CheckoutHint {
     pub written: i64,
 }
 
-fn read_json(f: &Path) -> Option<(Value, i64)> {
-    let md = std::fs::symlink_metadata(f).ok().filter(|m| m.is_file() && m.len() <= MAX_BYTES)?;
+fn read_json<T: serde::de::DeserializeOwned>(f: &Path) -> Option<(T, i64)> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(f).ok()?;
+    let md = file.metadata().ok().filter(|m| m.is_file() && m.len() <= MAX_BYTES)?;
     let written = md.modified().ok().map(crate::util::system_time_secs).unwrap_or(0);
-    let v: Value = serde_json::from_slice(&std::fs::read(f).ok()?).ok()?;
-    Some((v, written))
+    let mut bytes = Vec::new();
+    file.take(MAX_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return None;
+    }
+    Some((serde_json::from_slice(&bytes).ok()?, written))
 }
 
 fn text(v: &Value, k: &str) -> Option<String> {
@@ -148,15 +155,23 @@ fn text(v: &Value, k: &str) -> Option<String> {
 
 /// Each configured file is a complete snapshot. A partial list could silently drop
 /// a session, so if any entry is invalid we cannot trust even its coverage roots.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SessionList {
     expires: i64,
-    roots: Vec<PathBuf>,
-    claims: Vec<(PathBuf, String)>,
+    coverage_roots: Vec<PathBuf>,
+    claims: Vec<SessionClaim>,
 }
 
-fn session_path(v: &Value) -> Option<PathBuf> {
-    let s = v.as_str()?;
-    let p = Path::new(s);
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SessionClaim {
+    path: PathBuf,
+    holder: String,
+}
+
+fn session_path(p: &Path) -> Option<PathBuf> {
+    let s = p.to_str()?;
     if !p.is_absolute() || s.contains('\0') || p.components().any(|c| c == Component::ParentDir) {
         return None;
     }
@@ -170,22 +185,18 @@ fn session_path(v: &Value) -> Option<PathBuf> {
 }
 
 impl SessionList {
-    fn parse(v: &Value) -> Option<Self> {
-        // Require exactly the documented fields at both levels. A newer
-        // schema may describe holds this reader does not understand.
-        if v.as_object()?.len() != 3 {
-            return None;
+    fn validated(mut self) -> Option<Self> {
+        for root in &mut self.coverage_roots {
+            *root = session_path(root)?;
         }
-        let expires = v.get("expires")?.as_i64()?;
-        let roots = v.get("coverage_roots")?.as_array()?.iter().map(session_path).collect::<Option<_>>()?;
-        let mut claims = vec![];
-        for c in v.get("claims")?.as_array()? {
-            if c.as_object()?.len() != 2 {
+        for c in &mut self.claims {
+            c.path = session_path(&c.path)?;
+            c.holder = c.holder.trim().chars().take(500).collect();
+            if c.holder.is_empty() {
                 return None;
             }
-            claims.push((session_path(c.get("path")?)?, text(c, "holder")?));
         }
-        Some(Self { expires, roots, claims })
+        Some(self)
     }
 }
 
@@ -199,7 +210,7 @@ impl Claims {
             // Hooks, schedules and interactive commands can all have different working directories.
             let path = crate::util::expand(file);
             let list = if path.is_absolute() {
-                read_json(&path).and_then(|(v, _)| SessionList::parse(&v))
+                read_json::<SessionList>(&path).and_then(|(list, _)| list.validated())
             } else {
                 None
             };
@@ -222,28 +233,32 @@ impl Claims {
         let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
         let overlaps = |p: &Path| p.starts_with(&path) || path.starts_with(p);
         let now = crate::util::now();
-        let mut unreadable = None;
+        let mut uncertain = None;
         for (file, list) in &self.0 {
             let Some(list) = list else {
-                unreadable = Some(file);
+                uncertain = Some(format!("could not read session list {} (relative path, missing, a symlink, over 64 KiB or invalid format), keeping possible checkouts", file));
                 continue;
             };
-            let claim = list.claims.iter().find(|(p, _)| overlaps(p));
+            let claim = list.claims.iter().find(|c| overlaps(&c.path));
             if list.expires <= now {
-                if claim.is_some() || list.roots.iter().any(|r| overlaps(r)) {
-                    return Some(format!("{} expired {}, keeping worktrees it covers", file, crate::util::age(list.expires.max(0))));
+                if claim.is_some() || list.coverage_roots.iter().any(|r| overlaps(r)) {
+                    let reason = format!("{} expired {}, keeping worktrees it covers", file, crate::util::age(list.expires.max(0)));
+                    if claim.is_some() {
+                        return Some(reason);
+                    }
+                    uncertain = Some(reason);
                 }
-            } else if let Some((_, holder)) = claim {
-                return Some(format!("held by {} ({})", holder, file));
+            } else if let Some(c) = claim {
+                return Some(format!("held by {} ({})", c.holder, file));
             }
         }
-        // Only unknown coverage needs a walk. A checkout may have appeared
+        // Only uncertain coverage needs a walk. A checkout may have appeared
         // inside a build folder since the scan. An incomplete walk cannot clear it.
-        let file = unreadable?;
+        let reason = uncertain?;
         if !worktree && (path.is_file() || matches!(git_below(&path), Ok(None))) {
             return None;
         }
-        Some(format!("could not read session list {} (relative path, missing, a symlink, over 64 KiB or invalid format), keeping possible checkouts", file))
+        Some(reason)
     }
 }
 
@@ -335,7 +350,7 @@ pub fn folder_hint(dir: &Path) -> Option<ArtifactHint> {
     if !enabled() {
         return None;
     }
-    let (v, written) = read_json(&dir.join(FOLDER_HINT))?;
+    let (v, written) = read_json::<Value>(&dir.join(FOLDER_HINT))?;
     v.is_object().then(|| parse_artifact(&v, "folder", written))
 }
 
@@ -354,7 +369,7 @@ pub fn registry() -> Vec<(PathBuf, ArtifactHint)> {
     files.sort();
     let mut out: Vec<(PathBuf, ArtifactHint)> = vec![];
     for f in files {
-        let Some((v, written)) = read_json(&f) else { continue };
+        let Some((v, written)) = read_json::<Value>(&f) else { continue };
         let list = match v {
             Value::Array(a) => a,
             Value::Object(_) => vec![v],
@@ -420,7 +435,7 @@ pub fn checkout_hint(checkout: &Path) -> Option<CheckoutHint> {
         return None;
     }
     let gd = crate::providers::git::git_dir(checkout)?;
-    let (v, written) = read_json(&gd.join(CHECKOUT_HINT))?;
+    let (v, written) = read_json::<Value>(&gd.join(CHECKOUT_HINT))?;
     v.is_object().then(|| parse_checkout(&v, checkout, written))
 }
 
@@ -573,9 +588,9 @@ mod tests {
     #[test]
     fn session_paths_overlap_by_component_and_expire_at_the_deadline() {
         let now = crate::util::now();
-        let claims = |expires| Claims(vec![("manager.json".into(), SessionList::parse(&json!({
+        let claims = |expires| Claims(vec![("manager.json".into(), serde_json::from_value::<SessionList>(json!({
             "expires": expires, "coverage_roots": ["/w"], "claims": [{"path": "/w/a", "holder": "agent"}]
-        })))]);
+        })).unwrap().validated())]);
         let live = claims(now + 3600);
         for path in ["/w", "/w/a", "/w/a/sub"] {
             assert!(live.holds_path(Path::new(path), true).unwrap().contains("held by agent"));
@@ -630,7 +645,7 @@ fn merge_into(f: &Path, w: &Write) -> Result<Value, String> {
     // A hint poo cannot read is someone's, half written or too big: never replaced unseen.
     let mut obj = match std::fs::symlink_metadata(f) {
         Err(_) => Default::default(),
-        Ok(_) => read_json(f)
+        Ok(_) => read_json::<Value>(f)
             .and_then(|(v, _)| v.as_object().cloned())
             .ok_or_else(|| format!("{} is not a JSON object poo can read (at most 64 KB); fix or remove it first", f.display()))?,
     };

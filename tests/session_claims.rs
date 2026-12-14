@@ -65,6 +65,7 @@ fn paused_sessions_keep_their_checkout_until_released() {
     // Naming a session list opts in independently of checkout hints.
     let cfg = ops::edit_config_list(&ctx.cfg, &ctx.cat, "hints.claims", &[file.to_string_lossy().into()], true).unwrap();
     cfg.save().unwrap();
+    let original = ctx;
     let mut ctx = Ctx::load().unwrap();
     let expires = poo::util::now() + 3600;
     let claim = |path: &Path| json!({"path": path, "holder": "review"});
@@ -72,6 +73,10 @@ fn paused_sessions_keep_their_checkout_until_released() {
         fs::write(&file, json!({"expires": expires, "coverage_roots": [dev], "claims": claims}).to_string()).unwrap()
     };
     publish(json!([claim(&a)]));
+    // A confirmation or lock wait can outlive the list of configured managers.
+    let dry = CleanOptions { dry_run: true, hot_minutes: 0, ..Default::default() };
+    let changed = clean::clean(std::slice::from_ref(at(&old, &a)), &original.cat, &dry);
+    assert!(changed.results[0].reason.as_deref().unwrap().contains("session list was added"));
     let held = scan(&ctx);
     let first = at(&held, &a);
     assert_eq!(first.tier, Tier::Cold);
@@ -114,8 +119,22 @@ fn paused_sessions_keep_their_checkout_until_released() {
     assert!(planned(&ctx, &old, &a, RiskLevel::Danger));
     assert!(!planned(&ctx, &old, &c, RiskLevel::Danger));
 
+    ctx.cfg.hooks.remove_landed_worktrees = true;
+    ctx.cfg.hooks.notify = false;
+    ctx.cfg.save().unwrap();
+    poo::hooks::agent_done("codex", Some(c.to_string_lossy().into()), true).unwrap();
+    assert!(c.join(".git").exists());
+    assert!(fs::read_to_string(poo.join("state/hooks.log")).unwrap().contains("expired"));
+
     fs::remove_file(&file).unwrap();
     assert!(!planned(&ctx, &old, &b, RiskLevel::Danger));
+    for doc in [
+        r#"{"expires":4000000000,"coverage_roots":[],"claims":[{"path":"/x","holder":"test"}],"claims":[]}"#,
+        r#"{"expires":4000000000,"coverage_roots":[],"claims":[{"path":"/x","path":"/y","holder":"test"}]}"#,
+    ] {
+        fs::write(&file, doc).unwrap();
+        assert!(!planned(&ctx, &old, &b, RiskLevel::Danger));
+    }
     for doc in [
         json!({"expires": expires, "coverage_roots": []}),
         json!({"version": 2, "expires": expires, "coverage_roots": [], "claims": [], "reservations": [b]}),
@@ -177,10 +196,10 @@ fn paused_sessions_keep_their_checkout_until_released() {
     publish(json!([claim(&dev.join("crate"))]));
     assert!(!Admission::mode(RiskLevel::Danger).admits(&ctx.cat, artifact));
     fs::write(&file, json!({"expires": 1, "coverage_roots": [dev], "claims": []}).to_string()).unwrap();
-    assert!(!Admission::mode(RiskLevel::Danger).admits(&ctx.cat, artifact));
-    fs::remove_file(&file).unwrap();
     assert!(Admission::mode(RiskLevel::Danger).admits(&ctx.cat, artifact));
     run(&["worktree", "add", "-q", "--detach", "../crate/target/checkout"]);
+    assert!(!Admission::mode(RiskLevel::Danger).admits(&ctx.cat, artifact));
+    fs::remove_file(&file).unwrap();
     assert!(!Admission::mode(RiskLevel::Danger).admits(&ctx.cat, artifact));
     let result = clean::clean(std::slice::from_ref(artifact), &ctx.cat, &danger);
     assert_eq!(result.skipped, 1);
@@ -192,7 +211,7 @@ fn paused_sessions_keep_their_checkout_until_released() {
     let staged = b.join("target/sessions.json");
     fs::create_dir(b.join("target")).unwrap();
     fs::copy(&file, &staged).unwrap();
-    ctx.cat.claims = vec![staged.to_string_lossy().into()];
+    ctx.cat.claims = vec![file.to_string_lossy().into(), staged.to_string_lossy().into()];
     run(&["worktree", "lock", "../b"]);
     let locked = scan(&ctx);
     assert!(at(&locked, &b).risks.iter().any(|r| r.tag == "locked"));
@@ -209,7 +228,7 @@ fn paused_sessions_keep_their_checkout_until_released() {
     let reason = fs::read_to_string(&file).unwrap();
     run(&["worktree", "lock", "--reason", &reason, "../b"]);
     let lock = repo.join(".git/worktrees/b/locked");
-    ctx.cat.claims = vec![lock.to_string_lossy().into()];
+    ctx.cat.claims = vec![file.to_string_lossy().into(), lock.to_string_lossy().into()];
     let result = clean::clean(std::slice::from_ref(at(&locked, &b)), &ctx.cat, &danger);
     assert_eq!((result.skipped, result.failed), (1, 0), "{:?}", result.results);
     assert_eq!(fs::read_to_string(lock).unwrap().trim(), reason);
