@@ -833,7 +833,7 @@ fn profile_cmd(ctx: &Ctx, out: &Out, cmd: ProfileCmd) -> R {
         if out.json {
             emit(out, &serde_json::to_value(&plan).unwrap_or_default());
         } else {
-            print_profile(&plan);
+            print_profile(&plan, true);
         }
         return Ok(());
     }
@@ -851,7 +851,7 @@ fn profile_cmd(ctx: &Ctx, out: &Out, cmd: ProfileCmd) -> R {
     )?;
     if !yes {
         if !out.json {
-            print_profile(&plan);
+            print_profile(&plan, true);
         }
         if !confirm("Apply this profile?") {
             return Err(
@@ -865,7 +865,7 @@ fn profile_cmd(ctx: &Ctx, out: &Out, cmd: ProfileCmd) -> R {
         emit(out, &serde_json::to_value(&result).unwrap_or_default());
     } else {
         if yes {
-            print_profile(&result.plan);
+            print_profile(&result.plan, false);
         }
         for s in &result.completed {
             println!("completed: {}", s);
@@ -891,7 +891,7 @@ fn profile_cmd(ctx: &Ctx, out: &Out, cmd: ProfileCmd) -> R {
     Ok(())
 }
 
-fn print_profile(plan: &poo::profile::Plan) {
+fn print_profile(plan: &poo::profile::Plan, show_undo: bool) {
     if plan.changes.is_empty() {
         println!("nothing to change");
     }
@@ -914,8 +914,10 @@ fn print_profile(plan: &poo::profile::Plan) {
         println!("{}", s);
     }
     println!("scheduler: {}", plan.scheduler);
-    for s in &plan.undo {
-        println!("undo: {}", s);
+    if show_undo {
+        for s in &plan.undo {
+            println!("undo: {}", s);
+        }
     }
 }
 

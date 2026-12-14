@@ -120,13 +120,19 @@ fn specs() -> Vec<Spec> {
 }
 
 fn mcp_registered(spec: &Spec) -> bool {
+    let json_has = |path: &Path, key: &str| {
+        std::fs::read_to_string(path).ok()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+            .and_then(|v| v.get(key)?.as_object()?.get("poo").cloned())
+            .is_some()
+    };
     match &spec.mcp {
-        McpKind::ClaudeCli => {
-            let f = home().join(".claude.json");
-            std::fs::read_to_string(f).map(|t| t.contains("\"poo\"")).unwrap_or(false)
-        }
-        McpKind::CodexToml(p) => std::fs::read_to_string(p).map(|t| t.contains("[mcp_servers.poo]")).unwrap_or(false),
-        McpKind::JsonServers(p) | McpKind::OpenCode(p) => std::fs::read_to_string(p).map(|t| t.contains("\"poo\"")).unwrap_or(false),
+        McpKind::ClaudeCli => json_has(&home().join(".claude.json"), "mcpServers"),
+        McpKind::CodexToml(p) => std::fs::read_to_string(p).ok()
+            .and_then(|s| s.parse::<toml::Table>().ok())
+            .is_some_and(|t| t.get("mcp_servers").and_then(|v| v.as_table()).is_some_and(|t| t.contains_key("poo"))),
+        McpKind::JsonServers(p) => json_has(p, "mcpServers"),
+        McpKind::OpenCode(p) => json_has(p, "mcp"),
         McpKind::None => false,
     }
 }
@@ -140,8 +146,13 @@ fn mcp_path(spec: &Spec) -> Option<String> {
 }
 
 pub fn status() -> Vec<Target> {
+    status_for(None)
+}
+
+pub fn status_for(id: Option<&str>) -> Vec<Target> {
     specs()
         .into_iter()
+        .filter(|s| id.is_none_or(|id| s.id == id))
         .map(|s| {
             let skill_file = s.skill_dir.as_ref().map(|d| d.join("SKILL.md"));
             let text = skill_file.as_ref().and_then(|f| std::fs::read_to_string(f).ok());

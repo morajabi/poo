@@ -65,7 +65,7 @@ pub fn load(path: &Path, overrides: &[String]) -> Result<Profile> {
     // Defaults are bindings, not profile fields to expand recursively.
     table.remove("vars");
     substitute(&mut value, &vars)?;
-    let p: Profile = value.try_into().map_err(|e| anyhow!("invalid profile fields: {}", e))?;
+    let p: Profile = value.try_into().map_err(|_| anyhow!("invalid profile fields"))?;
     for section in ["setup", "telemetry", "updates", "menubar", "app", "hints"] {
         if p.config.contains_key(section) {
             bail!("config.{} is machine-specific and cannot be in a profile", section);
@@ -248,12 +248,6 @@ fn mcp_preflight(id: &str, path: &str) -> Result<()> {
     };
     if id == "codex" {
         let t: toml::Table = text.parse().context("invalid Codex TOML")?;
-        if let Some(features) = t.get("features") {
-            let features = features.as_table().ok_or_else(|| anyhow!("features must be a table"))?;
-            if features.get("hooks").is_some_and(|v| !v.is_bool()) {
-                bail!("features.hooks must be a boolean");
-            }
-        }
         if let Some(servers) = t.get("mcp_servers") {
             let servers = servers.as_table().ok_or_else(|| anyhow!("mcp_servers must be a table"))?;
             if servers.contains_key("poo") { bail!("poo MCP entry already exists"); }
@@ -275,11 +269,18 @@ pub fn plan(cfg: &Config, mut profile: Profile, cat: &Catalog) -> Result<Plan> {
     let mut left_alone = vec![];
     let mut steps = vec![];
     if let Some(Value::Array(roots)) = profile.config.get_mut("roots") {
-        roots.retain(|v| {
+        let mut known: Vec<_> = cfg.roots.iter().filter_map(|r| std::fs::canonicalize(util::expand(r)).ok()).collect();
+        roots.retain_mut(|v| {
             if let Some(s) = v.as_str() {
-                if !util::expand(s).is_dir() {
+                let path = util::expand(s);
+                if !path.is_dir() {
                     missing.push(format!("root: {}", s));
                     return false;
+                }
+                if let Ok(canonical) = std::fs::canonicalize(path) {
+                    if known.contains(&canonical) { return false; }
+                    known.push(canonical.clone());
+                    *v = Value::String(util::tilde(&canonical));
                 }
             }
             true
@@ -297,18 +298,18 @@ pub fn plan(cfg: &Config, mut profile: Profile, cat: &Catalog) -> Result<Plan> {
     }
     let old = Value::try_from(cfg)?;
     let defaults = Value::try_from(Config::default())?;
-    let incoming_schedules: Vec<Schedule> = profile.config.get("schedule").cloned().map(Value::try_into).transpose().map_err(|e| anyhow!("invalid config.schedule: {}", e))?.unwrap_or_default();
+    let incoming_schedules: Vec<Schedule> = profile.config.get("schedule").cloned().map(Value::try_into).transpose().map_err(|_| anyhow!("invalid config.schedule"))?.unwrap_or_default();
     let mut effective = old.clone();
     merge(&mut effective, Value::Table(profile.config));
     let next: Config = effective.try_into().map_err(|e: toml::de::Error| {
-        let mut message = e.to_string();
-        if let Some(start) = message.find("invalid type: string ") {
-            let value_start = start + "invalid type: string ".len();
-            if let Some(end) = message[value_start..].find(", expected") {
-                message.replace_range(value_start..value_start + end, "<value>");
+        // Unknown field names are useful diagnostics; never echo arbitrary values.
+        let message = e.message();
+        if let Some(field) = message.strip_prefix("unknown field `").and_then(|s| s.split('`').next()) {
+            if !field.is_empty() && field.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                return anyhow!("invalid config: unknown field {}", field);
             }
         }
-        anyhow!("invalid config: {}", message)
+        anyhow!("invalid config")
     })?;
     ops::check_config(cfg, &next, cat)?;
     let next_catalog = crate::catalog::load(&next);
@@ -326,14 +327,13 @@ pub fn plan(cfg: &Config, mut profile: Profile, cat: &Catalog) -> Result<Plan> {
     let effective = Value::try_from(&next)?;
     let mut changes = vec![];
     diffs(Some(&old), &effective, Some(&defaults), &[], &mut changes);
-    let agents = agent::status();
-    let targets = hooks::status();
     for id in profile
         .integrations
         .into_iter()
         .map(|s| agent::canonical_id(&s).to_string())
         .collect::<BTreeSet<_>>()
     {
+        let agents = agent::status_for(Some(&id));
         let t = agents
             .iter()
             .find(|t| t.id == id)
@@ -353,7 +353,7 @@ pub fn plan(cfg: &Config, mut profile: Profile, cat: &Catalog) -> Result<Plan> {
                 left_alone.push(format!("{} skill differs, left alone; refresh with poo integration install {} --skill-only", id, id));
             }
         }
-        if t.mcp_config.is_some() && id != "claude" {
+        if t.mcp_config.is_some() && !t.mcp_registered && id != "claude" {
             if let Err(e) = mcp_preflight(&id, t.mcp_config.as_deref().unwrap()) {
                 left_alone.push(format!("{} MCP: {}; left alone", id, e));
                 continue;
@@ -379,6 +379,7 @@ pub fn plan(cfg: &Config, mut profile: Profile, cat: &Catalog) -> Result<Plan> {
         .map(|s| agent::canonical_id(&s).to_string())
         .collect::<BTreeSet<_>>()
     {
+        let targets = hooks::status_for(Some(&id));
         let t = targets
             .iter()
             .find(|t| t.id == id)
@@ -444,6 +445,8 @@ pub struct Outcome {
     pub completed: Vec<String>,
     pub undo: Vec<String>,
     pub errors: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<&'static str>,
 }
 fn quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
@@ -483,6 +486,7 @@ pub fn apply(plan: Plan) -> Result<Outcome> {
             completed,
             undo,
             errors,
+            note: None,
         });
     }
     if config_changed {
@@ -541,9 +545,9 @@ pub fn apply(plan: Plan) -> Result<Outcome> {
             _ => hooks::install(&s.id).map(|_| ()),
         };
         let present = if s.kind == "hook" {
-            hooks::status().iter().any(|t| t.id == s.id && t.installed) && (s.id != "codex" || codex_hooks_enabled())
+            hooks::status_for(Some(&s.id)).iter().any(|t| t.installed) && (s.id != "codex" || codex_hooks_enabled())
         } else {
-            agent::status().iter().any(|t| {
+            agent::status_for(Some(&s.id)).iter().any(|t| {
                 t.id == s.id
                     && if s.kind == "skill" {
                         t.skill_installed
@@ -552,7 +556,7 @@ pub fn apply(plan: Plan) -> Result<Outcome> {
                     }
             })
         };
-        if present || (s.kind == "hook" && hooks::status().iter().any(|t| t.id == s.id && t.installed)) {
+        if present || (s.kind == "hook" && hooks::status_for(Some(&s.id)).iter().any(|t| t.installed)) {
             undo.push(step_undo(s));
             if present && result.is_ok() {
                 completed.push(format!("{} {}", s.kind, s.id));
@@ -565,10 +569,12 @@ pub fn apply(plan: Plan) -> Result<Outcome> {
             ));
         }
     }
+    let note = completed.iter().any(|s| s == "config").then(ops::retier_hint);
     Ok(Outcome {
         plan,
         completed,
         undo,
         errors,
+        note,
     })
 }

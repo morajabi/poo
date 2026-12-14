@@ -173,34 +173,38 @@ fn command(agent: &str) -> String {
 }
 
 pub fn status() -> Vec<HookTarget> {
+    status_for(None)
+}
+
+pub fn status_for(id: Option<&str>) -> Vec<HookTarget> {
     let cs = claude_settings();
     let ch = codex_dir().join("hooks.json");
-    vec![
-        HookTarget {
+    [
+        ("claude", Box::new(|| HookTarget {
             id: "claude",
             name: "Claude Code",
             detected: cs.parent().map_or(false, |p| p.is_dir()) || which("claude").is_some(),
             installed: read_json(&cs).map_or(false, |v| has_ours(&v, "SessionEnd")),
             event: "SessionEnd",
             file: tilde(&cs),
-        },
-        HookTarget {
+        }) as Box<dyn FnOnce() -> HookTarget>),
+        ("codex", Box::new(|| HookTarget {
             id: "codex",
             name: "Codex",
             detected: codex_dir().is_dir() || which("codex").is_some(),
             installed: read_json(&ch).map_or(false, |v| has_ours(&v, "Stop")),
             event: "Stop",
             file: tilde(&ch),
-        },
-        HookTarget {
+        })),
+        ("antigravity", Box::new(|| HookTarget {
             id: "antigravity",
             name: "Antigravity",
             detected: ["config", "antigravity", "antigravity-cli"].iter().any(|d| home().join(".gemini").join(d).is_dir()) || which("agy").is_some(),
             installed: read_json(&antigravity_hooks()).is_ok_and(|v| ag_has_ours(&v, "Stop")),
             event: "Stop",
             file: tilde(&antigravity_hooks()),
-        },
-    ]
+        })),
+    ].into_iter().filter_map(|(name, make)| id.is_none_or(|id| id == name).then(make)).collect()
 }
 
 pub fn install(id: &str) -> Result<String> {

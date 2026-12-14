@@ -29,3 +29,5 @@ Run `poo profile apply profile.toml` to confirm and apply. `--yes` confirms with
 Schedules are written to the config but the scheduler is not installed or started. Use `poo schedule install` separately. If already loaded, it can read the new schedules and clean at its next tick.
 
 Saving rewrites `config.toml` without comments or local formatting; the backup preserves the original bytes. After applying, poo prints undo instructions. Restore the protected prior config copy (or remove the newly created config) and follow the component-specific instructions. `poo schedule uninstall` stops the scheduler; restoring the config removes the profile's schedule changes.
+
+Profile lists merge additively: scalar entries are added and schedules or buckets with the same ID are replaced; local entries are never removed by a profile, even by an empty list. Scalars are replaced. Remove local entries separately with `poo roots rm`, `poo schedule rm`, `poo config rm <key> <entry>`, or `poo bucket rm <id>`. Detected roots are not added to the trusted configured roots automatically.

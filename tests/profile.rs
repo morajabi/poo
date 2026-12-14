@@ -297,9 +297,9 @@ fn profile_rejects_invalid_filters_and_newer_versions() {
     for (input, expected) in [
         ("version=2\nunknown='${missing}'", "newer poo"),
         ("version=1\n[config.rule_overrides.misspelled]\nenabled=false", "misspelled"),
-        ("version=1\n[config.bucket_overrides.misspelled]\nenabled=false", "misspelled"),
+        ("version=1\n[config.bucket_overrides.misspelled]\nhidden=true", "misspelled"),
         ("version=1\n[[config.schedule]]\nid='weekly'\nplan='stale'\nevery='7d'\nexclude_buckets=['misspelled']", "misspelled"),
-        ("version=1\n[config.scan]\nwarm_days='bad'", "warm_days"),
+        ("version=1\n[config.scan]\nwarm_days='bad'", "invalid config"),
         ("version=1\n[config.backup]\nsecret_reference='fixture'", "secret_reference"),
     ] {
         let p = f.file(input);
@@ -365,4 +365,64 @@ fn profile_installs_fixture_components_once() {
     assert!(v["completed"].to_string().contains("mcp claude-desktop"));
     assert!(v["completed"].to_string().contains("hook codex"));
     assert!(json(&f.apply(&p, &["--yes"]))["changes"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn profile_review_regressions() {
+    let f = Fixture::new("review");
+    for text in [
+        "version=1\n[config.safety]\nauto_max_tier='hunter2'",
+        "version=1\n[[config.schedule]]\nid='weekly'\nplan='stale'\nevery= '7d'\nenabled='hunter2'",
+    ] {
+        let p = f.file(text);
+        let o = f.apply(&p, &["--yes"]);
+        assert_eq!(o.status.code(), Some(2));
+        assert!(!String::from_utf8_lossy(&o.stderr).contains("hunter2"));
+    }
+    std::fs::create_dir_all(f.0.join(".codex")).unwrap();
+    let p = f.file("version=1\nintegrations=['codex']\nagent_hooks=['codex']\n");
+    json(&f.apply(&p, &["--yes"]));
+    let v = json(&f.apply(&p, &["--yes"]));
+    assert!(v["changes"].as_array().unwrap().is_empty());
+    assert!(v["left_alone"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn profile_mcp_checks_actual_server_key() {
+    let f = Fixture::new("mcp-keys");
+    for (id, path, contents) in [
+        ("claude-desktop", "Library/Application Support/Claude/claude_desktop_config.json", r#"{"other":{"poo":true}}"#),
+        ("opencode", "xdg-config/opencode/opencode.json", r#"{"other":{"poo":true}}"#),
+        ("codex", ".codex/config.toml", "[other]\npoo=true\n"),
+    ] {
+        let path = f.0.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, contents).unwrap();
+        let p = f.file(&format!("version=1\nintegrations=['{}']\n", id));
+        let v = json(&f.apply(&p, &["--dry-run"]));
+        assert!(v["changes"].to_string().contains(&format!("mcp.{}", id)), "{}", v);
+    }
+}
+
+#[test]
+fn profile_deduplicates_equivalent_roots_and_reports_json_hint() {
+    let f = Fixture::new("root-forms");
+    std::fs::create_dir_all(f.0.join("dev")).unwrap();
+    std::fs::create_dir_all(f.0.join("poo/config")).unwrap();
+    std::fs::write(f.0.join("poo/config/config.toml"), "roots=['~/dev']\n").unwrap();
+    let p = f.file(&format!("version=1\n[config]\nroots=['{}/dev/']\n[config.scan]\nwarm_days=12\n", f.0.display()));
+    let v = json(&f.apply(&p, &["--yes"]));
+    assert!(v["note"].as_str().unwrap().contains("poo scan"));
+    let config: toml::Value = std::fs::read_to_string(f.0.join("poo/config/config.toml")).unwrap().parse().unwrap();
+    assert_eq!(config["roots"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn profile_mcp_ignores_unrelated_hook_setting() {
+    let f = Fixture::new("mcp-features");
+    std::fs::create_dir_all(f.0.join(".codex")).unwrap();
+    std::fs::write(f.0.join(".codex/config.toml"), "[features]\nhooks='local'\n").unwrap();
+    let p = f.file("version=1\nintegrations=['codex']\n");
+    let v = json(&f.apply(&p, &["--dry-run"]));
+    assert!(v["changes"].to_string().contains("mcp.codex"));
 }
