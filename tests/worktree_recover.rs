@@ -256,14 +256,24 @@ fn recover_saved_worktree_and_refuse_missing_pieces() {
     assert!(plan.missing.iter().any(|m| m.contains("stash")));
     assert!(!preview(&r.id, &missing, true).ok);
     assert!(!missing.exists());
+    // Explicitly forgetting a recovery leaves every component untouched.
+    let forgotten = backup::record_recovery(backup::Recovery { id: String::new(), ..r.clone() }).unwrap();
+    let index_before = std::fs::read(backup::dir().join("index.jsonl")).unwrap();
+    for extra in ["--dry-run", "--yes"] {
+        let cli = Command::new(env!("CARGO_BIN_EXE_poo"))
+            .args(["backups", "prune", &forgotten.id, extra, "--json"])
+            .env("HOME", &home).env("POO_HOME", base.join("poo"))
+            .env("POO_ISOLATED", "1").env("POO_NO_UPDATE_CHECK", "1").output().unwrap();
+        assert!(cli.status.success(), "{}", String::from_utf8_lossy(&cli.stderr));
+        assert_eq!(backup::recovery(&forgotten.id).unwrap().is_some(), extra == "--dry-run");
+        assert_eq!(std::fs::read(backup::dir().join("index.jsonl")).unwrap(), index_before);
+    }
     let ids: Vec<_> = vec![stash.backup_id.clone()];
     let pruned = backup::prune(&ids, None, false, false);
     assert!(pruned.failed.is_empty(), "{:?}", pruned.failed);
-    assert_eq!(pruned.pruned.len(), 1);
-    let pruned_record = backup::recoveries().unwrap().into_iter().find(|v| v.id == r.id).unwrap();
-    assert_eq!(pruned_record.parts.len(), 2);
-    assert!(pruned_record.parts.iter().all(|p| !p.available && p.r#ref.is_some()));
-    assert!(!execute(&r.id, &missing, false).unwrap().ok);
+    assert!(pruned.pruned.contains(&stash.backup_id));
+    assert!(pruned.pruned.contains(&r.id));
+    assert!(backup::recovery(&r.id).unwrap().is_none());
     assert!(!missing.exists());
     // Clean removals have distinct records even when made in the same second.
     let clean_wt = home.join("dev/clean");
@@ -282,6 +292,41 @@ fn recover_saved_worktree_and_refuse_missing_pieces() {
     assert_ne!(clean_records[0].id, clean_records[1].id);
     assert!(clean_records.iter().all(|r| r.parts.is_empty()));
     assert!(clean_records.iter().find(|r| r.branch.as_deref() == Some("clean-one")).unwrap().omitted.iter().any(|s| s.contains("build output")));
+
+    // Age pruning expires old empty manifests, but not current records or records
+    // with retained components. Read-only and dry-run do not delete metadata.
+    let old = backup::record_recovery(backup::Recovery { id: String::new(), at: 1, ..clean_records[0].clone() }).unwrap();
+    let retained = backup::record_recovery(backup::Recovery { id: String::new(), at: 1, ..conflict.clone() }).unwrap();
+    let preview = backup::prune(&[], Some(1), true, true);
+    assert!(preview.pruned.contains(&old.id));
+    assert!(backup::recovery(&old.id).unwrap().is_some());
+    std::env::set_var("POO_READ_ONLY", "1");
+    backup::prune(&[old.id.clone()], None, false, false);
+    std::env::remove_var("POO_READ_ONLY");
+    assert!(backup::recovery(&old.id).unwrap().is_some());
+    let result = backup::prune(&[], Some(1), true, false);
+    assert!(result.failed.is_empty(), "{:?}", result.failed);
+    assert!(backup::recovery(&old.id).unwrap().is_none());
+    assert!(backup::recovery(&retained.id).unwrap().is_some());
+    assert!(clean_records.iter().all(|r| backup::recovery(&r.id).unwrap().is_some()));
+    let all_old = backup::record_recovery(backup::Recovery { id: String::new(), at: 1, ..clean_records[0].clone() }).unwrap();
+    for flag in ["--dry-run", "--yes"] {
+        let cli = Command::new(env!("CARGO_BIN_EXE_poo"))
+            .args(["backups", "prune", "--all", flag, "--json"])
+            .env("HOME", &home).env("POO_HOME", base.join("poo"))
+            .env("POO_ISOLATED", "1").env("POO_NO_UPDATE_CHECK", "1").output().unwrap();
+        assert!(cli.status.success(), "{}", String::from_utf8_lossy(&cli.stderr));
+        assert_eq!(backup::recovery(&all_old.id).unwrap().is_some(), flag == "--dry-run");
+    }
+    let outside = base.join("escape.json");
+    std::fs::write(&outside, "sentinel").unwrap();
+    let malicious = manifest.parent().unwrap().join("abcdef123456.json");
+    let mut bad = serde_json::to_value(&retained).unwrap();
+    bad["id"] = "../../escape".into();
+    std::fs::write(&malicious, serde_json::to_vec(&bad).unwrap()).unwrap();
+    backup::prune(&["../../escape".into()], None, false, false);
+    assert_eq!(std::fs::read_to_string(&outside).unwrap(), "sentinel");
+    std::fs::remove_file(malicious).unwrap();
 
     // A record write failure leaves the checkout and prunes its redundant file backup.
     let fail_wt = home.join("dev/fail");

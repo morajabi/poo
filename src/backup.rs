@@ -266,7 +266,44 @@ pub fn prune(ids: &[String], older_than_days: Option<u32>, files_only: bool, dry
     if !dry_run {
         let _ = write_all(&keep);
     }
+    prune_recoveries(ids, cutoff, &res.pruned.clone(), &mut res);
     res
+}
+
+// Only delete a manifest when it was selected, its last indexed part was pruned,
+// or it is old and has no indexed parts. Never use an ID from JSON as a path.
+fn prune_recoveries(ids: &[String], cutoff: Option<i64>, pruned: &[String], res: &mut PruneResult) {
+    let folder = dir().join("recoveries");
+    let entries = match std::fs::read_dir(&folder) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+        Err(e) => { res.failed.push(("recoveries".into(), e.to_string())); return; }
+    };
+    let remaining = read_all();
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(e) => { res.failed.push(("recoveries".into(), e.to_string())); continue; }
+        };
+        let name = entry.file_name();
+        let Some(id) = name.to_str().and_then(|name| name.strip_suffix(".json")) else { continue };
+        if id.len() != 12 || !id.bytes().all(|b| b.is_ascii_hexdigit()) { continue; }
+        let Ok(data) = std::fs::read(entry.path()) else { continue };
+        let Ok(record) = parse_recovery(&data) else { continue };
+        if record.id != id { continue; }
+        let has_remaining = record.parts.iter().any(|part| remaining.iter().any(|b|
+            b.id == part.backup_id && !(res.dry_run && pruned.contains(&b.id))));
+        let removed_part = record.parts.iter().any(|part| pruned.contains(&part.backup_id));
+        let old = cutoff.is_some_and(|c| record.at < c);
+        if !ids.iter().any(|selected| selected == id) && (has_remaining || !(removed_part || old)) { continue; }
+        if !res.dry_run {
+            if let Err(e) = std::fs::remove_file(entry.path()) {
+                res.failed.push((id.into(), e.to_string()));
+                continue;
+            }
+        }
+        res.pruned.push(id.into());
+    }
 }
 
 /// Copies a files backup back into its source folder, or into `to` (an existing folder, such

@@ -234,7 +234,9 @@ detached commits to a `poo/` branch. Every one is recorded: `poo backups` lists 
 and `poo backups recover <id> --to <new-folder>` recreates a saved worktree with its backups;
 `poo backups restore <id>` copies files back into the worktree (never overwriting); once the
 worktree is gone, recreate it and pass `--to <folder>`, or copy them from the backup folder
-`poo backups` shows. `poo backups prune <id>|--older-than 30d` removes them. File backups have a budget
+`poo backups` shows. `poo backups prune <id>|--older-than 30d` removes them. Pruning a recovery
+ID forgets only its manifest; its backups remain. Pruning the last component removes its manifest,
+and age or `--all` pruning also removes old manifests with no remaining components. File backups have a budget
 (`backup.max_backup_bytes`, 2 GB) and an age limit (`backup.auto_prune_days`, 90); stashes
 and branches stay until you prune them unless `backup.auto_prune_git = true`.
 `backup.use_trash = true` moves deleted folders to the Trash instead.
