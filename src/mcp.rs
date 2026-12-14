@@ -471,9 +471,6 @@ fn call(ctx: &mut Ctx, name: &str, a: &Value) -> Result<Value> {
                 }
                 "restore" => {
                     let id = s(a, "id").ok_or_else(|| anyhow!("id is required"))?;
-                    if crate::backup::kind(&id).as_deref() == Some("secret") {
-                        return Err(anyhow!("secret backups can only be restored with the CLI and --to <folder>"));
-                    }
                     let (m, n) = crate::backup::restore(&id, None)?;
                     Ok(json!({"ok": true, "message": m, "files": n}))
                 }

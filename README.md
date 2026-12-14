@@ -148,7 +148,6 @@ Schedules and the low-disk guard stop at `idle` by default. Nothing automatic ev
   outside your home and temp folders, and never cleans `.ssh`, Keychains or iCloud Drive.
   The one exception is a root you added on an external drive (`poo roots add
   /Volumes/SSD/dev`): build output and dependencies inside it clean as they do in home.
-  Keychain access for registered secret backups is opt-in.
 - Every clean is logged (`poo history`).
 - No account. Error reports are off unless you turn them on, and never include paths or names.
 

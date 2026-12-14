@@ -735,7 +735,7 @@ pub fn backups(list: &[crate::backup::Backup], total: u64, cfg: &crate::config::
         };
         println!(
             "{}  {}  {}  {}  {}  {}",
-            st.dim(&if b.kind == "secret" { b.id.clone() } else { pad(&b.id, 12) }),
+            st.dim(&pad(&b.id, 12)),
             pad(&b.kind, 7),
             rpad(&if b.kind == "files" { bytes(b.bytes) } else { format!("{} files", b.files) }, 9),
             st.dim(&rpad(&age(b.at), 9)),

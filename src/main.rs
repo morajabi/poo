@@ -2584,11 +2584,6 @@ fn backups_cmd(ctx: &Ctx, out: &Out, cmd: BackupsCmd) -> R {
             if ids.is_empty() && days.is_none() {
                 return Err(CliError::new("usage", 2, "pass backup ids, --older-than 30d or --all"));
             }
-            let preview = backup::prune(&ids, days, false, true);
-            if !out.json && !preview.retained_secrets.is_empty() {
-                eprintln!("Pruning removes these secret records; their keychain items remain, but poo cannot restore them:");
-                for reference in &preview.retained_secrets { eprintln!("  {}", reference); }
-            }
             if !dry_run && !yes && (!is_tty(0) || out.json) {
                 return Err(CliError::new("needs_approval", 5, "pruning backups is permanent").hint("pass --yes"));
             }
@@ -2601,9 +2596,6 @@ fn backups_cmd(ctx: &Ctx, out: &Out, cmd: BackupsCmd) -> R {
                 emit(out, &serde_json::to_value(&r).unwrap_or_default());
             } else {
                 println!("{} {} backup(s), {}.", if dry_run { "Would prune" } else { "Pruned" }, r.pruned.len(), bytes(r.freed_bytes));
-                for reference in &r.retained_secrets {
-                    println!("Keychain item retained; backup reference {}: {}", if dry_run { "would be removed" } else { "removed" }, reference);
-                }
                 for (id, e) in &r.failed {
                     println!("✗ {}: {}", id, e);
                 }
@@ -2616,7 +2608,6 @@ fn backups_cmd(ctx: &Ctx, out: &Out, cmd: BackupsCmd) -> R {
             if kind.is_none() {
                 return Err(CliError::new("not_found", 3, format!("no backup `{}`", id)).hint("ids come from `poo backups`"));
             }
-            if kind.as_deref() == Some("secret") && to.is_none() { return Err(CliError::new("usage", 2, "secret backups restore only with --to <folder>")); }
             if kind.as_deref() != Some("secret") && !yes && !is_tty(0) {
                 return Err(CliError::new("needs_approval", 5, "restoring writes files into the original folder (or --to)").hint("pass --yes"));
             }

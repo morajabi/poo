@@ -75,13 +75,12 @@ pub fn enforce(cfg: &crate::config::BackupConfig) -> PruneResult {
 /// `enforce`, but the size budget never drops a file backup made at or after `since` (the
 /// ones the clean that just ran made: it reported them as kept).
 pub fn enforce_keeping(cfg: &crate::config::BackupConfig, since: i64) -> PruneResult {
-    let mut res = PruneResult { pruned: vec![], failed: vec![], freed_bytes: 0, dry_run: false, retained_secrets: vec![] };
+    let mut res = PruneResult { pruned: vec![], failed: vec![], freed_bytes: 0, dry_run: false };
     if cfg.auto_prune_days > 0 {
-        let r = prune_selected(&[], Some(cfg.auto_prune_days), !cfg.auto_prune_git, false);
+        let r = prune(&[], Some(cfg.auto_prune_days), !cfg.auto_prune_git, false);
         res.pruned.extend(r.pruned);
         res.failed.extend(r.failed);
         res.freed_bytes += r.freed_bytes;
-        res.retained_secrets.extend(r.retained_secrets);
     }
     if cfg.max_backup_bytes > 0 {
         let mut files: Vec<Backup> = read_all().into_iter().filter(|b| b.kind == "files").collect();
@@ -243,32 +242,21 @@ pub struct PruneResult {
     pub failed: Vec<(String, String)>,
     pub freed_bytes: u64,
     pub dry_run: bool,
-    pub retained_secrets: Vec<String>,
 }
 
 /// Prunes backups by id, or every backup older than `older_than_days` (files kind only when
 /// `files_only`, which automatic pruning uses so stashes and branches stay until a person acts).
 pub fn prune(ids: &[String], older_than_days: Option<u32>, files_only: bool, dry_run: bool) -> PruneResult {
-    prune_selected(ids, older_than_days, files_only, dry_run)
-}
-
-fn selected(b: &Backup, ids: &[String], cutoff: Option<i64>, all_ages: bool, files_only: bool) -> bool {
-    (ids.contains(&b.id) || cutoff.is_some_and(|c| all_ages || b.at < c)) && (!files_only || b.kind == "files" || b.kind == "secret")
-}
-
-fn prune_selected(ids: &[String], older_than_days: Option<u32>, files_only: bool, dry_run: bool) -> PruneResult {
     let dry_run = dry_run || crate::clean::read_only();
     let all = read_all();
     let cutoff = older_than_days.map(|d| now() - d as i64 * 86400);
-    let mut res = PruneResult { pruned: vec![], failed: vec![], freed_bytes: 0, dry_run, retained_secrets: vec![] };
+    let mut res = PruneResult { pruned: vec![], failed: vec![], freed_bytes: 0, dry_run };
     let mut keep = vec![];
     for b in all {
-        if !selected(&b, ids, cutoff, older_than_days == Some(0), files_only) {
+        if !(ids.contains(&b.id) || cutoff.is_some_and(|c| older_than_days == Some(0) || b.at < c))
+            || (files_only && b.kind != "files" && b.kind != "secret") {
             keep.push(b);
             continue;
-        }
-        if b.kind == "secret" {
-            if let Some(reference) = &b.r#ref { res.retained_secrets.push(reference.clone()); }
         }
         if dry_run {
             res.pruned.push(b.id.clone());
@@ -308,6 +296,14 @@ pub fn restore(id: &str, to: Option<&Path>) -> Result<(String, u64)> {
     restore_with(id, to, &crate::secrets::Keychain)
 }
 
+fn linked(to: &Path, rel: &Path) -> bool {
+    let mut at = to.to_path_buf();
+    rel.components().any(|c| {
+        at.push(c);
+        std::fs::symlink_metadata(&at).is_ok_and(|m| m.file_type().is_symlink())
+    })
+}
+
 fn restore_with(id: &str, to: Option<&Path>, store: &dyn crate::secrets::Store) -> Result<(String, u64)> {
     let b = read_all().into_iter().find(|b| b.id == id).ok_or_else(|| anyhow!("no backup `{}`", id))?;
     if to.is_some() && b.kind != "files" && b.kind != "secret" {
@@ -320,12 +316,8 @@ fn restore_with(id: &str, to: Option<&Path>, store: &dyn crate::secrets::Store) 
             if !to.is_dir() || std::fs::symlink_metadata(to).is_ok_and(|m| m.file_type().is_symlink()) { bail!("destination is not a folder or is a symbolic link"); }
             let (reference, file) = secret_parts(&b)?;
             let rel = Path::new(file);
-            if file.is_empty() || !rel.components().all(|c| matches!(c, std::path::Component::Normal(_))) { bail!("invalid secret file path"); }
-            let mut at = to.to_path_buf();
-            for c in rel.components() {
-                at.push(c);
-                if std::fs::symlink_metadata(&at).is_ok_and(|m| m.file_type().is_symlink()) { bail!("refusing to restore through a symbolic link"); }
-            }
+            if linked(to, rel) { bail!("refusing to restore through a symbolic link"); }
+            let at = to.join(rel);
             if std::fs::symlink_metadata(&at).is_ok() { bail!("destination already exists"); }
             let value = store.get(&reference).map_err(|e| anyhow!("{}: {}", reference.as_string(), e))?.ok_or_else(|| anyhow!("{}: item missing", reference.as_string()))?;
             std::fs::create_dir_all(at.parent().ok_or_else(|| anyhow!("invalid destination"))?)?;
@@ -360,12 +352,7 @@ fn restore_with(id: &str, to: Option<&Path>, store: &dyn crate::secrets::Store) 
                 let rel = f.strip_prefix(&from)?;
                 let dest = to.join(rel);
                 // Never write through a link (even a dangling one) out of the folder.
-                let mut at = to.clone();
-                let linked = rel.components().any(|c| {
-                    at.push(c);
-                    std::fs::symlink_metadata(&at).is_ok_and(|m| m.file_type().is_symlink())
-                });
-                if linked {
+                if linked(&to, rel) {
                     through_links.push(rel.to_path_buf());
                     continue;
                 }
