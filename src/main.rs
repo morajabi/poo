@@ -2352,7 +2352,7 @@ fn schedule_summary(ctx: &mut Ctx, s: &poo::config::Schedule) -> String {
         Ok(v) => {
             let w = &v["would_clean_now"];
             let names: Vec<&str> = w["items"].as_array().map(|a| a.iter().take(8).filter_map(|i| i["name"].as_str()).collect()).unwrap_or_default();
-            format!("schedule `{}` runs plan `{}` {}; right now{} it would clean {} in {} ({}). Scheduled runs skip items with risks", s.id, s.plan, when, before_limits, bytes(w["bytes"].as_u64().unwrap_or(0)), plural(w["count"].as_u64().unwrap_or(0), "item"), names.join(", "))
+            format!("schedule `{}` runs plan `{}` {}. Right now{} it would clean {} in {} ({}). Scheduled runs skip items with risks", s.id, s.plan, when, before_limits, bytes(w["bytes"].as_u64().unwrap_or(0)), plural(w["count"].as_u64().unwrap_or(0), "item"), names.join(", "))
         }
         Err(_) => format!("schedule `{}` runs plan `{}` {}", s.id, s.plan, when),
     }
@@ -2482,9 +2482,6 @@ fn schedule_cmd(ctx: &mut Ctx, out: &Out, cmd: ScheduleCmd) -> R {
                 println!("{}: {} {} ({} cleaned, {} skipped, {} failed). {} free.", id, rec.status, bytes(rec.freed_bytes), rec.cleaned, rec.skipped, rec.failed, bytes(rec.free_after));
                 if !rec.message.is_empty() {
                     println!("{}", rec.message);
-                }
-                if !rec.deferred.is_empty() {
-                    println!("Not attempted ({}): {}", rec.deferred_reason, rec.deferred.join(", "));
                 }
             }
             Ok(())

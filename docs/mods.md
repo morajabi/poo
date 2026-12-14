@@ -369,7 +369,7 @@ when_free_below = "10%"
 target_free = "20%"
 ```
 
-The item limit counts clean attempts in execution order. Items skipped by live checks do not use a slot. The time limit includes the scan, which can use the entire budget before any item starts. A run finishes the current item when a limit is reached. Deferred items were not attempted and are re-evaluated on the next run. `poo schedule log` records deferred IDs and the reason for scheduled and manual runs.
+The item limit counts clean attempts in execution order. Items skipped by live checks do not use a slot. The time limit includes the scan, which can use the entire budget before any item starts. A run finishes the current item when a limit is reached. Deferred items were not attempted and are re-evaluated on the next run. `poo schedule log` records a sample of deferred names and IDs and the reason for scheduled and manual runs. The JSON run record keeps all deferred IDs.
 
 ## Exec providers
 

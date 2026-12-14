@@ -514,7 +514,19 @@ pub fn busy_message() -> String {
 }
 
 fn log_run(id: &str, rec: &RunRecord) {
-    log_line(&format!("{}: {} freed {} ({} cleaned, {} skipped, {} failed{})", id, rec.status, bytes(rec.freed_bytes), rec.cleaned, rec.skipped, rec.failed, if rec.deferred.is_empty() { String::new() } else { format!(", {} deferred ({}): {}", rec.deferred.len(), rec.deferred_reason, rec.deferred.join(", ")) }));
+    let detail = if rec.deferred.is_empty() { String::new() } else {
+        format!(" {}", rec.message.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>())
+    };
+    log_line(&format!("{}: {} freed {} ({} cleaned, {} skipped, {} failed).{}", id, rec.status, bytes(rec.freed_bytes), rec.cleaned, rec.skipped, rec.failed, detail));
+}
+
+fn deferred_sample(items: &[crate::model::Item], ids: &[String]) -> String {
+    ids.iter().take(8).filter_map(|id| {
+        let item = items.iter().find(|item| &item.id == id)?;
+        let name = item.name.rsplit(['/', '\\']).find(|part| !part.is_empty()).unwrap_or("item");
+        let name: String = name.chars().take(120).map(|c| if c.is_control() { ' ' } else { c }).collect();
+        Some(format!("{} ({})", name, id))
+    }).collect::<Vec<_>>().join(", ")
 }
 
 /// Runs one schedule now. `dry_run` previews without deleting.
@@ -607,7 +619,8 @@ fn run_started(ctx: &Ctx, s: &Schedule, dry_run: bool, started: std::time::Insta
     }
     if !deferred.is_empty() {
         if !message.is_empty() { message.push(' '); }
-        message.push_str(&format!("Stopped at the {}; {} ({}) not attempted in this run.", reason, crate::util::plural(deferred.len() as u64, "item"), bytes(deferred_bytes)));
+        let sample = deferred_sample(&plan.items, &deferred);
+        message.push_str(&format!("Stopped at the {}. {} ({}) not attempted in this run. {}: {}.", reason, crate::util::plural(deferred.len() as u64, "item"), bytes(deferred_bytes), if deferred.len() > 8 { "First 8" } else { "Not attempted" }, sample));
     }
     let rec = RunRecord {
         at: now(),
@@ -756,7 +769,21 @@ mod limit_tests {
         super::log_run(&schedule.id, &logged);
         let log = std::fs::read_to_string(poo::config::state_dir().join("scheduler.log")).unwrap();
         assert!(log.contains("item limit"));
-        for id in &limited.deferred { assert!(log.contains(id)); }
+        for id in &limited.deferred {
+            let item = report.items.iter().find(|i| &i.id == id).unwrap();
+            let name = item.name.rsplit(['/', '\\']).find(|part| !part.is_empty()).unwrap();
+            assert!(limited.message.contains(&format!("{} ({})", name, id)));
+            assert!(log.contains(&format!("{} ({})", name, id)));
+        }
+        let mut named = largest.clone();
+        named.name = "folder/bad\nname".into();
+        let sample = super::deferred_sample(&[named.clone()], &[named.id.clone()]);
+        assert_eq!(sample, format!("bad name ({})", named.id));
+        let many: Vec<_> = (0..10).map(|n| { let mut i = named.clone(); i.id = format!("id{n}"); i }).collect();
+        let ids: Vec<_> = many.iter().map(|i| i.id.clone()).collect();
+        let sample = super::deferred_sample(&many, &ids);
+        assert!(sample.contains("id7"));
+        assert!(!sample.contains("id8"));
         schedule.max_items = None;
         assert_eq!(poo::schedule::run(&ctx, &schedule, true).unwrap().cleaned, 3);
         let report = poo::scan::scan_auto_saved(&ctx.cfg, &ctx.cat, &Default::default()).unwrap();
