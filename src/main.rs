@@ -1174,7 +1174,7 @@ fn run_clean_p(ctx: &Ctx, out: &Out, report: &mut poo::model::Report, items: Vec
         let st = render::Style::new();
         let mut risky = 0;
         for i in &items {
-            match clean::admit(i, &ctx.cat, &opts, &procs_list) {
+            match clean::preview_identity(i, &opts).map_err(str::to_string).and_then(|_| clean::admit(i, &ctx.cat, &opts, &procs_list)) {
                 Ok(w) if !w.is_empty() => {
                     risky += 1;
                     eprintln!("{} {}", st.bold("⚠"), i.name);

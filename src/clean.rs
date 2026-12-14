@@ -1444,6 +1444,22 @@ pub fn clean(items: &[Item], cat: &Catalog, opts: &CleanOptions) -> CleanResult 
     clean_with(items, cat, opts, None)
 }
 
+pub fn preview_identity(item: &Item, opts: &CleanOptions) -> Result<(), &'static str> {
+    let Some(expected) = opts.expect.get(&item.id) else {
+        return Ok(());
+    };
+    if expected.created_ns.is_none() {
+        return Err("folder creation time was unavailable at preview; preview again");
+    }
+    match crate::fsutil::file_id(&item.path) {
+        None if std::fs::symlink_metadata(&item.path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) => Err(GONE),
+        None => Err("folder identity is unavailable now; cannot verify the preview"),
+        Some(actual) if actual.created_ns.is_none() => Err("folder creation time is unavailable now; cannot verify the preview"),
+        Some(actual) if !expected.matches(&actual) => Err("replaced since the preview: a different folder is at this path now; preview again to include it"),
+        Some(_) => Ok(()),
+    }
+}
+
 pub fn clean_with(items: &[Item], cat: &Catalog, opts: &CleanOptions, progress: Option<&dyn Fn(&CleanProgress)>) -> CleanResult {
     let forced;
     let opts = if read_only() && !opts.dry_run {
@@ -1503,6 +1519,11 @@ pub fn clean_with(items: &[Item], cat: &Catalog, opts: &CleanOptions, progress: 
             warnings: vec![],
             notes: vec![],
         };
+        if let Err(reason) = preview_identity(item, opts) {
+            res.reason = Some(reason.into());
+            results.push(res);
+            continue;
+        }
         if procs_at.elapsed() >= std::time::Duration::from_secs(2) {
             let fresh = procs::try_list();
             procs_unknown = fresh.is_none();
@@ -1535,18 +1556,11 @@ pub fn clean_with(items: &[Item], cat: &Catalog, opts: &CleanOptions, progress: 
             results.push(res);
             continue;
         }
-        // As with the other live guards, a swap between this check and removal remains possible.
-        if let Some(expected) = opts.expect.get(&item.id) {
-            let reason = match crate::fsutil::file_id(&item.path) {
-                None => Some(GONE),
-                Some(actual) if !expected.matches(&actual) => Some("replaced since the preview: a different folder is at this path now; preview again to include it"),
-                _ => None,
-            };
-            if let Some(reason) = reason {
-                res.reason = Some(reason.into());
-                results.push(res);
-                continue;
-            }
+        // As with other live guards, a swap after this check and before removal remains possible.
+        if let Err(reason) = preview_identity(item, opts) {
+            res.reason = Some(reason.into());
+            results.push(res);
+            continue;
         }
         if opts.dry_run {
             res.status = "would-clean".into();

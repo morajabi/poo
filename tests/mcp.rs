@@ -88,6 +88,10 @@ fn handshake_tools_and_cheap_calls() {
         assert!(desc.len() >= 30 && desc.len() <= 600, "{}: description of {} chars", name, desc.len());
         assert_eq!(t["inputSchema"]["type"], "object", "{}", name);
         let ann = &t["annotations"];
+        if name == "plan" {
+            assert_eq!(ann["readOnlyHint"], false);
+            assert_eq!(ann["destructiveHint"], false);
+        }
         assert!(name == "plan" || ann["readOnlyHint"].as_bool().unwrap_or(false) || ann["destructiveHint"].as_bool().unwrap_or(false), "{} says neither read-only nor destructive", name);
     }
 

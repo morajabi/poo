@@ -4,12 +4,11 @@ use serde::{Deserialize, Serialize};
 use std::{fs, path::PathBuf};
 
 const LIFETIME: i64 = 3600;
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Preview {
     pub version: u32,
     pub machine: String,
-    pub plan: String,
     pub made_at: i64,
     pub items: Vec<Saved>,
 }
@@ -29,7 +28,6 @@ pub fn save(plan: &PlanResult) -> Option<String> {
     let preview = Preview {
         version: VERSION,
         machine: util::machine_id()?,
-        plan: plan.plan.clone(),
         made_at: util::now(),
         items: plan
             .items
@@ -40,12 +38,22 @@ pub fn save(plan: &PlanResult) -> Option<String> {
                 name: i.name.clone(),
                 bytes: i.total_bytes,
                 file: fsutil::file_id(&i.path),
-                action_hash: util::sha256_hex(&serde_json::to_vec(&i.action).unwrap_or_default()),
+                action_hash: scope_hash(i),
             })
             .collect(),
     };
     save_preview(&preview)
 }
+/// Bind the deletion action and its exclusion and contents-only settings.
+pub fn scope_hash(item: &crate::model::Item) -> String {
+    let scope = (
+        &item.action,
+        item.meta.get("inner"),
+        item.meta.get("contents"),
+    );
+    util::sha256_hex(&serde_json::to_vec(&scope).unwrap_or_default())
+}
+
 /// Explain when the saved preview cannot cover the entire plan.
 pub fn warning(plan: &PlanResult, id: &Option<String>) -> Option<String> {
     if id.is_none() {
@@ -68,7 +76,15 @@ fn save_preview(preview: &Preview) -> Option<String> {
         for entry in entries.flatten() {
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            let owned = name.strip_suffix(".json").is_some_and(valid_id);
+            let saved = name.strip_suffix(".json").is_some_and(valid_id);
+            let temp = name
+                .strip_prefix('.')
+                .and_then(|s| s.strip_suffix(".tmp"))
+                .and_then(|s| s.split_once('.'))
+                .is_some_and(|(id, pid)| {
+                    valid_id(id) && !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit())
+                });
+            let owned = saved || temp;
             if owned
                 && entry.file_type().is_ok_and(|t| t.is_file())
                 && entry
@@ -130,10 +146,16 @@ pub fn load(id: &str) -> anyhow::Result<Preview> {
     if &util::sha256_hex(&bytes)[..12] != id {
         anyhow::bail!("preview `{id}` was changed after it was saved; run `poo plan` again");
     }
-    let preview: Preview = serde_json::from_slice(&bytes).map_err(|_| missing())?;
-    if preview.version != VERSION {
+    let invalid = || anyhow::anyhow!("preview `{id}` has invalid data; run `poo plan` again");
+    let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+    let version = value
+        .get("version")
+        .and_then(|v| v.as_u64())
+        .ok_or_else(invalid)?;
+    if version != VERSION as u64 {
         anyhow::bail!("preview `{id}` uses an unsupported version; run `poo plan` again");
     }
+    let preview: Preview = serde_json::from_value(value).map_err(|_| invalid())?;
     if util::now() - preview.made_at > LIFETIME || preview.made_at > util::now() {
         return Err(missing());
     }

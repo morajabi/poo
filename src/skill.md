@@ -131,7 +131,7 @@ MCP: `poo mcp` serves the same as tools (`overview`, `list_items`, `inspect`,
 `setup_brief`, `schedules`, `backups`, `growth`, `history`). `catalog` without
 arguments is a summary; pass `bucket`, `tag`, `stack`, `id` or `query` for full rules.
 `plan` and `clean` take a `mode` (safe, in-use, dangerous) and the same filters
-(`bucket`, `tier`, `project`, `min_size`). Use `clean {preview}` with the preview id returned by `plan` to clean the pinnable items the user saw; `clean {plan}` selects again from the current report. Items that changed (a new commit, a running build) are skipped and say why. A `plan` with `free` that falls short says
+(`bucket`, `tier`, `project`, `min_size`). Use `clean {preview}` with the preview id returned by `plan` to clean the pinnable items the user saw; `clean {plan}` selects again from the current report. Preview identity is recorded at plan time; classification may come from a cached report. Previews expire after one hour or a restart; Docker prune, Homebrew cleanup and other unpinnable commands are skipped. Items that changed (a new commit, a running build) are skipped and say why. A `plan` with `free` that falls short says
 `reached: false` and how much more another mode would free. `clean` defaults to a dry
 run; a dry run lists in `needs_approval` the items that need the user's yes, and a real
 run refuses them until `approved_by_user`. `schedules` add/enable/run, `backups prune`
@@ -284,5 +284,3 @@ tier and clean:
 
 Prefer config overrides (`poo config add safety.check_first <folder>`, `poo rules set <id> warm_days=7`, `poo rules disable <id>`,
 `poo buckets set <id> --name ...`) for small changes and a mod for new knowledge.
-
-Use `poo clean --preview <id>` or MCP `clean {preview}` for the pinnable items from an approved plan. Docker prune, Homebrew cleanup and other unpinnable commands are skipped. Identity is recorded at plan time; classification may come from the cached report. A preview expires after an hour or a restart.

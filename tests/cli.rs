@@ -207,7 +207,18 @@ fn saved_preview_pins_items_and_reports_text() {
     let plan: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     let id = plan["preview"].as_str().unwrap();
     assert!(!plan["items"].as_array().unwrap().is_empty(), "{plan}");
+    let previews = home.join(".poo/state/previews");
+    let stale_tmp = previews.join(".abcdef123456.12345.tmp");
+    let unrelated = previews.join("other.tmp");
+    std::fs::write(&stale_tmp, "old").unwrap();
+    std::fs::write(&unrelated, "old").unwrap();
+    let stale = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+    for path in [&stale_tmp, &unrelated] {
+        std::fs::File::open(path).unwrap().set_times(std::fs::FileTimes::new().set_modified(stale)).unwrap();
+    }
     let text = poo_in(&home, &["plan", "deep", "--dangerously-include-protected", "--text"]);
+    assert!(!stale_tmp.exists());
+    assert!(unrelated.exists());
     assert!(String::from_utf8_lossy(&text.stdout).contains("poo clean --preview"));
     let new_app = root.join("new");
     std::fs::create_dir_all(new_app.join("target/debug")).unwrap();
@@ -221,6 +232,7 @@ fn saved_preview_pins_items_and_reports_text() {
     assert!(!result.to_string().contains("new/target"));
     std::fs::rename(app.join("target"), app.join("old-target")).unwrap();
     std::fs::create_dir_all(app.join("target/debug")).unwrap();
+    std::fs::rename(app.join("Cargo.toml"), app.join("Cargo.toml.saved")).unwrap();
     let replaced = poo_in(&home, &["clean", "--preview", id, "--dry-run", "--dangerously-include-protected", "--json"]);
     let replaced: serde_json::Value = serde_json::from_slice(&replaced.stdout).unwrap();
     let rows = replaced["results"].as_array().unwrap();
@@ -241,6 +253,24 @@ fn saved_preview_pins_items_and_reports_text() {
         assert!(error.contains("poo plan"));
         if field == "machine" { assert!(error.contains("before a restart"), "{error}"); }
         if field == "version" { assert!(error.contains("unsupported version"), "{error}"); }
+    }
+    let mut unavailable = original.clone();
+    let saved = unavailable["items"].as_array_mut().unwrap().iter_mut()
+        .find(|item| item["path"].as_str().is_some_and(|path| path.ends_with("sibling/target"))).unwrap();
+    saved["file"]["created_ns"] = serde_json::Value::Null;
+    let bytes = serde_json::to_vec(&unavailable).unwrap();
+    let unavailable_id = poo::util::sha256_hex(&bytes)[..12].to_string();
+    std::fs::write(file.parent().unwrap().join(format!("{unavailable_id}.json")), bytes).unwrap();
+    let result = poo_in(&home, &["clean", "--preview", &unavailable_id, "--dry-run", "--dangerously-include-protected", "--json"]);
+    assert!(String::from_utf8_lossy(&result.stdout).contains("creation time was unavailable at preview"));
+    for bytes in [br#"{"version":999,"new_shape":true}"#.as_slice(), br#"{"version":2}"#.as_slice()] {
+        let malformed_id = poo::util::sha256_hex(bytes)[..12].to_string();
+        std::fs::write(file.parent().unwrap().join(format!("{malformed_id}.json")), bytes).unwrap();
+        let out = poo_in(&home, &["clean", "--preview", &malformed_id, "--dry-run", "--json"]);
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(3));
+        assert!(error.contains(if bytes.windows(3).any(|w| w == b"999") { "unsupported version" } else { "invalid data" }), "{error}");
+        assert!(!error.contains("expired"), "{error}");
     }
     std::fs::write(file, "{}").unwrap();
     let altered = poo_in(&home, &["clean", "--preview", id, "--dry-run", "--json"]);

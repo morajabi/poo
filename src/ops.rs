@@ -801,7 +801,14 @@ pub fn rebuilt_after_clean(report: &Report, days: i64) -> Vec<Rebuilt> {
 }
 
 /// Resolve only exactly the report entries that were previewed; saved data is never executed.
-pub fn preview_items(r: &Report, preview: &crate::preview::Preview) -> (Vec<Item>, std::collections::HashMap<String, crate::fsutil::FileId>, Vec<crate::clean::ItemResult>) {
+pub fn preview_items(
+    r: &Report,
+    preview: &crate::preview::Preview,
+) -> (
+    Vec<Item>,
+    std::collections::HashMap<String, crate::fsutil::FileId>,
+    Vec<crate::clean::ItemResult>,
+) {
     let mut items = vec![];
     let mut expect = std::collections::HashMap::new();
     let mut skipped = vec![];
@@ -810,15 +817,30 @@ pub fn preview_items(r: &Report, preview: &crate::preview::Preview) -> (Vec<Item
         let reason = match current {
             None => Some("no longer in the scan: removed, or it no longer matches its rule".to_string()),
             Some(i) if i.report_only => Some(crate::clean::report_only_message(i)),
-            Some(i) if action_changed(saved, i) => Some("action changed since the preview; preview again".into()),
-            Some(i) if i.action.kind == ActionKind::Command && !pinnable_command(i) => Some("this command may clean more than was previewed; clean it by id instead".into()),
-            Some(i) if !i.path.contains("://") && saved.file.is_none() => Some("no folder identity was recorded, so poo cannot tell it is the same folder; preview again".into()),
+            Some(i) if action_changed(saved, i) => Some("deletion scope changed since the preview; preview again".into()),
+            Some(i) if i.action.kind == ActionKind::Command && !pinnable_command(i) => {
+                Some("this command may clean more than was previewed; clean it by id instead".into())
+            }
+            Some(i) if !i.path.contains("://") && saved.file.as_ref().is_none_or(|f| f.created_ns.is_none()) => {
+                Some("folder identity including creation time was unavailable at preview; preview again".into())
+            }
             Some(_) => None,
         };
         if let Some(reason) = reason {
-            skipped.push(crate::clean::ItemResult { id: saved.id.clone(), path: saved.path.clone(), name: saved.name.clone(), bytes: saved.bytes, status: "skipped".into(), reason: Some(reason), warnings: vec![], notes: vec![] });
+            skipped.push(crate::clean::ItemResult {
+                id: saved.id.clone(),
+                path: saved.path.clone(),
+                name: saved.name.clone(),
+                bytes: saved.bytes,
+                status: "skipped".into(),
+                reason: Some(reason),
+                warnings: vec![],
+                notes: vec![],
+            });
         } else if let Some(i) = current {
-            if let Some(file) = &saved.file { expect.insert(i.id.clone(), file.clone()); }
+            if let Some(file) = &saved.file {
+                expect.insert(i.id.clone(), file.clone());
+            }
             items.push(i.clone());
         }
     }
@@ -826,13 +848,23 @@ pub fn preview_items(r: &Report, preview: &crate::preview::Preview) -> (Vec<Item
 }
 
 fn action_changed(saved: &crate::preview::Saved, item: &Item) -> bool {
-    crate::util::sha256_hex(&serde_json::to_vec(&item.action).unwrap_or_default()) != saved.action_hash
+    crate::preview::scope_hash(item) != saved.action_hash
 }
 
 pub fn pinnable_command(item: &Item) -> bool {
-    let Some(id) = item.path.strip_prefix("simruntime://") else { return false; };
+    let Some(id) = item.path.strip_prefix("simruntime://") else {
+        return false;
+    };
     match item.action.command.as_deref() {
-        Some([x, simctl, runtime, delete, target]) => std::path::Path::new(x).file_name().is_some_and(|name| name == "xcrun") && simctl == "simctl" && runtime == "runtime" && delete == "delete" && target == id && !id.is_empty() && !id.starts_with('-'),
+        Some([x, simctl, runtime, delete, target]) => {
+            std::path::Path::new(x).file_name().is_some_and(|name| name == "xcrun")
+                && simctl == "simctl"
+                && runtime == "runtime"
+                && delete == "delete"
+                && target == id
+                && !id.is_empty()
+                && !id.starts_with('-')
+        }
         _ => false,
     }
 }
@@ -845,21 +877,47 @@ mod preview_command_tests {
             "id": "x", "path": path, "name": "fixture", "rule": "fixture", "bucket": "caches", "group": "g",
             "bytes": 1, "total_bytes": 1, "files": 1, "tier": "cold", "cost": "redownload", "reasons": [],
             "action": {"kind": "command", "command": argv}
-        })).unwrap()
+        }))
+        .unwrap()
     }
     #[test]
     fn preview_rejects_changed_action() {
         let original = command("simruntime://abc", &["/usr/bin/xcrun", "simctl", "runtime", "delete", "abc"]);
-        let saved = crate::preview::Saved { id: original.id.clone(), path: original.path.clone(), name: original.name.clone(), bytes: 1, file: None, action_hash: crate::util::sha256_hex(&serde_json::to_vec(&original.action).unwrap()) };
+        let saved = crate::preview::Saved {
+            id: original.id.clone(),
+            path: original.path.clone(),
+            name: original.name.clone(),
+            bytes: 1,
+            file: None,
+            action_hash: crate::preview::scope_hash(&original),
+        };
         assert!(!action_changed(&saved, &original));
         let changed = command("simruntime://abc", &["/usr/bin/xcrun", "simctl", "runtime", "delete", "other"]);
         assert!(action_changed(&saved, &changed));
+        let mut scoped = original.clone();
+        scoped.meta.insert("inner".into(), serde_json::json!(["keep"]));
+        scoped.meta.insert("contents".into(), serde_json::json!(true));
+        let saved = crate::preview::Saved {
+            action_hash: crate::preview::scope_hash(&scoped),
+            ..saved
+        };
+        scoped.meta.remove("inner");
+        assert!(action_changed(&saved, &scoped));
+        scoped.meta.insert("inner".into(), serde_json::json!(["keep"]));
+        scoped.meta.remove("contents");
+        assert!(action_changed(&saved, &scoped));
     }
     #[test]
     fn preview_commands_must_target_one_simulator_runtime() {
         assert!(!pinnable_command(&command("brew://cleanup", &["brew", "cleanup", "--prune=all"])));
         assert!(!pinnable_command(&command("docker://images", &["docker", "image", "prune", "-f"])));
-        assert!(pinnable_command(&command("simruntime://abc", &["/usr/bin/xcrun", "simctl", "runtime", "delete", "abc"])));
-        assert!(!pinnable_command(&command("simruntime://abc", &["xcrun", "simctl", "runtime", "delete", "other"])));
+        assert!(pinnable_command(&command(
+            "simruntime://abc",
+            &["/usr/bin/xcrun", "simctl", "runtime", "delete", "abc"]
+        )));
+        assert!(!pinnable_command(&command(
+            "simruntime://abc",
+            &["xcrun", "simctl", "runtime", "delete", "other"]
+        )));
     }
 }

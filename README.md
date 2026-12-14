@@ -87,6 +87,7 @@ Other builds are on the [releases page](https://github.com/morajabi/poo/releases
   ```sh
   poo plan stale              # preview what nothing is using
   poo clean --preview <id>    # clean the pinnable items from that preview
+  poo clean --plan stale      # select again from the current report
   ```
 
 A preview lasts one hour or until restart. It records folder identity at plan time; the
