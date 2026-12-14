@@ -75,6 +75,11 @@ pub fn git_dir(checkout: &Path) -> Option<PathBuf> {
     Some(if p.is_absolute() { p } else { checkout.join(p) })
 }
 
+/// Resolve a commondir file's path relative to its Git directory.
+pub fn resolve_common_dir(git_dir: &Path, text: &str) -> Option<PathBuf> {
+    std::fs::canonicalize(git_dir.join(text.trim())).ok()
+}
+
 /// Resolve linked worktrees to their shared object store.
 pub fn common_dir(checkout: &Path, roots: Option<&[PathBuf]>) -> Option<PathBuf> {
     if std::fs::symlink_metadata(checkout.join(".git")).ok()?.file_type().is_symlink() { return None; }
@@ -82,7 +87,7 @@ pub fn common_dir(checkout: &Path, roots: Option<&[PathBuf]>) -> Option<PathBuf>
     if roots.is_some_and(|roots| !roots.iter().any(|root| dir.starts_with(root))) { return None; }
     let common = dir.join("commondir");
     let resolved = match std::fs::read_to_string(common) {
-        Ok(text) => std::fs::canonicalize(dir.join(text.trim())).ok(),
+        Ok(text) => resolve_common_dir(&dir, &text),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(dir),
         Err(_) => None,
     }?;

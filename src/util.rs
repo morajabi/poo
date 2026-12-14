@@ -260,55 +260,38 @@ pub fn run_capture(cmd: &[&str], timeout_secs: u64) -> Option<String> {
 }
 
 pub(crate) fn run_capture_bytes(cmd: &[&str], timeout_secs: u64) -> Option<Vec<u8>> {
+    capture(cmd, &[], &[], false, timeout_secs).map(|(out, _)| out)
+}
+
+/// Capture both streams without allowing either pipe to block the child.
+pub(crate) fn run_capture_output(cmd: &[&str], env: &[(&str, &str)], remove_env: &[std::ffi::OsString], timeout_secs: u64) -> Option<(Vec<u8>, Vec<u8>)> {
+    capture(cmd, env, remove_env, true, timeout_secs)
+}
+
+fn capture(cmd: &[&str], env: &[(&str, &str)], remove_env: &[std::ffi::OsString], stderr: bool, timeout_secs: u64) -> Option<(Vec<u8>, Vec<u8>)> {
     use std::io::Read;
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
     // Its own process group, so a timeout also stops what it started.
-    let mut child = Command::new(cmd.first()?)
-        .args(&cmd[1..])
-        .env("PATH", tool_path(cmd.first()?))
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .process_group(0)
-        .spawn()
-        .ok()?;
-    let mut stdout = child.stdout.take()?;
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = tx.send(stdout.read_to_end(&mut buf).ok().map(|_| buf));
-    });
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
-    match wait_until(&mut child, deadline) {
-        Waited::Exited(status) => {
-            let out = finish_reading(&child, &rx, deadline);
-            if status.success() { out } else { None }
-        }
-        Waited::TimedOut | Waited::Failed(_) => None,
-    }
-}
-
-
-/// Capture both streams without allowing either pipe to block the child.
-pub(crate) fn run_capture_output(cmd: &[&str], env: &[(&str, &str)], remove_env: &[std::ffi::OsString], timeout_secs: u64) -> Option<(Vec<u8>, Vec<u8>)> {
-    use std::io::Read;
-    use std::os::unix::process::CommandExt;
-    use std::process::{Command, Stdio};
     let mut command = Command::new(cmd.first()?);
     command.args(&cmd[1..]).env("PATH", tool_path(cmd.first()?));
     for key in remove_env { command.env_remove(key); }
     let mut child = command.envs(env.iter().copied())
-        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
+        .stdin(Stdio::null()).stdout(Stdio::piped())
+        .stderr(if stderr { Stdio::piped() } else { Stdio::null() })
         .process_group(0).spawn().ok()?;
-    fn drain<R: Read + Send + 'static>(mut pipe: R) -> std::thread::JoinHandle<Option<Vec<u8>>> {
-        std::thread::spawn(move || { let mut buf = Vec::new(); pipe.read_to_end(&mut buf).ok()?; Some(buf) })
-    }
-    let out = drain(child.stdout.take()?);
-    let err = drain(child.stderr.take()?);
+    let mut stdout = child.stdout.take()?;
+    let error_reader = child.stderr.take().map(|mut err| std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        err.read_to_end(&mut buf).ok().map(|_| buf)
+    }));
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let result = out.join().ok().flatten().zip(err.join().ok().flatten());
+        let mut out = Vec::new();
+        let result = stdout.read_to_end(&mut out).ok().and_then(|_| {
+            let err = match error_reader { Some(handle) => handle.join().ok().flatten()?, None => Vec::new() };
+            Some((out, err))
+        });
         let _ = tx.send(result);
     });
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);

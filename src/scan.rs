@@ -117,12 +117,8 @@ impl<'a> Walker<'a> {
                         proj.kind = "worktree".into();
                         let common = std::fs::read_to_string(gd.join("commondir"))
                             .ok()
-                            .map(|c| {
-                                let c = PathBuf::from(c.trim());
-                                if c.is_absolute() { c } else { gd.join(c) }
-                            });
+                            .and_then(|c| git::resolve_common_dir(&gd, &c));
                         proj.repo = common
-                            .and_then(|c| std::fs::canonicalize(c).ok())
                             .and_then(|c| c.parent().map(|p| p.to_path_buf()));
                     }
                     if let Ok(head) = std::fs::read_to_string(gd.join("HEAD")) {
@@ -1477,8 +1473,11 @@ fn pack_garbage_items(rule: &Rule, found: &[FoundProject], roots: Option<&[PathB
         if files.is_empty() { return None; }
         let total = files.iter().try_fold(0u64, |sum, f| sum.checked_add(f.bytes))?;
         let newest = files.iter().map(|f| f.modified).max()?;
+        let oldest = files.iter().map(|f| f.modified).min()?;
         let children = files.iter().map(|f| Child { name: f.path.file_name().unwrap().to_string_lossy().into_owned(), bytes: f.bytes }).collect();
-        let reasons = vec![format!("Git reports {} here as garbage", crate::util::plural(files.len() as u64, "file"))];
+        let days = crate::util::days_since(oldest).max(0) as u64;
+        let reasons = vec![format!("Git reports {} here as garbage ({}); the oldest was last written {} ago; a fetch or repack may still be running",
+            crate::util::plural(files.len() as u64, "file"), crate::util::bytes(total), crate::util::plural(days, "day"))];
         let metadata: Vec<_> = files.iter().map(|f| {
             let name = f.path.file_name().unwrap().to_string_lossy().into_owned();
             let age_days = crate::util::days_since(f.modified).max(0);

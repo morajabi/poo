@@ -35,6 +35,11 @@ fn pack_garbage_report_is_unique_read_only_and_scoped() {
     let pack = repo.join(".git/objects/pack");
     std::fs::write(pack.join("tmp_pack_one"), b"1234").unwrap();
     std::fs::write(pack.join("tmp_pack_two"), b"123456").unwrap();
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(41 * 86400);
+    let new = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 86400);
+    for (name, time) in [("tmp_pack_one", old), ("tmp_pack_two", new)] {
+        std::fs::File::open(pack.join(name)).unwrap().set_times(std::fs::FileTimes::new().set_modified(time)).unwrap();
+    }
     let output = git(&repo, &["count-objects", "-v"]);
     assert!(String::from_utf8_lossy(&output.stdout).contains("garbage: 2"));
     assert!(String::from_utf8_lossy(&output.stderr).contains("garbage found"));
@@ -49,7 +54,11 @@ fn pack_garbage_report_is_unique_read_only_and_scoped() {
     assert_eq!(item.bytes, 10);
     assert!(item.report_only);
     assert_eq!(item.meta["pack_garbage"].as_array().unwrap().len(), 2);
-    assert!(item.meta["pack_garbage"][0]["age_days"].is_i64());
+    let files = item.meta["pack_garbage"].as_array().unwrap();
+    assert_eq!(files[0]["age_days"], 41);
+    assert_eq!(files[1]["age_days"], 2);
+    assert_eq!(item.last_used, files[1]["modified"].as_i64());
+    assert!(item.reasons.iter().any(|r| r.contains("41 days") && r.contains("fetch or repack")));
     assert!(cat.plans.iter().all(|p| !plan::eligible(p, item)));
     let result = clean::clean(&[item.clone()], &cat, &clean::CleanOptions { mode: RiskLevel::Force, ..Default::default() });
     assert_eq!(result.results[0].status, "skipped");
@@ -57,6 +66,11 @@ fn pack_garbage_report_is_unique_read_only_and_scoped() {
     // A scoped scan of the worktree must not inspect the common store outside its root.
     let scoped = scan::scan(&cfg, &cat, &ScanOptions { roots: Some(vec![wt]), ..Default::default() });
     assert!(!scoped.items.iter().any(|i| i.rule == "git.pack-garbage"));
+    let alternates = repo.join(".git/objects/info/alternates");
+    std::fs::write(&alternates, "../elsewhere\n").unwrap();
+    let alternate_store = scan::scan(&cfg, &cat, &opts);
+    assert!(!alternate_store.items.iter().any(|i| i.rule == "git.pack-garbage"));
+    std::fs::remove_file(alternates).unwrap();
     std::fs::create_dir_all(repo.join(".git/objects/aa")).unwrap();
     std::fs::write(repo.join(".git/objects/aa/bad"), b"loose").unwrap();
     let mixed = scan::scan(&cfg, &cat, &opts);
@@ -81,5 +95,11 @@ fn pack_garbage_report_is_unique_read_only_and_scoped() {
     std::fs::remove_file(pack.join("tmp_pack_two")).unwrap();
     let empty = scan::scan(&cfg, &cat, &opts);
     assert!(!empty.items.iter().any(|i| i.rule == "git.pack-garbage"));
+    let orphan = pack.join(format!("pack-{}.pack", "a".repeat(40)));
+    std::fs::write(&orphan, b"orphan").unwrap();
+    let git_output = git(&repo, &["count-objects", "-v"]);
+    assert!(String::from_utf8_lossy(&git_output.stderr).contains("no corresponding .idx"));
+    let orphaned = scan::scan(&cfg, &cat, &opts);
+    assert!(orphaned.items.iter().any(|i| i.rule == "git.pack-garbage" && i.bytes == 6));
     std::fs::remove_dir_all(base).unwrap();
 }
