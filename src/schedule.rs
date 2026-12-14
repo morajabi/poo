@@ -238,9 +238,15 @@ pub fn agent_installed() -> bool {
 
 pub fn agent_loaded() -> bool {
     #[cfg(target_os = "linux")]
-    { systemd::unit_loaded(&systemd::Manager::default()) }
+    { agent_installed() && agent_owner_conflict().is_none() && systemd::unit_loaded(&systemd::Manager::default()) }
     #[cfg(not(target_os = "linux"))]
     { crate::util::run_capture(&["launchctl", "print", &format!("gui/{}/{}", uid(), LABEL)], 5).is_some() }
+}
+
+pub fn manager_note() -> Option<&'static str> {
+    #[cfg(target_os = "linux")]
+    if !systemd::manager_available(&systemd::Manager::default()) { return Some(systemd::MANUAL); }
+    None
 }
 
 const HOME_VARS: [&str; 5] = ["POO_HOME", "POO_CONFIG_DIR", "POO_STATE_DIR", "XDG_CONFIG_HOME", "XDG_STATE_HOME"];
@@ -267,7 +273,7 @@ fn plist_home_vars(text: &str) -> Vec<(&'static str, String)> {
 /// There is one scheduler agent per user. A run with another config (a test sandbox under
 /// POO_HOME, say) must not replace or remove the agent the real config installed, nor
 /// install one that would clean the real disk on a throwaway config.
-fn agent_conflict() -> Option<String> {
+fn agent_owner_conflict() -> Option<String> {
     let ours = home_vars();
     #[cfg(target_os = "linux")]
     let paths = systemd::unit_paths(&systemd::Manager::default(), &systemd::agent_dir());
@@ -278,12 +284,18 @@ fn agent_conflict() -> Option<String> {
             #[cfg(target_os = "linux")]
             let installed = systemd::unit_home_vars(&text);
             #[cfg(not(target_os = "linux"))]
-            let installed = plist_home_vars(&text);
-            if installed != ours {
-                return Some("the scheduler agent belongs to another poo config; not touched (run `poo schedule install` to take it over)".into());
+            let installed = Some(plist_home_vars(&text));
+            if installed.as_ref() != Some(&ours) {
+                return Some("the scheduler agent belongs to another poo config; not touched".into());
             }
         }
     }
+    None
+}
+
+fn agent_conflict() -> Option<String> {
+    if let Some(conflict) = agent_owner_conflict() { return Some(conflict); }
+    let ours = home_vars();
     let tmp = std::env::temp_dir();
     let throwaway = ours.iter().any(|(_, v)| {
         let p = std::path::Path::new(v);
@@ -299,6 +311,7 @@ pub fn install_agent() -> Result<PathBuf> {
     }
     #[cfg(target_os = "linux")]
     {
+        if let Some(why) = agent_owner_conflict() { bail!("{}", why); }
         let bin = std::fs::canonicalize(std::env::current_exe()?)?;
         let log = state_dir().join("scheduler.log");
         std::fs::create_dir_all(state_dir())?;
@@ -358,7 +371,10 @@ pub fn uninstall_agent() -> Result<()> {
         bail!("POO_READ_ONLY set: the scheduler was not touched");
     }
     #[cfg(target_os = "linux")]
-    { return systemd::remove_units(&systemd::Manager::default(), &systemd::agent_dir()); }
+    {
+        if let Some(why) = agent_owner_conflict() { bail!("{}", why); }
+        return systemd::remove_units(&systemd::Manager::default(), &systemd::agent_dir());
+    }
     #[cfg(not(target_os = "linux"))]
     {
         let _ = std::process::Command::new("launchctl").args(["bootout", &format!("gui/{}/{}", uid(), LABEL)]).output();
@@ -384,7 +400,8 @@ pub fn sync_agent(cfg: &Config) -> Result<Option<String>> {
     let any = cfg.schedule.iter().any(|s| s.enabled);
     if any {
         #[cfg(target_os = "linux")]
-        if !systemd::manager_available(&systemd::Manager::default()) { return Ok(Some(systemd::MANUAL.into())); }
+        let p = match install_agent() { Ok(p) => p, Err(e) if e.to_string() == systemd::MANUAL => return Ok(Some(systemd::MANUAL.into())), Err(e) => return Err(e) };
+        #[cfg(not(target_os = "linux"))]
         let p = install_agent()?;
         #[cfg(target_os = "linux")]
         let kind = "timer";
