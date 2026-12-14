@@ -69,11 +69,16 @@ fn unfinished_git_operations_keep_only_their_own_worktree() {
 
     let report = scan::scan(&cfg, &cat, &opts);
     let item = worktree_item(&report, &wt);
-    assert!(item.report_only && item.tier == Tier::Protected);
+    let paused = |i: &Item| i.risks.iter().any(|r| r.tag == "git-operation" && r.level == RiskLevel::Danger);
+    assert!(!item.report_only && item.bucket == "worktrees");
+    assert!(item.tier == Tier::Protected && paused(&item));
+    assert!(cat.plans.iter().all(|plan| !poo::plan::eligible(plan, &item)));
     assert!(item.reasons.iter().any(|r| r.contains("bisect")));
-    assert!(!worktree_item(&report, &sibling).report_only);
+    assert!(!paused(&worktree_item(&report, &sibling)));
+    assert!(clean::admit(&item, &cat, &danger, &[]).unwrap_err().contains("bisect"));
 
     git(&wt, &["bisect", "reset"]);
+    assert!(clean::admit(&item, &cat, &danger, &[]).is_ok());
     // Outside a bisect, Git can pause with a single head file, a rebase
     // directory, or a sequence whose next commit hasn't started yet.
     let gd = poo::providers::git::git_dir(&wt).unwrap();
@@ -89,6 +94,11 @@ fn unfinished_git_operations_keep_only_their_own_worktree() {
     for marker in ["rebase-merge", "rebase-apply"] {
         std::fs::create_dir(gd.join(marker)).unwrap();
         check("rebase");
+        if marker == "rebase-apply" {
+            std::fs::write(gd.join("rebase-apply/applying"), "").unwrap();
+            check("am");
+            std::fs::remove_file(gd.join("rebase-apply/applying")).unwrap();
+        }
         std::fs::remove_dir(gd.join(marker)).unwrap();
     }
     std::fs::create_dir(gd.join("sequencer")).unwrap();
@@ -99,8 +109,20 @@ fn unfinished_git_operations_keep_only_their_own_worktree() {
     std::fs::remove_dir_all(gd.join("sequencer")).unwrap();
 
     let finished = worktree_item(&scan::scan(&cfg, &cat, &opts), &wt);
-    assert!(!finished.report_only);
+    assert!(!paused(&finished));
     let res = clean::clean(&[finished], &cat, &danger);
     assert_eq!(res.results[0].status, "cleaned", "{:?}", res.results[0]);
+
+    // A single --no-commit cherry-pick can leave conflicts without CHERRY_PICK_HEAD.
+    let out = Command::new("git").current_dir(&sibling).args(["cherry-pick", "-n", "main~1"]).output().unwrap();
+    assert!(!out.status.success());
+    assert_eq!(git(&sibling, &["status", "--porcelain"]), "UU file");
+    let mut no_stash = danger;
+    no_stash.backup.stash_dirty = false;
+    let res = clean::clean(&[worktree_item(&report, &sibling)], &cat, &no_stash);
+    assert_eq!(res.results[0].status, "skipped", "{:?}", res.results[0]);
+    assert!(res.results[0].reason.as_deref().unwrap().contains("cherry-pick"));
+    git(&sibling, &["add", "file"]);
+    assert!(poo::providers::git::check_no_operation(&sibling).is_ok());
     std::fs::remove_dir_all(&base).unwrap();
 }

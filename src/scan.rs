@@ -1050,13 +1050,6 @@ fn worktree_items_with(rule: &Rule, cat: &Catalog, projects: &[FoundProject], ra
                 raw.reasons.push("detached commits are not on any branch".into());
                 raw.risks.push(Risk::new("unreachable-commits", RiskLevel::Danger, "detached commits on no branch would be lost (dangling until git gc); poo saves them on a poo/<name> branch first when backup.rescue_branches is on"));
             }
-            if let Err(reason) = git::check_no_operation(&p.path) {
-                raw.tier = Some(Tier::Protected);
-                raw.report_only = true;
-                raw.meta.insert("recommend".into(), Value::String(reason.clone()));
-                raw.reasons.insert(0, reason.clone());
-                raw.risks.push(Risk::new("git-operation", RiskLevel::Danger, reason));
-            }
             Some(raw)
         })
         .collect()
@@ -1278,6 +1271,15 @@ fn classify(raw: &Raw, rule: &Rule, cat: &Catalog, cfg: &Config, safety: &crate:
         tier_risks(t, &mut v.risks);
         v
     };
+    // Git can start or finish an operation in the main repo's metadata without
+    // changing the linked checkout. Recheck even when reusing an indexed Raw.
+    if raw.action == Some(ActionKind::WorktreeRemove) {
+        if let Err(reason) = git::check_no_operation(&raw.path) {
+            v.reasons.insert(0, reason.clone());
+            v.risks.insert(0, Risk::new("git-operation", RiskLevel::Danger, reason));
+            return finish(v, Tier::Protected);
+        }
+    }
     // Running apps and builds make anything hot, even provider-tiered items.
     if let Some(app) = rule.running_apps.iter().find(|a| procs_list.iter().any(|p| &p.name == *a)) {
         v.reasons.push(format!("{} is running", app));

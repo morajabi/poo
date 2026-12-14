@@ -1065,7 +1065,6 @@ fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes:
     if let Some(head) = unreachable_head(item)? {
         if cfgb.rescue_branches {
             let branch = format!("poo/{}-{}", label, now());
-            git::check_no_operation(wt)?;
             git_out(&repo, &["branch", &branch, &head])?;
             let b = crate::backup::record(crate::backup::Backup {
                 id: String::new(),
@@ -1092,7 +1091,6 @@ fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes:
         }
     }
     if has("locked") {
-        git::check_no_operation(wt)?;
         let _ = git_out(&repo, &["worktree", "unlock", &registered]);
     }
     // 4. Move ignored folders (node_modules, target, DerivedData) aside first, so git only

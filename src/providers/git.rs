@@ -90,23 +90,36 @@ pub fn check_no_operation(checkout: &Path) -> Result<(), String> {
         ("sequencer", "cherry-pick or revert"),
     ] {
         if gd.join(marker).try_exists().map_err(|e| format!("could not check git {}: {}", operation, e))? {
-            // Between commits in a sequence there may be no CHERRY_PICK_HEAD or REVERT_HEAD.
-            let operation = if marker == "sequencer" {
-                use std::io::Read;
-                let mut prefix = [0; 7];
-                let _ = std::fs::File::open(gd.join("sequencer/todo")).and_then(|mut f| f.read_exact(&mut prefix));
-                match &prefix {
-                    b"revert " => "revert",
-                    _ if prefix.starts_with(b"pick ") => "cherry-pick",
-                    _ => operation,
-                }
-            } else {
-                operation
-            };
+            let operation = if marker == "sequencer" { sequence_name(&gd).unwrap_or(operation) } else { operation };
             return Err(format!("git {} in progress; finish or abort it before removing this worktree", operation));
         }
     }
+    // A single cherry-pick -n can stop without CHERRY_PICK_HEAD. MERGE_MSG
+    // alone outlives conflict resolution, so also require unmerged index entries.
+    if gd.join("MERGE_MSG").try_exists().map_err(|e| format!("could not check git merge message: {}", e))? {
+        let conflicts = git(checkout, &["ls-files", "--unmerged"], 10).ok_or("could not check for unresolved git conflicts")?;
+        if !conflicts.is_empty() {
+            return Err("unresolved git conflicts (possibly a cherry-pick or revert); resolve them before removing this worktree".into());
+        }
+    }
     Ok(())
+}
+
+// Between commits in a sequence there may be no CHERRY_PICK_HEAD or REVERT_HEAD.
+fn sequence_name(gd: &Path) -> Option<&'static str> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut todo = std::fs::File::options().read(true).custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW).open(gd.join("sequencer/todo")).ok()?;
+    if !todo.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut prefix = [0; 7];
+    todo.read_exact(&mut prefix).ok()?;
+    match &prefix {
+        b"revert " => Some("revert"),
+        _ if prefix.starts_with(b"pick ") => Some("cherry-pick"),
+        _ => None,
+    }
 }
 
 /// Last commit, checkout, merge or rebase in the checkout. The index is not used: any tool
