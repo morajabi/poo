@@ -13,16 +13,22 @@ use anyhow::{bail, Result};
 use globset::{Glob, GlobMatcher};
 use std::path::{Path, PathBuf};
 
-/// A local veto, independent of opt-in JSON hints. Use the nearest checkout on disk:
-/// a nested package can own the build folder, and a saved report can predate the marker.
+/// A local veto, independent of opt-in JSON hints. Check every enclosing checkout on disk:
+/// a nested repository can sit inside a kept worktree, and a report can predate the marker.
 pub(crate) fn check_checkout_keep(path: &Path) -> Result<(), String> {
     if !path.is_absolute() {
         return Ok(());
     }
-    if let Some(root) = path.ancestors().find(|p| std::fs::symlink_metadata(p.join(".git")).is_ok()) {
+    for root in path.ancestors().filter(|p| std::fs::symlink_metadata(p.join(".git")).is_ok()) {
         let marker = root.join("DISK_SPACE_KEEP");
-        if std::fs::symlink_metadata(&marker).is_ok_and(|m| m.is_file()) {
-            return Err(format!("kept by {}; remove the file and rescan to allow cleanup", marker.display()));
+        match std::fs::symlink_metadata(&marker) {
+            Ok(m) if m.is_file() || m.is_symlink() => {
+                return Err(format!("kept by {}; remove the file and rescan to allow cleanup", marker.display()));
+            }
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(format!("could not check {}: {}", marker.display(), e));
+            }
+            _ => {}
         }
     }
     Ok(())

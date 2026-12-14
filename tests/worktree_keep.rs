@@ -18,6 +18,8 @@ fn keep_file_protects_one_checkout_and_its_output_until_removed() {
     let repo = dev.join("repo");
     let wt = dev.join("demo");
     let output = wt.join("web/node_modules");
+    let nested = wt.join("nested");
+    let nested_output = nested.join("node_modules");
     let sibling = repo.join("web/node_modules");
     let marker = wt.join("DISK_SPACE_KEEP");
     for dir in [&repo, &base.join("poo/config"), &base.join("tmp")] {
@@ -39,7 +41,10 @@ fn keep_file_protects_one_checkout_and_its_output_until_removed() {
     run(&["add", "."]);
     run(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init"]);
     run(&["worktree", "add", "-q", "-b", "demo", "../demo"]);
-    for d in [&output, &sibling] {
+    // A second .git on the way to a build folder must not hide the outer marker.
+    run(&["init", "-q", "-b", "main", "../demo/nested"]);
+    fs::write(nested.join("package.json"), "{}").unwrap();
+    for d in [&output, &nested_output, &sibling] {
         fs::create_dir(d).unwrap();
         fs::write(d.join("file"), vec![1; 300_000]).unwrap();
     }
@@ -53,36 +58,47 @@ fn keep_file_protects_one_checkout_and_its_output_until_removed() {
     let opts = ScanOptions { roots: Some(vec![dev.clone()]), no_providers: true, ..Default::default() };
     let scan = || {
         let report = scan::scan(&cfg, &cat, &opts);
-        [&wt, &output, &sibling].map(|p| report.items.iter().find(|i| i.path == p.to_string_lossy()).unwrap().clone())
+        [&wt, &output, &nested_output, &sibling].map(|p| report.items.iter().find(|i| i.path == p.to_string_lossy()).unwrap().clone())
     };
     let danger = CleanOptions { mode: RiskLevel::Danger, ..Default::default() };
     let eligible = |i: &Item| clean::admit(i, &cat, &danger, &[]).unwrap();
-    let [tree, build, _] = scan();
+    let [tree, build, inner, _] = scan();
     eligible(&tree);
     eligible(&build);
+    eligible(&inner);
 
     fs::write(&marker, "").unwrap();
     let reason = marker.to_string_lossy();
-    let result = clean::clean(&[tree, build], &cat, &danger);
-    assert_eq!(result.results.len(), 2);
+    for item in [&tree, &build, &inner] {
+        let why = clean::admit(item, &cat, &CleanOptions::default(), &[]).unwrap_err();
+        assert!(why.contains(reason.as_ref()), "{why}");
+    }
+    let result = clean::clean(&[tree, build, inner], &cat, &danger);
+    assert_eq!(result.results.len(), 3);
     for r in result.results {
         assert_eq!(r.status, "skipped", "{r:?}");
         assert!(r.reason.unwrap().contains(reason.as_ref()));
     }
     assert!(output.join("file").exists());
+    assert!(nested_output.join("file").exists());
     assert!(marker.exists());
 
-    let [tree, build, other] = scan();
-    for item in [tree, build] {
+    let [tree, build, inner, other] = scan();
+    for item in [tree, build, inner] {
         assert_eq!(item.tier, Tier::Protected);
         assert!(item.reasons[0].contains(reason.as_ref()));
         assert!(clean::admit_static(&item, &cat, RiskLevel::Danger, None, &[]).is_err());
     }
     eligible(&other);
 
-    fs::remove_file(marker).unwrap();
-    let [tree, build, _] = scan();
+    fs::remove_file(&marker).unwrap();
+    // A dangling symlink still counts, without following its target.
+    std::os::unix::fs::symlink("missing", &marker).unwrap();
+    assert!(scan()[2].reasons[0].contains(reason.as_ref()));
+    fs::remove_file(&marker).unwrap();
+    let [tree, build, inner, _] = scan();
     eligible(&tree);
     eligible(&build);
+    eligible(&inner);
     fs::remove_dir_all(base).unwrap();
 }
