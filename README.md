@@ -131,9 +131,11 @@ Schedules and the low-disk guard stop at `idle` by default. Nothing automatic ev
   is gone, `poo backups restore <id> --to <folder>` puts its files into the recreated checkout.
 - Folders git ignores in a project that no rule explains are shown, never cleaned.
 - Pack garbage identified by Git is shown once per object store, never cleaned. Item details
-  include each file's size, modification time and age; normal `scan.min_item_bytes` filtering
-  applies. Stores with ambiguous Git output, alternate object stores, or symlinked object or
-  pack directories are skipped. `scan --root` skips providers, including this one.
+  include each file's size and age. JSON metadata records its modification time as Unix
+  seconds and age in days at scan time. Normal `scan.min_item_bytes` filtering applies.
+  Stores with ambiguous Git output (including mixed loose-object garbage), alternate object
+  stores, or symlinked object or pack directories are skipped. `scan --root` skips providers,
+  including this one.
 - poo skips projects with a running build or agent, never deletes through a symlink or
   outside your home and temp folders, and never touches `.ssh`, Keychains or iCloud Drive.
   The one exception is a root you added on an external drive (`poo roots add

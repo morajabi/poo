@@ -590,7 +590,7 @@ mod pack_garbage_tests {
     #[test]
     fn pack_garbage_parser_rejects_ambiguous_output() {
         let base = std::env::temp_dir().join(format!("poo-pack-parser-{}", std::process::id()));
-        std::fs::create_dir_all(&base).unwrap();
+        std::fs::create_dir(&base).unwrap();
         let base = std::fs::canonicalize(base).unwrap();
         struct TempTree(PathBuf);
         impl Drop for TempTree {

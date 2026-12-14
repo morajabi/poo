@@ -17,7 +17,7 @@ fn git(dir: &Path, args: &[&str]) -> std::process::Output {
 #[test]
 fn pack_garbage_report_is_unique_read_only_and_scoped() {
     let base = std::env::temp_dir().join(format!("poo-pack-report-{}", std::process::id()));
-    std::fs::create_dir_all(&base).unwrap();
+    std::fs::create_dir(&base).unwrap();
     let base = std::fs::canonicalize(base).unwrap();
     let _cleanup = TempTree(base.clone());
     let home = base.join("home");
@@ -57,6 +57,8 @@ fn pack_garbage_report_is_unique_read_only_and_scoped() {
     let item = items[0];
     assert_eq!(item.bytes, 10);
     assert!(item.report_only);
+    assert_eq!(item.bucket, "elsewhere");
+    assert!(cat.bucket(&item.bucket).unwrap().report_only);
     assert_eq!(item.project.as_deref(), repo.to_str());
     assert_eq!(item.meta["pack_garbage"].as_array().unwrap().len(), 2);
     let files = item.meta["pack_garbage"].as_array().unwrap();
@@ -67,7 +69,11 @@ fn pack_garbage_report_is_unique_read_only_and_scoped() {
     assert!(cat.plans.iter().all(|p| !plan::eligible(p, item)));
     let result = clean::clean(&[item.clone()], &cat, &clean::CleanOptions { mode: RiskLevel::Force, ..Default::default() });
     assert_eq!(result.results[0].status, "skipped");
-    scan::save_report(&report).unwrap();
+    // A cached scan's age_days is a snapshot; text uses the modification time instead.
+    let mut display_report = report.clone();
+    let shown = display_report.items.iter_mut().find(|i| i.id == item.id).unwrap();
+    shown.meta.get_mut("pack_garbage").unwrap()[0]["age_days"] = serde_json::json!(999);
+    scan::save_report(&display_report).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_poo"))
         .args(["show", &item.id, "--text"])
         .env("HOME", &home).env("POO_HOME", base.join("poo"))

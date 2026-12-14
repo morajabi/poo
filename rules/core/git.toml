@@ -36,7 +36,7 @@ recommend = "Look at what produces them and add a rule in a mod (`poo mods new`)
 [[rule]]
 id = "git.pack-garbage"
 name = "Git pack garbage"
-bucket = "other"
+bucket = "elsewhere"
 group = "Git"
 kind = "provider"
 provider = "git-pack-garbage"

@@ -432,7 +432,8 @@ pub fn item_detail(i: &Item, rule: Option<&crate::catalog::Rule>) {
         println!();
         println!("  {}", st.dim("Git pack files"));
         for file in files {
-            if let (Some(name), Some(size), Some(days)) = (file["name"].as_str(), file["bytes"].as_u64(), file["age_days"].as_u64()) {
+            if let (Some(name), Some(size), Some(modified)) = (file["name"].as_str(), file["bytes"].as_u64(), file["modified"].as_i64()) {
+                let days = crate::util::days_since(modified) as u64;
                 println!("  {:>9}  {}  {} ago", bytes(size), name, plural(days, "day"));
             }
         }
