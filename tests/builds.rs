@@ -57,6 +57,8 @@ fn builds_keep_only_what_they_use() {
     // SwiftPM packages are apart; Cargo keeps the workspace target.
     assert!(touches(&cat, &swift_kit, "/r/apple/Kit/.build", "swift.build"));
     assert!(!touches(&cat, &swift_kit, "/r/apple/UI/.build", "swift.build"));
+    let swift_elsewhere = proc_("swift-build", "/r/apple/Kit", &["swift-build", "--scratch-path", "/r/other"]);
+    assert!(!touches(&cat, &swift_elsewhere, "/r/apple/Kit/.build/out", "swift.build-output"));
     assert!(touches(&cat, &cargo, "/r/target", "rust.target"));
 
     // Another toolchain's output stays in use: Xcode may link a Rust staticlib.
@@ -166,13 +168,4 @@ enabled = false
     // The isolated flag stays the core's: SwiftPM siblings, still apart; nothing loosened.
     let make = proc_("make", "/r", &["make"]);
     assert!(touches(&cat, &make, "/r/target", "rust.target"));
-}
-
-#[test]
-fn swiftpm_build_pins_compiler_output() {
-    let cat = catalog::load(&Config::default());
-    let build = proc_("swift-build", "/r/Kit", &["swift-build"]);
-    let elsewhere = proc_("swift-build", "/r/Kit", &["swift-build", "--scratch-path", "/r/other"]);
-    assert!(touches(&cat, &build, "/r/Kit/.build/out", "swift.build-output"));
-    assert!(!touches(&cat, &elsewhere, "/r/Kit/.build/out", "swift.build-output"));
 }

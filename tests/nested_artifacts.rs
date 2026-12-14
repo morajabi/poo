@@ -48,7 +48,8 @@ fn artifacts_below_generic_locations_are_their_own_items() {
     std::fs::create_dir_all(&base).unwrap();
     let base = std::fs::canonicalize(&base).unwrap();
     let home = base.join("home");
-    let tmp = base.join("tmp");
+    // Isolated scans only expand path rules within the fixture home.
+    let tmp = home.join("tmp");
     let cache = home.join(".cache/check");
     let dd = cache.join("derived-data");
     let live = home.join("work/live/App.xcodeproj");

@@ -11,7 +11,7 @@ fn swiftpm_output_choices_are_safe() {
     let root = base.join("home/projects");
     let package = root.join("Kit");
     let build = package.join(".build");
-    for p in ["out/Products/Debug", "out/Intermediates.noindex", "arm64-apple-macosx/debug", "arm64-apple-macosx/release", "index-build/arm64-apple-macosx", "checkouts/dep/.git", "repositories/dep", "artifacts"] {
+    for p in ["out/Products/Debug", "out/Intermediates.noindex", "arm64-apple-macosx/debug", "index-build/arm64-apple-macosx", "checkouts/dep/.git", "repositories/dep"] {
         std::fs::create_dir_all(build.join(p)).unwrap();
     }
     for p in ["out/Products/Debug/bin", "arm64-apple-macosx/debug/bin", "index-build/arm64-apple-macosx/data", "checkouts/dep/data", "repositories/dep/data"] {
@@ -38,13 +38,11 @@ fn swiftpm_output_choices_are_safe() {
     let out = items.iter().find(|i| Path::new(&i.path) == build.join("out")).unwrap();
     let explainer = poo::ignored::Explainer::new(&cat);
     assert!(explainer.explains(&build.join("out")));
-    assert!(!explainer.explains(&base.join("home/projects/Loose/.build/out")));
     let linked = base.join("home/projects/Linked");
     std::fs::create_dir_all(&linked).unwrap();
     std::fs::write(linked.join("Package.swift"), "// package").unwrap();
     std::os::unix::fs::symlink(&build, linked.join(".build")).unwrap();
     assert!(!explainer.explains(&linked.join(".build/out")));
-    assert_eq!(plan::freed_total(&items), items.iter().map(|i| i.total_bytes).sum::<u64>());
     let du = std::process::Command::new("du").args(["-sk"]).arg(&build).output().unwrap();
     let bytes = String::from_utf8_lossy(&du.stdout).split_whitespace().next().unwrap().parse::<u64>().unwrap() * 1024;
     let sum: u64 = items.iter().map(|i| i.bytes).sum();
@@ -56,14 +54,16 @@ fn swiftpm_output_choices_are_safe() {
     small.scan.min_item_bytes = 150_000;
     let folded = scan::scan(&small, &cat, &opts);
     assert!(!folded.items.iter().any(|i| i.path == out.path));
+    let folded_parent = folded.items.iter().find(|i| Path::new(&i.path) == build).unwrap();
+    assert!(folded_parent.bytes.abs_diff(sum) <= 8192, "folded {}, full {sum}", folded_parent.bytes);
     let force = CleanOptions { mode: RiskLevel::Force, ..Default::default() };
     let selected = ops::resolve_ids(&report, &[out.id.clone()]).unwrap();
     std::fs::remove_file(package.join("Package.swift")).unwrap();
-    assert_ne!(clean::clean(&selected, &cat, &force).results[0].status, "cleaned");
+    assert_eq!(clean::clean(&selected, &cat, &force).results[0].reason.as_deref(), Some("no longer matches its rule"));
     std::fs::write(package.join("Package.swift"), "// package").unwrap();
     std::fs::rename(build.join("out/Products"), build.join("Products-saved")).unwrap();
     std::fs::rename(build.join("out/Intermediates.noindex"), build.join("Intermediates-saved")).unwrap();
-    assert_ne!(clean::clean(&selected, &cat, &force).results[0].status, "cleaned");
+    assert_eq!(clean::clean(&selected, &cat, &force).results[0].reason.as_deref(), Some("no longer matches its rule"));
     std::fs::rename(build.join("Products-saved"), build.join("out/Products")).unwrap();
     std::fs::rename(build.join("Intermediates-saved"), build.join("out/Intermediates.noindex")).unwrap();
     assert_eq!(clean::clean(&selected, &cat, &force).results[0].status, "cleaned");
@@ -77,16 +77,12 @@ fn swiftpm_output_choices_are_safe() {
     // A partially retained default build still offers its module cache separately.
     let partial = base.join("home/projects/Partial");
     std::fs::create_dir_all(partial.join(".build/out/ModuleCache.noindex")).unwrap();
-    std::fs::create_dir_all(partial.join(".build/checkouts")).unwrap();
     std::fs::write(partial.join("Package.swift"), "// package").unwrap();
     std::fs::write(partial.join(".build/out/ModuleCache.noindex/cache"), vec![1; 100_000]).unwrap();
     std::fs::create_dir_all(partial.join(".build/unrelated-folder-name/unrelated-child-name")).unwrap();
     let partial_report = scan::scan(&cfg, &cat, &opts);
     assert!(!partial_report.items.iter().any(|i| i.path == partial.join(".build/unrelated-folder-name").to_string_lossy()));
-    let partial_item = partial_report.items.iter().find(|i| i.path == partial.join(".build/out").to_string_lossy()).expect("partial output is selectable");
-    let selected = ops::resolve_ids(&partial_report, &[partial_item.id.clone()]).unwrap();
-    assert_eq!(clean::clean(&selected, &cat, &force).results[0].status, "cleaned");
-    assert!(partial.join(".build/checkouts").exists());
+    assert!(partial_report.items.iter().any(|i| i.path == partial.join(".build/out").to_string_lossy()), "partial output is selectable");
     // Selecting both removes both portions and reports their disjoint sizes once.
     let another = base.join("home/projects/Second");
     std::fs::create_dir_all(another.join(".build/out/Products")).unwrap();

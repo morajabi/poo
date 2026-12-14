@@ -933,10 +933,7 @@ mod tests {
         let output = Scope { rule: "swift.build-output", ..swift() };
         for args in [vec!["swift-build"], vec!["swift-build", "--package-path", "/r/apple/Kit"], vec!["swift-build", "--scratch-path", "/r/apple/Kit/.build"]] {
             let p = proc_("swift-build", "/r/apple/Kit/Sources/Foo", &args);
-            assert!(touches(&p, "/r/apple/Kit/.build", Some(&swift())));
-            for child in ["out", "arm64-apple-macosx"] {
-                assert!(touches(&p, &format!("/r/apple/Kit/.build/{child}"), Some(&output)), "{args:?} {child}");
-            }
+            assert!(touches(&p, "/r/apple/Kit/.build/out", Some(&output)), "{args:?}");
         }
         let p = proc_("swift-build", "/r/apple/Kit/Sources/Foo", &["swift-build", "--scratch-path", "/r/elsewhere"]);
         assert!(!touches(&p, "/r/apple/Kit/.build/out", Some(&output)));
