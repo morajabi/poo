@@ -515,7 +515,7 @@ pub fn busy_message() -> String {
 
 fn log_run(id: &str, rec: &RunRecord) {
     let detail = if rec.deferred.is_empty() { String::new() } else {
-        format!(" {}", rec.message.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>())
+        format!(" {}", rec.message)
     };
     log_line(&format!("{}: {} freed {} ({} cleaned, {} skipped, {} failed).{}", id, rec.status, bytes(rec.freed_bytes), rec.cleaned, rec.skipped, rec.failed, detail));
 }
@@ -527,6 +527,10 @@ fn deferred_sample(items: &[crate::model::Item], ids: &[String]) -> String {
         let name: String = name.chars().take(120).map(|c| if c.is_control() { ' ' } else { c }).collect();
         Some(format!("{} ({})", name, id))
     }).collect::<Vec<_>>().join(", ")
+}
+
+fn cleaned_warm(items: &[crate::model::Item], results: &[clean::ItemResult]) -> bool {
+    results.iter().any(|r| r.status == "cleaned" && items.iter().any(|i| i.id == r.id && i.tier == Tier::Warm))
 }
 
 /// Runs one schedule now. `dry_run` previews without deleting.
@@ -613,14 +617,14 @@ fn run_started(ctx: &Ctx, s: &Schedule, dry_run: bool, started: std::time::Insta
     }
     let (deferred, reason, deferred_bytes) = deferred.map(|d| (d.ids, d.reason, d.bytes)).unwrap_or_default();
     let mut message = res.read_only.clone().or_else(|| res.snapshot_note.clone()).unwrap_or_default();
-    if escalated {
-        if !message.is_empty() { message.push(' '); }
-        message.push_str(&format!("still below {}, so the plan also included items in use", s.when_free_below.as_deref().unwrap_or_default()));
-    }
     if !deferred.is_empty() {
         if !message.is_empty() { message.push(' '); }
         let sample = deferred_sample(&plan.items, &deferred);
         message.push_str(&format!("Stopped at the {}. {} ({}) not attempted in this run. {}: {}.", reason, crate::util::plural(deferred.len() as u64, "item"), bytes(deferred_bytes), if deferred.len() > 8 { "First 8" } else { "Not attempted" }, sample));
+    }
+    if escalated && cleaned_warm(&plan.items, &res.results) {
+        if !message.is_empty() { message.push(' '); }
+        message.push_str("so it also cleaned items in use");
     }
     let rec = RunRecord {
         at: now(),
@@ -803,7 +807,14 @@ mod limit_tests {
         let guarded = super::run(&ctx, &guard, true).unwrap();
         assert_eq!(guarded.cleaned, 1, "{guarded:?}");
         assert!(guarded.deferred.contains(&items[0].id), "warm cache should be deferred behind cold caches");
-        assert!(guarded.message.contains("plan also included items in use"));
+        assert!(!guarded.message.contains("items in use"), "a deferred warm item was not cleaned: {guarded:?}");
+        let mut warm = items[0].clone();
+        warm.tier = poo::model::Tier::Warm;
+        let mut outcome = result.results.iter().find(|r| r.status == "would-clean").unwrap().clone();
+        outcome.id = warm.id.clone();
+        assert!(!super::cleaned_warm(&[warm.clone()], &[outcome.clone()]));
+        outcome.status = "cleaned".into();
+        assert!(super::cleaned_warm(&[warm], &[outcome]));
 
         std::fs::remove_dir_all(base).unwrap();
     }

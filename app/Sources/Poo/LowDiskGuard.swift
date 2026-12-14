@@ -91,7 +91,7 @@ final class LowDiskGuard {
     nonisolated static func freedBody(free: UInt64, message: String?) -> String {
         var body = String(localized: "\(Fmt.bytes(free)) free now.")
         // The CLI notes in the run's message when it also cleaned items in use.
-        if let m = message, m.contains("items in use") {
+        if let m = message, m.hasSuffix("so it also cleaned items in use") {
             body += " " + String(localized: "Space was still low, so it also cleaned builds you use. They come back when you rebuild.")
         }
         return body
