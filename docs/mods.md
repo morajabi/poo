@@ -207,16 +207,18 @@ with `hints.enabled` off. Have the manager replace the file atomically before it
 {"expires": 1893456000, "coverage_roots": ["/dev/work"], "claims": [{"path": "/dev/work/login", "holder": "review"}]}
 ```
 
-All fields are required. Use integer Unix seconds for `expires`, absolute paths without
-`..` and a nonempty name for `holder`. A claim at, above or below a worktree keeps that
-checkout out of plans and cleanup in every mode. This includes broken worktrees and
-deleting a parent folder that contains a claimed path. Build output inside the checkout
-follows the usual rules. A scan shows the hold alongside the usual tier. Plans and cleanup
-read the list again, so releasing a claim takes effect even with a cached report.
-After expiry, poo keeps the listed checkouts and worktrees at, above or below
-`coverage_roots`. A missing or invalid file, a symlink or a file over
-64 KiB keeps all worktrees because coverage is unknown. To release a checkout, drop its
-claim from a fresh list (use `"claims": []` to release all). The usual checks apply again.
+This is poo's own format. All fields are required and unknown fields invalidate the list.
+Use integer Unix seconds for `expires`, absolute paths without `..` and a nonempty name
+for `holder`. Plans and cleanup skip each claimed path, everything inside it (including
+build output) and any parent that could erase it. This applies in every mode, including
+when a tool cleans its own folder. The scan shows the hold alongside the usual tier.
+
+After expiry the same protection extends to `coverage_roots`. A missing or invalid file,
+a symlink or a file over 64 KiB keeps all worktrees and folders that may contain a checkout.
+To release a checkout, drop its claim from a fresh list (use `"claims": []` to release all).
+Plans and cleanup read the list again, so the usual checks apply even with a cached report.
+If a claim arrives during a stash, poo keeps the checkout and reports the stash and backup
+ID in the cleanup notes.
 
 Artifact fields: `owner` (absolute path of the project or worktree; gone means orphaned
 unless `"delete_with_owner": false`), `kind`, `by`, `session`, `rebuild` (shown instead of the

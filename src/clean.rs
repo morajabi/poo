@@ -744,6 +744,13 @@ fn registered_worktree(repo: &str, wt: &Path) -> Option<String> {
         .map(String::from)
 }
 
+/// Preserve the reason if a session starts while git is unlocking this checkout.
+fn worktree_lock_reason(repo: &str, registered: &str) -> Option<String> {
+    let list = git_out(repo, &["worktree", "list", "--porcelain", "-z"]).ok()?;
+    let entry = list.split("\0\0").find(|s| s.split('\0').next().and_then(|s| s.strip_prefix("worktree ")) == Some(registered))?;
+    entry.split('\0').find_map(|line| line.strip_prefix("locked ").map(String::from))
+}
+
 fn git_out(dir: &str, args: &[impl AsRef<OsStr>]) -> Result<String, String> {
     let out = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().map_err(|e| e.to_string())?;
     if out.status.success() {
@@ -1109,7 +1116,18 @@ fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes:
     // --force only skips git's refusal over untracked build folders.
     let removed = recheck_claim(item, cat).and_then(|_| {
         if has("locked") {
-            let _ = git_out(&repo, &["worktree", "unlock", &registered]);
+            let reason = if cat.claims.is_empty() { None } else { worktree_lock_reason(&repo, &registered) };
+            let unlocked = git_out(&repo, &["worktree", "unlock", &registered]).is_ok();
+            if let Err(hold) = recheck_claim(item, cat) {
+                if unlocked {
+                    let lock = match reason.as_deref() {
+                        Some(why) => git_out(&repo, &["worktree", "lock", "--reason", why, &registered]),
+                        None => git_out(&repo, &["worktree", "lock", &registered]),
+                    };
+                    lock.map_err(|e| format!("{}; could not restore worktree lock: {}", hold, e))?;
+                }
+                return Err(hold);
+            }
         }
         git_out(&repo, &["worktree", "remove", "--force", &registered])
     });
@@ -1210,6 +1228,9 @@ fn perform(item: &Item, cat: &Catalog, opts: &CleanOptions, notes: &mut Vec<Stri
             } else {
                 command_argv(item).ok_or("no command")?
             };
+            if p.is_absolute() {
+                recheck_claim(item, cat)?;
+            }
             let probe = crate::util::run_probe(&argv, None, timeout);
             // A simulator runtime removed outside poo (Xcode, another clean) since the scan.
             if !matches!(probe, crate::util::Probe::Yes) {

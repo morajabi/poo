@@ -315,7 +315,7 @@ pub fn agent_done(agent: &str, cwd: Option<String>, detached: bool) -> Result<()
             .spawn()?;
         return Ok(());
     }
-    let ctx = Ctx::load()?;
+    let mut ctx = Ctx::load()?;
     let mode = ctx.cfg.hooks.on_agent_done.clone();
     if mode == "off" {
         return Ok(());
@@ -406,6 +406,8 @@ pub fn agent_done(agent: &str, cwd: Option<String>, detached: bool) -> Result<()
     }
     // The agent just finished: allow "used recently" and "agent open", never running builds.
     let opts = CleanOptions::from_config(&ctx.cfg, RiskLevel::Force, false, &format!("hook:{}", agent));
+    // A session manager may have been configured while we waited or scanned.
+    ctx.cat.claims = crate::config::Config::load()?.hints.claims;
     let res = clean::clean(&items, &ctx.cat, &opts);
     let label = wt.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     log(&format!("{} {}: freed {} ({} cleaned, {} skipped)", agent, tilde(&wt), bytes(res.freed_bytes), res.cleaned, res.skipped));

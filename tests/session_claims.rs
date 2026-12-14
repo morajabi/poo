@@ -13,7 +13,7 @@ use std::fs;
 use std::path::Path;
 
 fn at<'a>(r: &'a Report, p: &Path) -> &'a Item {
-    r.items.iter().find(|i| Path::new(&i.path) == p).unwrap_or_else(|| panic!("missing {}", p.display()))
+    ops::find_item(r, p.to_str().unwrap()).unwrap_or_else(|| panic!("missing {}", p.display()))
 }
 
 #[test]
@@ -118,6 +118,8 @@ fn paused_sessions_keep_their_checkout_until_released() {
     assert!(!planned(&ctx, &old, &b, RiskLevel::Danger));
     for doc in [
         json!({"expires": expires, "coverage_roots": []}),
+        json!({"version": 2, "expires": expires, "coverage_roots": [], "claims": [], "reservations": [b]}),
+        json!({"expires": expires, "coverage_roots": [], "claims": [{"path": a, "holder": "test", "state": "active"}]}),
         json!({"expires": expires.to_string(), "coverage_roots": [], "claims": []}),
         json!({"expires": "2099-01-01", "coverage_roots": [], "claims": []}),
         json!({"expires": 1.5, "coverage_roots": [], "claims": []}),
@@ -168,8 +170,21 @@ fn paused_sessions_keep_their_checkout_until_released() {
         assert!(!Admission::mode(RiskLevel::Danger).admits(&ctx.cat, i));
         assert!(clean::admit(i, &ctx.cat, &danger, &[]).unwrap_err().contains("held by review"));
     }
+    let artifact = at(&r, &target);
+    let mut command = artifact.clone();
+    command.action = Action { kind: ActionKind::Command, command: Some(vec!["echo".into(), "{path}".into()]) };
+    assert!(clean::admit(&command, &ctx.cat, &danger, &[]).unwrap_err().contains("held by review"));
     publish(json!([claim(&dev.join("crate"))]));
-    assert!(Admission::mode(RiskLevel::Danger).admits(&ctx.cat, at(&r, &target)));
+    assert!(!Admission::mode(RiskLevel::Danger).admits(&ctx.cat, artifact));
+    fs::write(&file, json!({"expires": 1, "coverage_roots": [dev], "claims": []}).to_string()).unwrap();
+    assert!(!Admission::mode(RiskLevel::Danger).admits(&ctx.cat, artifact));
+    fs::remove_file(&file).unwrap();
+    assert!(Admission::mode(RiskLevel::Danger).admits(&ctx.cat, artifact));
+    run(&["worktree", "add", "-q", "--detach", "../crate/target/checkout"]);
+    assert!(!Admission::mode(RiskLevel::Danger).admits(&ctx.cat, artifact));
+    let result = clean::clean(std::slice::from_ref(artifact), &ctx.cat, &danger);
+    assert_eq!(result.skipped, 1);
+    assert!(target.join("checkout/.git").is_file());
     publish(json!([]));
 
     // Force a late refusal without racing git: staging the ignored directory
@@ -188,6 +203,18 @@ fn paused_sessions_keep_their_checkout_until_released() {
     assert_eq!(fs::read(&staged).unwrap(), fs::read(&file).unwrap());
     assert!(git(&repo, &["worktree", "list", "--porcelain"], 20).unwrap().contains("locked"));
 
+    // Use the lock itself as an empty list. When git unlocks the checkout
+    // the list disappears, so the last check must restore the lock and reason.
+    run(&["worktree", "unlock", "../b"]);
+    let reason = fs::read_to_string(&file).unwrap();
+    run(&["worktree", "lock", "--reason", &reason, "../b"]);
+    let lock = repo.join(".git/worktrees/b/locked");
+    ctx.cat.claims = vec![lock.to_string_lossy().into()];
+    let result = clean::clean(std::slice::from_ref(at(&locked, &b)), &ctx.cat, &danger);
+    assert_eq!((result.skipped, result.failed), (1, 0), "{:?}", result.results);
+    assert_eq!(fs::read_to_string(lock).unwrap().trim(), reason);
+    assert!(staged.is_file());
+
     // Publish while git status reads an edit, after the ignored file backup.
     // A resumed session must find the edit in place, not in a stash.
     fs::write(repo.join(".git/info/exclude"), "local.cfg\n").unwrap();
@@ -204,5 +231,26 @@ fn paused_sessions_keep_their_checkout_until_released() {
     assert_eq!(fs::read_to_string(c.join(".gitignore")).unwrap(), "output/\n");
     assert!(git(&repo, &["stash", "list"], 20).unwrap().is_empty());
     assert!(poo::backup::list().is_empty());
+
+    // If a session starts during the stash itself, leave the shared stash
+    // alone and report the exact recovery entry to the caller.
+    publish(json!([]));
+    fs::remove_file(repo.join(".git/info/attributes")).unwrap();
+    run(&["config", "user.name", "test"]);
+    run(&["config", "user.email", "test@example.com"]);
+    let hook = repo.join(".git/hooks/reference-transaction");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(&hook, r#"#!/bin/sh
+if test "$1" = committed && grep -q ' refs/stash$'; then
+    cp "$POO_HOME/next.json" "$POO_HOME/config/sessions.json"
+fi
+"#).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    let result = clean::clean(std::slice::from_ref(at(&old, &c)), &ctx.cat, &danger);
+    assert_eq!((result.skipped, result.failed), (1, 0), "{:?}", result.results);
+    let stash = poo::backup::list().into_iter().find(|b| b.kind == "stash").unwrap();
+    assert!(result.results[0].notes.iter().any(|n| n.contains(&stash.id) && n.contains(stash.r#ref.as_deref().unwrap())));
+    assert!(c.join(".git").exists());
     fs::remove_dir_all(&base).unwrap();
 }

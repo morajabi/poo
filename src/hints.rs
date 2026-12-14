@@ -171,10 +171,18 @@ fn session_path(v: &Value) -> Option<PathBuf> {
 
 impl SessionList {
     fn parse(v: &Value) -> Option<Self> {
+        // Require exactly the documented fields at both levels. A newer
+        // schema may describe holds this reader does not understand.
+        if v.as_object()?.len() != 3 {
+            return None;
+        }
         let expires = v.get("expires")?.as_i64()?;
         let roots = v.get("coverage_roots")?.as_array()?.iter().map(session_path).collect::<Option<_>>()?;
         let mut claims = vec![];
         for c in v.get("claims")?.as_array()? {
+            if c.as_object()?.len() != 2 {
+                return None;
+            }
             claims.push((session_path(c.get("path")?)?, text(c, "holder")?));
         }
         Some(Self { expires, roots, claims })
@@ -200,11 +208,11 @@ impl Claims {
     }
 
     pub fn holds(&self, item: &Item, cat: &crate::catalog::Catalog) -> Option<String> {
-        if self.0.is_empty() || !matches!(item.action.kind, ActionKind::WorktreeRemove | ActionKind::Delete | ActionKind::Trash) {
+        if self.0.is_empty() || item.action.kind == ActionKind::None || !Path::new(&item.path).is_absolute() {
             return None;
         }
-        // A broken .git link turns a worktree into a plain delete. Other folders
-        // can still contain a claimed checkout, but its own build output may go.
+        // A broken .git link turns a worktree into a plain delete. A command
+        // that owns a folder can erase a checkout just as a delete can.
         let worktree = item.action.kind == ActionKind::WorktreeRemove || item.rule == "git.worktrees"
             || cat.rule(&item.rule).is_some_and(|r| r.provider.as_deref() == Some("git-worktrees"));
         self.holds_path(Path::new(&item.path), worktree).map(|why| format!("{}; {}", why, SESSION_HOLD))
@@ -212,14 +220,13 @@ impl Claims {
 
     fn holds_path(&self, path: &Path, worktree: bool) -> Option<String> {
         let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
-        let overlaps = |p: &Path| p.starts_with(&path) || (worktree && path.starts_with(p));
+        let overlaps = |p: &Path| p.starts_with(&path) || path.starts_with(p);
         let now = crate::util::now();
+        let mut unreadable = None;
         for (file, list) in &self.0 {
             let Some(list) = list else {
-                if !worktree {
-                    continue;
-                }
-                return Some(format!("could not read session list {} (relative path, missing, a symlink, over 64 KiB or invalid format), keeping all worktrees", file));
+                unreadable = Some(file);
+                continue;
             };
             let claim = list.claims.iter().find(|(p, _)| overlaps(p));
             if list.expires <= now {
@@ -230,7 +237,13 @@ impl Claims {
                 return Some(format!("held by {} ({})", holder, file));
             }
         }
-        None
+        // Only unknown coverage needs a walk. A checkout may have appeared
+        // inside a build folder since the scan. An incomplete walk cannot clear it.
+        let file = unreadable?;
+        if !worktree && (path.is_file() || matches!(git_below(&path), Ok(None))) {
+            return None;
+        }
+        Some(format!("could not read session list {} (relative path, missing, a symlink, over 64 KiB or invalid format), keeping possible checkouts", file))
     }
 }
 
