@@ -311,10 +311,7 @@ impl<'a> Walker<'a> {
         let depth = depth_of(rule);
         let entries = read_entries(&entry.path);
         let below = if depth > 0 {
-            let allowed = rule.param_list("artifacts_below_rules");
-            let rules: Vec<&Rule> = self.rules.iter().copied()
-                .filter(|r| !r.ignored && (allowed.is_empty() || allowed.contains(&r.id)))
-                .collect();
+            let rules = nested_rules(rule, &self.rules);
             artifacts_below(&entries, &rules, depth, dev)
         } else {
             vec![]
@@ -456,7 +453,7 @@ fn path_candidates(cat: &Catalog) -> Vec<(PathBuf, &Rule, bool)> {
             if let Some(own) = artifacts.iter().find(|a| a.matches_artifact(&name, p, siblings, &here)) {
                 return (i, Some(*own), vec![]);
             }
-            (i, None, artifacts_below(&entries, &artifacts, depth_of(r), dev))
+            (i, None, artifacts_below(&entries, &nested_rules(r, &artifacts), depth_of(r), dev))
         })
         .collect();
     for (i, own, below) in looked {
@@ -470,6 +467,11 @@ fn path_candidates(cat: &Catalog) -> Vec<(PathBuf, &Rule, bool)> {
 
 /// How deep `params.artifacts_below` may look: each level is a directory read per folder.
 const MAX_ARTIFACTS_BELOW: u64 = 4;
+
+fn nested_rules<'a>(parent: &Rule, artifacts: &[&'a Rule]) -> Vec<&'a Rule> {
+    let allowed = parent.param_list("artifacts_below_rules");
+    artifacts.iter().copied().filter(|r| !r.ignored && (allowed.is_empty() || allowed.contains(&r.id))).collect()
+}
 
 fn depth_of(r: &Rule) -> u64 { r.param_u64("artifacts_below").unwrap_or(0).min(MAX_ARTIFACTS_BELOW) }
 
@@ -2704,12 +2706,7 @@ pub fn scan_incremental(cfg: &Config, cat: &Catalog, opts: &ScanOptions) -> Opti
         let Some(dev) = crate::fsutil::dev_of(&raw.path) else {
             continue;
         };
-        let allowed = rule.param_list("artifacts_below_rules");
-        let nested_rules: Vec<&Rule> = artifacts
-            .iter()
-            .copied()
-            .filter(|r| allowed.is_empty() || allowed.contains(&r.id))
-            .collect();
+        let nested_rules = nested_rules(rule, &artifacts);
         if artifacts_below(
             &read_entries_lite(&raw.path),
             &nested_rules,

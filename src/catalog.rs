@@ -160,6 +160,7 @@ impl Rule {
 
     /// Whether a directory found while walking matches this artifact rule.
     pub fn matches_artifact(&self, name: &str, path: &Path, parent: &[String], children: &[String]) -> bool {
+        if !self.artifact_name_matches(name) { return false; }
         let context = self.param_str("grandparent_file").map_or(true, |file| {
             is_single_name(&file) && path.parent().filter(|p| {
                 std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())

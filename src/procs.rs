@@ -564,20 +564,20 @@ pub fn build_touches(p: &Proc, item: &Path, checkout: Option<&Path>, scope: Opti
         return true;
     }
     if p.pins(s.rule) {
-        return false;
+        return s.rule == "swift.build-output" && item.parent().is_some_and(|parent| p.names(parent));
     }
     if s.isolated {
-        return near(p, item, k);
+        return near(p, item, k, s.rule);
     }
     true
 }
 
-fn near(p: &Proc, item: &Path, checkout: &Path) -> bool {
+fn near(p: &Proc, item: &Path, checkout: &Path, rule: &str) -> bool {
     if !item.starts_with(checkout) {
         // Outside the checkout but attributed to it: no folders to compare.
         return true;
     }
-    let parent = item.parent().unwrap_or(item);
+    let parent = item.parent().and_then(|p| if rule == "swift.build-output" { p.parent() } else { Some(p) }).unwrap_or(item);
     p.dirs.iter().filter(|d| d.starts_with(checkout)).any(|d| d.starts_with(parent) || item.starts_with(d))
 }
 
@@ -926,6 +926,20 @@ mod tests {
         assert!(touches(&bare, "/r/ios/Pods", None));
         // Unknown arguments: no scoping even for its own output.
         assert!(touches(&bare, "/r/.dd-x", Some(&dd())));
+    }
+
+    #[test]
+    fn swiftpm_output_guard_matches_parent_from_subdirectory() {
+        let output = Scope { rule: "swift.build-output", ..swift() };
+        for args in [vec!["swift-build"], vec!["swift-build", "--package-path", "/r/apple/Kit"], vec!["swift-build", "--scratch-path", "/r/apple/Kit/.build"]] {
+            let p = proc_("swift-build", "/r/apple/Kit/Sources/Foo", &args);
+            assert!(touches(&p, "/r/apple/Kit/.build", Some(&swift())));
+            for child in ["out", "arm64-apple-macosx"] {
+                assert!(touches(&p, &format!("/r/apple/Kit/.build/{child}"), Some(&output)), "{args:?} {child}");
+            }
+        }
+        let p = proc_("swift-build", "/r/apple/Kit/Sources/Foo", &["swift-build", "--scratch-path", "/r/elsewhere"]);
+        assert!(!touches(&p, "/r/apple/Kit/.build/out", Some(&output)));
     }
 
     #[test]

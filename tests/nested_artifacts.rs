@@ -56,6 +56,9 @@ fn artifacts_below_generic_locations_are_their_own_items() {
         std::fs::create_dir_all(d).unwrap();
     }
     std::fs::write(cache.join("history.jsonl"), vec![b'x'; 2000]).unwrap();
+    std::fs::write(cache.join("Cargo.toml"), "[package]\nname = 'fixture'\nversion = '0.1.0'\n").unwrap();
+    std::fs::create_dir_all(cache.join("target/debug")).unwrap();
+    std::fs::write(cache.join("target/debug/data"), vec![1; 100_000]).unwrap();
     // One per worktree: a live one (info.plist), one whose worktree is gone (only the PIF
     // cache says where it came from), and one that says nothing.
     derived_data(&dd.join("aaaa1111-ios"), Some(&live), None);
@@ -90,7 +93,11 @@ fn artifacts_below_generic_locations_are_their_own_items() {
     std::env::set_var("POO_HOME", base.join("poo"));
 
     let cfg = Config::load().unwrap();
-    let cat = catalog::load(&cfg);
+    let mut cat = catalog::load(&cfg);
+    // Only fixture-rooted path rules may run; other core rules include system locations.
+    cat.rules.retain(|r| r.kind != RuleKind::Path || matches!(r.id.as_str(), "system.xdg-cache" | "junk.temp"));
+    let rule = cat.rules.iter_mut().find(|r| r.id == "system.xdg-cache").unwrap();
+    rule.params.insert("artifacts_below_rules".into(), toml::Value::Array(vec![toml::Value::String("xcode.custom-derived-data".into()), toml::Value::String("hint.folder".into())]));
     assert!(cat.errors.is_empty(), "{:?}", cat.errors);
     let opts = ScanOptions { roots: Some(vec![base.join("root")]), no_providers: true, ..Default::default() };
     let report = scan::scan(&cfg, &cat, &opts);
@@ -105,8 +112,9 @@ fn artifacts_below_generic_locations_are_their_own_items() {
     }
     let parent = at(&cache).unwrap_or_else(|| panic!("no item for the cache folder:\n{}", dump()));
     assert_eq!(parent.rule, "system.xdg-cache");
-    // It keeps history.jsonl and the checkout's folder, not the three DerivedData folders.
-    assert!(parent.bytes >= 400_000 && parent.bytes < 800_000, "children are subtracted from the parent: {}", parent.bytes);
+    // It keeps the checkout and non-allowed Rust target; recognized children are separate.
+    assert!(parent.bytes >= 500_000 && parent.bytes < 900_000, "children are subtracted from the parent: {}", parent.bytes);
+    assert!(at(&cache.join("target")).is_none(), "unlisted rule must remain in parent");
     assert!(at(&cache.join("clone/dd")).is_none(), "nothing inside a checkout:\n{}", dump());
 
     // Where each came from.

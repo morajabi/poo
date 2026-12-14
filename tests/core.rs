@@ -334,6 +334,11 @@ fn contrib_lint_and_scrub() {
     assert!(errors(ancestor("Package.swift", Some(&["Products"]))).is_empty());
     assert!(!errors(ancestor("../Package.swift", Some(&["Products"]))).is_empty());
     assert!(!errors(ancestor("Package.swift", None)).is_empty());
+    let mut named = ancestor("Package.swift", None);
+    named.params.as_mut().unwrap().insert("children_by_name".into(), toml::from_str::<toml::Value>("out = [\"Products\"]").unwrap());
+    assert!(errors(named.clone()).is_empty(), "name-specific proof is sufficient");
+    named.params.as_mut().unwrap().insert("children_by_name".into(), toml::from_str::<toml::Value>("other = [\"Products\"]").unwrap());
+    assert!(!errors(named).is_empty(), "proof for another name is insufficient");
     assert!(errors(art(&[".acme-cache"], None, None, None)).is_empty(), "specific names need nothing else");
     let model = |tier: Option<Tier>| RuleSpec {
         id: "acme.models".into(),

@@ -54,7 +54,6 @@ impl Env {
             .env("HOME", self.dir.join("home"))
             .env("TMPDIR", self.dir.join("tmp"))
             .env("POO_HOME", self.dir.join("poo"))
-            .env("POO_ISOLATED", "1")
             .env("POO_TRACE", "1")
             .env("NO_COLOR", "1")
             .env_remove("XDG_CONFIG_HOME")
@@ -377,6 +376,21 @@ fn a_child_that_stops_being_an_item_counts_in_its_parent_again() {
 #[test]
 fn swiftpm_nested_output_updates() {
     let env = Env::new("swiftpm-output");
+    let items = |full: bool| {
+        let args: &[&str] = if full { &["scan", "--full", "--json"] } else { &["scan", "--json"] };
+        let (_, stderr) = env.poo_with(args, &[("POO_ISOLATED", "1".into())]);
+        let incremental = stderr.contains("ms  replay") && !stderr.contains("full walk:");
+        let (v, _) = env.poo_with(&["ls", "-n", "0", "--json"], &[("POO_ISOLATED", "1".into())]);
+        let root = env.root().to_string_lossy().to_string();
+        let mut m = BTreeMap::new();
+        for i in v["items"].as_array().unwrap() {
+            if let Some(rel) = i["path"].as_str().unwrap().strip_prefix(&root) {
+                let kind = i["action"]["kind"].as_str().unwrap_or("");
+                m.insert(format!("{} {}", rel, kind), i["bytes"].as_u64().unwrap() / 1_000_000);
+            }
+        }
+        (m, incremental)
+    };
     let package = env.root().join("Kit");
     let build = package.join(".build");
     std::fs::create_dir_all(&build).unwrap();
@@ -384,23 +398,32 @@ fn swiftpm_nested_output_updates() {
     write_mb(&build.join("out/Products/debug"), 2);
     std::fs::create_dir_all(build.join("arm64-apple-macosx/debug")).unwrap();
     std::fs::write(build.join("arm64-apple-macosx/debug/tiny"), "x").unwrap();
-    let _ = env.items(true);
+    std::fs::write(build.join("Cargo.toml"), "[package]\nname = 'fixture'\nversion = '0.1.0'\n").unwrap();
+    write_mb(&build.join("target/debug/blob"), 2);
+    let initial = items(true).0;
+    assert!(!initial.keys().any(|p| p.contains("/.build/target")));
+    write_mb(&build.join("target/debug/blob"), 3);
+    settle();
+    let (incremental, used_index) = items(false);
+    assert!(used_index);
+    assert!(!incremental.keys().any(|p| p.contains("/.build/target")));
+    assert_eq!(incremental, items(true).0);
     write_mb(&build.join("out/Products/debug"), 3);
     settle();
-    let (incremental, used_index) = env.items(false);
+    let (incremental, used_index) = items(false);
     assert!(used_index);
-    assert_eq!(incremental, env.items(true).0);
+    assert_eq!(incremental, items(true).0);
     std::fs::write(package.join("source.swift"), "// source").unwrap();
     settle();
-    let (incremental, used_index) = env.items(false);
+    let (incremental, used_index) = items(false);
     assert!(used_index);
-    assert_eq!(incremental, env.items(true).0);
+    assert_eq!(incremental, items(true).0);
     write_mb(&build.join("index-build/arm64-apple-macosx/bin"), 2);
     settle();
-    let (incremental, _) = env.items(false);
-    assert_eq!(incremental, env.items(true).0);
+    let (incremental, _) = items(false);
+    assert_eq!(incremental, items(true).0);
     std::fs::remove_file(package.join("Package.swift")).unwrap();
     settle();
-    let (incremental, _) = env.items(false);
-    assert_eq!(incremental, env.items(true).0);
+    let (incremental, _) = items(false);
+    assert_eq!(incremental, items(true).0);
 }

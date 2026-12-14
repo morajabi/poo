@@ -177,7 +177,12 @@ fn lint_artifact(spec: &RuleSpec, cat: &Catalog, out: &mut Vec<Finding>) {
         p.get(*key).and_then(|v| v.as_str()).is_some_and(crate::catalog::is_single_name)
     }));
     let marker = !parent.is_empty() || !parent_all.is_empty() || !path_contains.is_empty() || !children_all.is_empty() || ancestor_marker;
-    let proof = !children.is_empty() || ignored || parent_all.len() >= 2 || !path_contains.is_empty();
+    let named_proof = params.and_then(|p| p.get("children_by_name")).and_then(|v| v.as_table()).is_some_and(|layouts| {
+        generic.iter().all(|name| layouts.get(name.as_str()).and_then(|v| v.as_array()).is_some_and(|patterns| {
+            !patterns.is_empty() && patterns.iter().all(|v| v.as_str().is_some_and(|s| !s.is_empty() && globset::Glob::new(s).is_ok()))
+        }))
+    });
+    let proof = !children.is_empty() || named_proof || ignored || parent_all.len() >= 2 || !path_contains.is_empty();
     let shown = generic.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ");
     if !marker {
         out.push(f(Error, id, format!("`{}` is a generic name: add parent_any (a file next to it, like Cargo.toml) or path_contains", shown)));
