@@ -11,15 +11,16 @@ fn env_name(name: &str) -> bool {
 
 pub(crate) fn credential_name(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
-    if name.rsplit('.').next().is_some_and(|part| matches!(part, "example" | "sample" | "template" | "dist" | "defaults")) {
+    let env = env_name(&name);
+    if env && (name.ends_with(".d.ts") || name.split('.').any(|part| matches!(part, "example" | "sample" | "template" | "dist" | "defaults"))) {
         return false;
     }
-    env_name(&name)
+    env
         || matches!(
             name.as_str(),
-            "id_rsa" | "id_dsa" | "id_ecdsa" | "id_ed25519" | "key.properties" | "signing.pem" | "private.key" | "signing.key" | "service-account.json"
+            "id_rsa" | "id_dsa" | "id_ecdsa" | "id_ed25519" | "key.properties" | "signing.pem" | "service-account.json"
         )
-        || [".p12", ".pfx", ".p8", ".jks", ".keystore"].iter().any(|suffix| name.ends_with(suffix))
+        || [".p12", ".pfx", ".p8", ".jks", ".keystore", ".key"].iter().any(|suffix| name.ends_with(suffix))
 }
 
 pub(crate) fn applies(bucket: &str, tags: &[String], action: ActionKind, is_virtual: bool) -> bool {
@@ -62,7 +63,7 @@ pub(crate) fn below(dir: &Path) -> Result<bool, String> {
                 .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase())
                 .collect();
             let excluded = parts.iter().enumerate().any(|(i, part)| {
-                matches!(part.as_str(), "node_modules" | "package" | "checkouts")
+                matches!(part.as_str(), "node_modules" | "checkouts")
                     && i + 3 < parts.len()
                     && parts[i + 2..].windows(2).any(|w| matches!(w[0].as_str(), "test" | "tests") && matches!(w[1].as_str(), "data" | "fixtures"))
             });
@@ -146,14 +147,26 @@ mod tests {
             "signing.key",
             "service-account.json",
             "api.example.com.p12",
+            "release.key",
         ] {
             assert!(credential_name(name), "{name}");
         }
-        for name in [".env.example", ".env.local.template", "id_rsa.pub", "cacert.pem", "service_account.py", "other.pem"] {
+        for name in [".env.example", ".env.example.local", ".env.d.ts", ".env.local.template", "id_rsa.pub", "cacert.pem", "service_account.py", "other.pem"] {
             assert!(!credential_name(name), "{name}");
         }
         assert!(applies("xcode", &["build-output".into()], ActionKind::Delete, false));
         assert!(!applies("build", &[], ActionKind::Command, false));
+    }
+
+    #[test]
+    fn project_package_fixture_env_is_detected() {
+        let dir = std::env::temp_dir().join(format!("poo-package-regression-{}", std::process::id()));
+        let file = dir.join("package/my-project/tests/data/.env");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "synthetic").unwrap();
+        let found = below(&dir).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(found);
     }
 
     #[test]
@@ -176,32 +189,23 @@ mod tests {
             }
         }
         let _cleanup = Cleanup(dir.clone());
-        std::fs::create_dir_all(dir.join("node_modules/pkg")).unwrap();
-        let pkg = dir.join("node_modules/pkg/.env");
-        std::fs::write(&pkg, "synthetic").unwrap();
-        assert!(below(&dir).unwrap());
-        std::fs::remove_file(&pkg).unwrap();
-        std::fs::create_dir_all(dir.join("node_modules/@scope/pkg")).unwrap();
-        std::fs::write(dir.join("node_modules/@scope/pkg/.env"), "synthetic").unwrap();
-        assert!(below(&dir).unwrap());
-        std::fs::remove_file(dir.join("node_modules/@scope/pkg/.env")).unwrap();
-        std::fs::write(dir.join("node_modules/pkg/.env.production"), "synthetic").unwrap();
-        assert!(below(&dir).unwrap());
-        std::fs::remove_file(dir.join("node_modules/pkg/.env.production")).unwrap();
-        std::fs::create_dir_all(dir.join("node_modules/pkg/config")).unwrap();
-        std::fs::write(dir.join("node_modules/pkg/config/.env.production"), "synthetic").unwrap();
-        assert!(below(&dir).unwrap());
-        std::fs::remove_file(dir.join("node_modules/pkg/config/.env.production")).unwrap();
-        std::fs::write(dir.join("node_modules/.env"), "synthetic").unwrap();
-        assert!(below(&dir).unwrap());
-        std::fs::remove_file(dir.join("node_modules/.env")).unwrap();
-        std::fs::write(dir.join("node_modules/pkg/signing.pem"), "synthetic").unwrap();
-        assert!(below(&dir).unwrap());
-        std::fs::remove_file(dir.join("node_modules/pkg/signing.pem")).unwrap();
-        std::fs::create_dir(dir.join(".build")).unwrap();
-        std::fs::write(dir.join(".build/signing.pem"), "synthetic").unwrap();
-        assert!(below(&dir).unwrap());
-        std::fs::remove_file(dir.join(".build/signing.pem")).unwrap();
+        for (fixture, expected) in [
+            ("node_modules/pkg/.env", true),
+            ("node_modules/@scope/pkg/.env", true),
+            ("node_modules/pkg/.env.production", true),
+            ("node_modules/pkg/config/.env.production", true),
+            ("node_modules/.env", true),
+            ("node_modules/pkg/signing.pem", true),
+            (".build/signing.pem", true),
+            ("node_modules/pkg/.env.example", false),
+            (".build/checkouts/x/Tests/fixtures/test.p12", false),
+        ] {
+            let path = dir.join(fixture);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "synthetic").unwrap();
+            assert_eq!(below(&dir).unwrap(), expected, "{fixture}");
+            std::fs::remove_file(path).unwrap();
+        }
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink("missing", dir.join(".build/.env")).unwrap();
@@ -215,12 +219,5 @@ mod tests {
         assert!(below(&dir.join("missing")).is_err());
         std::fs::write(dir.join("build-file"), "synthetic").unwrap();
         assert!(!below(&dir.join("build-file")).unwrap());
-        for fixture in ["node_modules/pkg/.env.example", "package/foo/tests/data/test.p12", ".build/checkouts/x/Tests/fixtures/test.p12"] {
-            let path = dir.join(fixture);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, "synthetic").unwrap();
-            assert!(!below(&dir).unwrap());
-            std::fs::remove_file(path).unwrap();
-        }
     }
 }

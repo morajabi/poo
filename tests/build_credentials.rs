@@ -44,6 +44,10 @@ fn credentials_added_after_scan_are_rechecked() {
         }
         std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
+    let late_key = target.join("release/release.key");
+    std::fs::write(&late_key, "synthetic").unwrap();
+    assert!(clean::admit(&item, &cat, &CleanOptions { mode: RiskLevel::Force, ..Default::default() }, &[]).is_err());
+    std::fs::remove_file(late_key).unwrap();
     std::fs::create_dir_all(target.join("node_modules/pkg")).unwrap();
     std::fs::write(target.join("node_modules/pkg/.env"), "synthetic").unwrap();
     for opts in [
