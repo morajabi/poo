@@ -180,10 +180,11 @@ stacks = ["swift"]
 names = [".build"]
 parent_any = ["Package.swift"]
 params.artifacts_below = 1
+params.artifacts_below_rules = ["swift.build-output"]
 cost = "rebuild"
 rebuild = "swift build / swift test"
 warm_days = 14
-description = "SwiftPM build data and downloaded dependencies. Compiler output is listed separately; checkouts, repositories, package state and build files stay here."
+description = "SwiftPM build data and downloaded dependencies. Cleaning this keeps separately listed compiler output and removes checkouts, repositories, package state and build files."
 recommend = "Large monorepos with many local packages pay this per package and per worktree."
 
 [[rule]]
@@ -195,9 +196,11 @@ kind = "artifact"
 tags = ["swift", "build-output"]
 stacks = ["swift"]
 names = ["out", "index-build", "*-*-*"]
-path_contains = ["/.build/"]
-children_any = ["Products", "Intermediates.noindex", "debug", "release", "*-*-*"]
-params.swiftpm_output = true
+children_any = ["Products", "Intermediates.noindex", "ModuleCache.noindex", "debug", "release", "*-*-*"]
+params.parent_name = ".build"
+params.grandparent_file = "Package.swift"
+params.recheck_on_change = true
+params.children_by_name = { out = ["Products", "Intermediates.noindex", "ModuleCache.noindex"], index-build = ["*-*-*"], "*-*-*" = ["debug", "release"] }
 cost = "rebuild"
 rebuild = "swift build / swift test (no download needed)"
 warm_days = 14

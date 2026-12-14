@@ -101,7 +101,11 @@ action = "delete"          # delete | trash | command
   each matched folder for folders an artifact rule recognises (DerivedData a tool keeps per worktree in
   `~/.cache/<tool>`): each becomes its own item, with its own tier and running-build check,
   and the matched folder keeps the rest. An `each` child that is itself an artifact takes that rule.
-  Checkouts are not searched.
+  Checkouts are not searched. `params.artifacts_below_rules` optionally limits discovery to
+  the listed rule IDs. `params.parent_name` and `params.grandparent_file` require a real
+  parent directory of that name and a file in its parent. `params.children_by_name` maps
+  name globs to lists of child globs, at least one of which must match for that name.
+  `params.recheck_on_change = true` rechecks an indexed artifact when its path changes.
 - `provider` asks a provider for items. Built-in providers: `git-worktrees`,
   `git-ignored`, `xcode-derived-data`, `simulator-devices`, `simulator-runtimes`,
   `docker`, `homebrew`, `versions`, `exec`. Providers take parameters under `params`.

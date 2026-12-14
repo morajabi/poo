@@ -326,6 +326,14 @@ fn contrib_lint_and_scrub() {
     assert!(!errors(art(&["build"], None, None, None)).is_empty(), "bare generic name");
     assert!(!errors(art(&["build"], Some(&["acme.json"]), None, None)).is_empty(), "marker but no proof");
     assert!(errors(art(&["build"], Some(&["acme.json"]), None, Some(true))).is_empty());
+    let ancestor = |file: &str, children: Option<&[&str]>| {
+        let mut spec = art(&["out"], None, children, None);
+        spec.params = Some([(String::from("parent_name"), toml::Value::String(".build".into())), (String::from("grandparent_file"), toml::Value::String(file.into()))].into_iter().collect());
+        spec
+    };
+    assert!(errors(ancestor("Package.swift", Some(&["Products"]))).is_empty());
+    assert!(!errors(ancestor("../Package.swift", Some(&["Products"]))).is_empty());
+    assert!(!errors(ancestor("Package.swift", None)).is_empty());
     assert!(errors(art(&[".acme-cache"], None, None, None)).is_empty(), "specific names need nothing else");
     let model = |tier: Option<Tier>| RuleSpec {
         id: "acme.models".into(),

@@ -310,13 +310,11 @@ impl<'a> Walker<'a> {
     fn add_artifact(&self, entry: &Entry, rule: &Rule, proj: &Option<Arc<ProjCtx>>, dev: u64) {
         let depth = depth_of(rule);
         let entries = read_entries(&entry.path);
-        let rules: Vec<&Rule> = self
-            .rules
-            .iter()
-            .copied()
-            .filter(|r| !r.ignored && (rule.id != "swift.build" || r.id == "swift.build-output"))
-            .collect();
         let below = if depth > 0 {
+            let allowed = rule.param_list("artifacts_below_rules");
+            let rules: Vec<&Rule> = self.rules.iter().copied()
+                .filter(|r| !r.ignored && (allowed.is_empty() || allowed.contains(&r.id)))
+                .collect();
             artifacts_below(&entries, &rules, depth, dev)
         } else {
             vec![]
@@ -2678,7 +2676,7 @@ pub fn scan_incremental(cfg: &Config, cat: &Catalog, opts: &ScanOptions) -> Opti
         .filter(|r| r.kind == RuleKind::Artifact && !r.ignored)
         .collect();
     for raw in &raws {
-        if raw.rule == "swift.build-output"
+        if cat.rule(&raw.rule).is_some_and(|r| r.params.get("recheck_on_change").and_then(|v| v.as_bool()) == Some(true))
             && changed
                 .iter()
                 .any(|c| raw.path.starts_with(c) || c.starts_with(&raw.path))
@@ -2706,10 +2704,11 @@ pub fn scan_incremental(cfg: &Config, cat: &Catalog, opts: &ScanOptions) -> Opti
         let Some(dev) = crate::fsutil::dev_of(&raw.path) else {
             continue;
         };
+        let allowed = rule.param_list("artifacts_below_rules");
         let nested_rules: Vec<&Rule> = artifacts
             .iter()
             .copied()
-            .filter(|r| rule.id != "swift.build" || r.id == "swift.build-output")
+            .filter(|r| allowed.is_empty() || allowed.contains(&r.id))
             .collect();
         if artifacts_below(
             &read_entries_lite(&raw.path),

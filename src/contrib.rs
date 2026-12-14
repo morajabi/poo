@@ -172,7 +172,11 @@ fn lint_artifact(spec: &RuleSpec, cat: &Catalog, out: &mut Vec<Finding>) {
         return;
     }
     // children_all is a fingerprint (pyvenv.cfg, CMakeCache.txt) and counts as a marker too.
-    let marker = !parent.is_empty() || !parent_all.is_empty() || !path_contains.is_empty() || !children_all.is_empty();
+    let params = spec.params.as_ref().or_else(|| base.map(|r| &r.params));
+    let ancestor_marker = params.is_some_and(|p| ["parent_name", "grandparent_file"].iter().all(|key| {
+        p.get(*key).and_then(|v| v.as_str()).is_some_and(crate::catalog::is_single_name)
+    }));
+    let marker = !parent.is_empty() || !parent_all.is_empty() || !path_contains.is_empty() || !children_all.is_empty() || ancestor_marker;
     let proof = !children.is_empty() || ignored || parent_all.len() >= 2 || !path_contains.is_empty();
     let shown = generic.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ");
     if !marker {
@@ -284,33 +288,18 @@ pub fn read_fixtures(dir: &Path) -> Result<Vec<(String, Fixture)>> {
 pub fn fixture_matches(rule: &Rule, fx: &Fixture) -> bool {
     if !fx.files.is_empty() {
         // Content checks read real files: build the folder in a temp dir.
-        let base = std::env::temp_dir().join(format!(
-            "poo-fixture-{}-{}",
-            std::process::id(),
-            crate::util::short_hash(&format!("{:?}", fx))
-        ));
+        let base = std::env::temp_dir().join(format!("poo-fixture-{}-{}", std::process::id(), crate::util::short_hash(&format!("{:?}", fx))));
         let dir = base.join(&fx.name);
         let ok = std::fs::create_dir_all(&dir).is_ok()
-            && fx
-                .files
-                .iter()
-                .all(|(n, t)| std::fs::write(dir.join(n), t).is_ok())
+            && fx.files.iter().all(|(n, t)| std::fs::write(dir.join(n), t).is_ok())
             && rule.matches_artifact(&fx.name, &dir, &fx.parent, &fx.children);
         let _ = std::fs::remove_dir_all(&base);
         return ok;
     }
-    let path = fx
-        .path
-        .clone()
-        .unwrap_or_else(|| format!("/x/project/{}", fx.name));
-    if rule.params.get("swiftpm_output").and_then(|v| v.as_bool()) == Some(true) {
-        return rule.matches_artifact_with_context(
-            &fx.name,
-            Path::new(&path),
-            &fx.parent,
-            &fx.children,
-            fx.parent.iter().any(|n| n == "Package.swift"),
-        );
+    let path = fx.path.clone().unwrap_or_else(|| format!("/x/project/{}", fx.name));
+    if let Some(file) = rule.param_str("grandparent_file") {
+        let context = crate::catalog::is_single_name(&file) && fx.parent.iter().any(|n| n == &file);
+        return rule.matches_artifact_with_context(&fx.name, Path::new(&path), &fx.parent, &fx.children, context);
     }
     rule.matches_artifact(&fx.name, Path::new(&path), &fx.parent, &fx.children)
 }

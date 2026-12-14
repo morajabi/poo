@@ -71,8 +71,22 @@ fn swiftpm_output_choices_are_safe() {
     let selected = ops::resolve_ids(&report, &[parent.id.clone()]).unwrap();
     assert_eq!(clean::clean(&selected, &cat, &force).results[0].status, "cleaned");
     assert!(build.join("arm64-apple-macosx").exists() && build.join("index-build").exists());
+    assert!(!build.join("checkouts").exists() && !build.join("repositories").exists());
     let selected = ops::resolve_ids(&report, &[items.iter().find(|i| i.path == build.join("arm64-apple-macosx").to_string_lossy()).unwrap().id.clone()]).unwrap();
     assert_eq!(clean::clean(&selected, &cat, &force).results[0].status, "cleaned");
+    // A partially retained default build still offers its module cache separately.
+    let partial = base.join("home/projects/Partial");
+    std::fs::create_dir_all(partial.join(".build/out/ModuleCache.noindex")).unwrap();
+    std::fs::create_dir_all(partial.join(".build/checkouts")).unwrap();
+    std::fs::write(partial.join("Package.swift"), "// package").unwrap();
+    std::fs::write(partial.join(".build/out/ModuleCache.noindex/cache"), vec![1; 100_000]).unwrap();
+    std::fs::create_dir_all(partial.join(".build/unrelated-folder-name/unrelated-child-name")).unwrap();
+    let partial_report = scan::scan(&cfg, &cat, &opts);
+    assert!(!partial_report.items.iter().any(|i| i.path == partial.join(".build/unrelated-folder-name").to_string_lossy()));
+    let partial_item = partial_report.items.iter().find(|i| i.path == partial.join(".build/out").to_string_lossy()).expect("partial output is selectable");
+    let selected = ops::resolve_ids(&partial_report, &[partial_item.id.clone()]).unwrap();
+    assert_eq!(clean::clean(&selected, &cat, &force).results[0].status, "cleaned");
+    assert!(partial.join(".build/checkouts").exists());
     // Selecting both removes both portions and reports their disjoint sizes once.
     let another = base.join("home/projects/Second");
     std::fs::create_dir_all(another.join(".build/out/Products")).unwrap();
