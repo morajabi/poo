@@ -132,8 +132,9 @@ Schedules and the low-disk guard stop at `idle` by default. Nothing automatic ev
 - Before removing a worktree, poo checks for open files in the checkout and its Git directory.
   If a visible process holds a file open, poo skips the worktree. Close the file and retry.
   Files held by inaccessible processes may not be visible. If the check fails, poo skips the
-  worktree. It checks the time between operations and stops after 10 seconds, but an individual
-  operation may take longer.
+  worktree in every mode. A second check before stashing is a snapshot and cannot see files
+  opened afterward. Each check measures time between operations and stops after 10 seconds,
+  but an individual operation may take longer.
 - Folders git ignores in a project that no rule explains are shown, never cleaned.
 - poo skips projects with a running build or agent, never deletes through a symlink or
   outside your home and temp folders, and never touches `.ssh`, Keychains or iCloud Drive.

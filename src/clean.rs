@@ -819,6 +819,21 @@ fn unreachable_head(item: &Item) -> Result<Option<String>, String> {
     Ok((!git::reachable(Path::new(repo), &head)).then_some(head))
 }
 
+const WORKTREE_SKIP_TELEMETRY: &str = "worktree safety check skipped";
+
+fn skip_telemetry_reason(worktree: bool, reason: &str) -> &str {
+    if worktree { WORKTREE_SKIP_TELEMETRY } else { reason }
+}
+
+#[cfg(test)]
+#[test]
+fn worktree_skip_telemetry_omits_holder_details() {
+    let reason = "private-process (pid 9123) has could not tell-private-filename open; close it and retry";
+    assert!(reason.contains("could not tell"));
+    assert_eq!(skip_telemetry_reason(true, reason), WORKTREE_SKIP_TELEMETRY);
+    assert_eq!(skip_telemetry_reason(false, reason), reason);
+}
+
 const OPEN_FILES_SKIP: &str = "open-files-skip: ";
 
 fn open_files_admit(item: &Item) -> Result<(), String> {
@@ -831,7 +846,7 @@ fn open_files_admit(item: &Item) -> Result<(), String> {
         Ok(roots) => roots,
         Err(e) => {
             if item.repo.as_deref().is_some_and(|repo| registered_worktree(repo, wt).is_none()) {
-                return Err(format!("could not tell whether another process has files open here (no readable checkout or Git directory: {e}); git no longer lists this folder as a worktree of its repository; left it"));
+                return Err(format!("could not tell whether another process has files open here (no readable checkout or Git directory: {e}); git no longer lists this folder as a worktree of its repository, or its registration could not be checked; left it"));
             }
             return Err(format!("could not tell whether another process has files open here (no readable checkout or Git directory: {e}); skipped to be safe"));
         }
@@ -1558,7 +1573,7 @@ pub fn clean_with(items: &[Item], cat: &Catalog, opts: &CleanOptions, progress: 
             Err(e) => {
                 if !opts.dry_run && (e.contains("could not tell") || procs_unknown) {
                     log_skip(item, &opts.actor, opts.mode, &e);
-                    crate::telemetry::clean_skipped(item, &e, opts);
+                    crate::telemetry::clean_skipped(item, skip_telemetry_reason(item.action.kind == ActionKind::WorktreeRemove, &e), opts);
                 }
                 res.reason = Some(e);
                 results.push(res);
@@ -1611,7 +1626,7 @@ pub fn clean_with(items: &[Item], cat: &Catalog, opts: &CleanOptions, progress: 
             Err(e) if e.starts_with(OPEN_FILES_SKIP) => {
                 let why = e.trim_start_matches(OPEN_FILES_SKIP).to_string();
                 log_skip(item, &opts.actor, opts.mode, &why);
-                crate::telemetry::clean_skipped(item, &why, opts);
+                crate::telemetry::clean_skipped(item, WORKTREE_SKIP_TELEMETRY, opts);
                 res.bytes = 0;
                 res.reason = Some(why);
             }
