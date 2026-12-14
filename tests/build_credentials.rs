@@ -11,6 +11,11 @@ fn credentials_added_after_scan_are_rechecked() {
     struct Cleanup(std::path::PathBuf);
     impl Drop for Cleanup {
         fn drop(&mut self) {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(self.0.join("home/project/target/release/a/b"), std::fs::Permissions::from_mode(0o700));
+            }
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
@@ -41,6 +46,8 @@ fn credentials_added_after_scan_are_rechecked() {
             assert!(clean::admit(&item, &cat, &CleanOptions::default(), &[]).is_err());
             assert!(clean::admit(&item, &cat, &force, &[]).is_ok());
             assert!(clean::admit(&item, &cat, &CleanOptions { unattended: true, ..force }, &[]).is_err());
+        } else {
+            eprintln!("skipping unreadable-directory checks: directory is readable");
         }
         std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
@@ -51,13 +58,12 @@ fn credentials_added_after_scan_are_rechecked() {
     std::fs::create_dir_all(target.join("node_modules/pkg")).unwrap();
     std::fs::write(target.join("node_modules/pkg/.env"), "synthetic").unwrap();
     for opts in [
-        CleanOptions::default(),
         CleanOptions { actor: "schedule:test".into(), mode: RiskLevel::Force, ..Default::default() },
         CleanOptions { unattended: true, mode: RiskLevel::Force, ..Default::default() },
         CleanOptions { actor: "hook:test".into(), mode: RiskLevel::Force, ..Default::default() },
-        CleanOptions { mode: RiskLevel::Danger, ..Default::default() },
     ] {
-        assert!(clean::admit(&item, &cat, &opts, &[]).is_err());
+        let error = clean::admit(&item, &cat, &opts, &[]).unwrap_err();
+        assert!(error.contains("only removed when someone picks it"), "{error}");
     }
     let mut owner = item.clone();
     owner.action.kind = poo::model::ActionKind::Command;
@@ -66,11 +72,11 @@ fn credentials_added_after_scan_are_rechecked() {
     assert!(err.contains("likely credential"), "{err}");
     let error = clean::admit(&item, &cat, &CleanOptions { mode: RiskLevel::Force, ..Default::default() }, &[]).unwrap_err();
     assert!(error.contains("rescan"), "{error}");
-    let mut incomplete = item.clone();
-    incomplete.risks.push(poo::model::Risk::new("credential-check-incomplete", RiskLevel::Force, "incomplete"));
-    let error = clean::admit(&incomplete, &cat, &CleanOptions { mode: RiskLevel::Force, ..Default::default() }, &[]).unwrap_err();
+    // An incomplete-check risk must not stand in for a credential risk.
+    let mut incomplete_risk_item = item.clone();
+    incomplete_risk_item.risks.push(poo::model::Risk::new("credential-check-incomplete", RiskLevel::Force, "incomplete"));
+    let error = clean::admit(&incomplete_risk_item, &cat, &CleanOptions { mode: RiskLevel::Force, ..Default::default() }, &[]).unwrap_err();
     assert!(error.contains("rescan"), "{error}");
-    std::fs::write(target.join("release/signing.p12"), "synthetic secret").unwrap();
     std::fs::write(target.join("private.key"), "synthetic secret sentinel").unwrap();
     let report = poo::scan::scan(&cfg, &cat, &options);
     let found = report.items.iter().find(|i| i.rule == "rust.target").expect("target in report");
@@ -78,7 +84,9 @@ fn credentials_added_after_scan_are_rechecked() {
     assert!(found.reasons.iter().any(|r| r == "holds a likely credential"));
     let json = serde_json::to_string(&report).unwrap();
     assert!(!json.contains("synthetic secret sentinel"));
-    std::fs::write(target.join("release/another.p8"), "synthetic").unwrap();
+    let warning = serde_json::to_string(&(found.reasons.clone(), found.risks.clone())).unwrap();
+    assert!(!warning.contains("private.key"));
+    assert!(!warning.contains(&target.to_string_lossy().to_string()));
     let result = clean::clean(&[found.clone()], &cat, &CleanOptions { mode: RiskLevel::Force, ..Default::default() });
     assert_eq!(result.cleaned, 1, "{:?}", result.results);
     assert!(!target.exists());

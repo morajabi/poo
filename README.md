@@ -118,8 +118,8 @@ Homebrew.
 | protected | data, Docker volumes, projects you protected | never |
 
 Build outputs are checked by name without reading file contents, so other credential names may be
-missed. Names ending in `example`, `sample`, `template`, `dist`, or `defaults` are excluded, as is
-test data in labelled test/data or test/fixtures directories inside dependency checkouts. An
+missed. `.env` names with a dot-separated `example`, `sample`, `template`, `dist`, or `defaults`
+segment, and `.env.d.ts` names, are excluded, as is test data in labelled test/data or test/fixtures directories inside dependency checkouts. An
 incomplete check or mount boundary receives review. If a previously unflagged build first shows a
 credential during cleaning, rescan it before forcing a clean; an already flagged folder can be forced
 without tracking individual files.
