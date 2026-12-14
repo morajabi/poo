@@ -131,7 +131,8 @@ Schedules and the low-disk guard stop at `idle` by default. Nothing automatic ev
   is gone, `poo backups restore <id> --to <folder>` puts its files into the recreated checkout.
 - Before removing a worktree, poo checks for open files in the checkout and its Git directory
   from processes it can inspect. Files held by inaccessible processes may not be visible.
-  If the check fails, poo skips it unless an attended danger clean accepts the warning.
+  If the check fails, poo skips it. The check has a 10-second cooperative budget: it checks
+  the time between process and file operations, which can themselves take longer.
 - Folders git ignores in a project that no rule explains are shown, never cleaned.
 - poo skips projects with a running build or agent, never deletes through a symlink or
   outside your home and temp folders, and never touches `.ssh`, Keychains or iCloud Drive.

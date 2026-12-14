@@ -603,18 +603,21 @@ fn check_deadline(deadline: std::time::Instant) -> Result<(), String> {
 pub fn open_inside(roots: &[PathBuf], timeout: std::time::Duration) -> Result<Option<OpenFile>, String> {
     let deadline = std::time::Instant::now() + timeout;
     check_deadline(deadline)?;
-    // Our own fd list is a canary for restrictions that would otherwise hide every holder.
+    // A failed self-list reveals some systemic restrictions, but cannot prove access to other processes.
     fd_paths(std::process::id() as i32, deadline, true)?;
     for pid in open_pids(deadline)? {
         check_deadline(deadline)?;
         if pid <= 0 || pid == std::process::id() as i32 { continue; }
-        for path in fd_paths(pid, deadline, false)? {
+        let paths = fd_paths(pid, deadline, false)?;
+        check_deadline(deadline)?;
+        for path in paths {
             check_deadline(deadline)?;
             if roots.iter().any(|root| path.starts_with(root)) {
                 return Ok(Some(OpenFile { pid, name: process_name(pid), path }));
             }
         }
     }
+    check_deadline(deadline)?;
     Ok(None)
 }
 
@@ -680,8 +683,6 @@ fn fd_paths(pid: i32, deadline: std::time::Instant, own: bool) -> Result<Vec<Pat
         if n <= 0 {
             let e = std::io::Error::last_os_error();
             if ignorable_fd_error(&e) && !own { continue; }
-            // Even our descriptors can close while the list is being read.
-            if matches!(e.raw_os_error(), Some(libc::EBADF | libc::ENOENT | libc::ESRCH)) { continue; }
             return Err(format!("cannot inspect fd {} of pid {pid}: {e}", fd.proc_fd));
         }
         if (n as usize) < buf.len() { return Err(format!("short vnode path for pid {pid} fd {}", fd.proc_fd)); }
@@ -722,7 +723,11 @@ fn fd_paths(pid: i32, deadline: std::time::Instant, own: bool) -> Result<Vec<Pat
     let mut paths = vec![];
     for entry in entries {
         check_deadline(deadline)?;
-        let entry = entry.map_err(|e| format!("cannot list files for pid {pid}: {e}"))?;
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(e) if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ESRCH)) => return Ok(vec![]),
+            Err(e) => return Err(format!("cannot list files for pid {pid}: {e}")),
+        };
         match std::fs::read_link(entry.path()) {
             Ok(path) => paths.push(path),
             Err(e) if ignorable_fd_error(&e) => continue,

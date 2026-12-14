@@ -4,9 +4,10 @@
 use poo::{catalog, clean::{self, CleanOptions}, config::Config, model::*};
 use std::{path::Path, process::{Child, Command, Stdio}, time::{Duration, Instant}};
 
-fn git(dir: &Path, args: &[&str]) {
+fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=main", "-c", "commit.gpgsign=false"]).args(args).current_dir(dir).output().unwrap();
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 fn item(wt: &Path, repo: &Path) -> Item {
     serde_json::from_value(serde_json::json!({
@@ -83,10 +84,14 @@ fn live_descriptors_block_all_clean_modes() {
         assert_eq!(result.results[0].status, "cleaned", "{:?}", result.results[0]);
         assert!(!wt.exists());
     }
-    // Start a holder after admission, while git checks for a detached HEAD during removal.
+    // Start a holder after admission, while git checks dirty work during removal.
     // The wrapper waits for the fixture's child, making the late recheck deterministic.
     let wt = home.join("dev/late");
     git(&repo, &["worktree", "add", "-q", "--detach", &wt.to_string_lossy()]);
+    std::fs::write(wt.join("a.txt"), "USER EDIT").unwrap();
+    let stash_before = git(&repo, &["stash", "list"]);
+    let branches_before = git(&repo, &["for-each-ref", "refs/heads/poo/"]);
+    let force = CleanOptions { mode: RiskLevel::Force, ..standard.clone() };
     let bin = base.join("bin");
     std::fs::create_dir(&bin).unwrap();
     let real_git = Command::new("which").arg("git").output().unwrap();
@@ -97,7 +102,7 @@ fn live_descriptors_block_all_clean_modes() {
 "$POO_TEST_GIT" "$@"
 status=$?
 case "$*" in
-  *"symbolic-ref -q HEAD"*)
+  *"status --porcelain -z"*)
     : > "$POO_TEST_SIGNAL"
     n=0
     while [ ! -f "$POO_TEST_READY" ] && [ "$n" -lt 100 ]; do /bin/sleep 0.05; n=$((n + 1)); done
@@ -126,21 +131,23 @@ exit "$status"
         std::fs::write(ready, "ready").unwrap();
         h
     });
-    let result = clean::clean(&[item(&wt, &repo)], &cat, &standard);
+    let result = clean::clean(&[item(&wt, &repo)], &cat, &force);
     let h = thread.join().unwrap();
     std::env::set_var("PATH", old_path);
     let r = &result.results[0];
     assert_eq!(r.status, "skipped", "{r:?}");
     assert!(r.reason.as_deref().unwrap_or("").contains(&h.0.id().to_string()), "{r:?}");
-    assert!(wt.join("a.txt").exists());
+    assert_eq!(std::fs::read_to_string(wt.join("a.txt")).unwrap(), "USER EDIT");
+    assert_eq!(git(&repo, &["stash", "list"]), stash_before);
+    assert_eq!(git(&repo, &["for-each-ref", "refs/heads/poo/"]), branches_before);
     drop(h);
-    let result = clean::clean(&[item(&wt, &repo)], &cat, &standard);
+    let result = clean::clean(&[item(&wt, &repo)], &cat, &force);
     assert_eq!(result.results[0].status, "cleaned", "{:?}", result.results[0]);
 
     let wt = home.join("dev/broken");
     git(&repo, &["worktree", "add", "-q", "--detach", &wt.to_string_lossy()]);
     std::fs::write(wt.join(".git"), "gitdir: /missing-gitdir-for-poo-test\n").unwrap();
-    for mode in [RiskLevel::Standard, RiskLevel::Force] {
+    for mode in [RiskLevel::Standard, RiskLevel::Force, RiskLevel::Danger] {
         let result = clean::clean(&[item(&wt, &repo)], &cat, &CleanOptions { mode, ..standard.clone() });
         assert_eq!(result.results[0].status, "skipped", "{:?}", result.results[0]);
         assert!(result.results[0].reason.as_deref().unwrap_or("").contains("could not tell"), "{:?}", result.results[0]);
