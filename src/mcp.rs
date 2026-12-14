@@ -732,12 +732,15 @@ pub fn serve() -> Result<()> {
 mod secret_mcp_tests {
     use super::*;
     #[test]
-    fn secret_mcp_refuses_restore_and_hides_values() {
-        if crate::isolated_secret_test("mcp::secret_mcp_tests::secret_mcp_refuses_restore_and_hides_values") { return; }
+    fn secret_mcp_lists_and_refuses_restore() {
+        if crate::isolated_secret_test("mcp::secret_mcp_tests::secret_mcp_lists_and_refuses_restore") { return; }
         let mut ctx = Ctx::load().unwrap();
         crate::backup::record(crate::backup::Backup { id: "fixture".into(), at: 1, kind: "secret".into(), label: "fixture".into(), source: "fixture".into(), item: None, file: Some(".env".into()), path: None, repo: None, r#ref: Some("keychain:bad#foreign".into()), files: 1, bytes: 0, exists: false }).unwrap();
         let list = call(&mut ctx, "backups", &json!({"action":"list"})).unwrap();
         assert_eq!(list["backups"][0]["exists"], false);
-        assert!(call(&mut ctx, "backups", &json!({"action":"restore", "id":"fixture", "to":"/tmp/unused"})).is_err());
+        let error = call(&mut ctx, "backups", &json!({"action":"restore", "id":"fixture", "to":"/tmp/unused"})).unwrap_err().to_string();
+        assert!(error.contains("secrets restore only with --to"), "{error}");
+        let missing = call(&mut ctx, "backups", &json!({"action":"restore", "id":"missing"})).unwrap_err().to_string();
+        assert!(missing.contains("no backup `missing`"), "{missing}");
     }
 }

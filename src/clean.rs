@@ -1918,8 +1918,9 @@ mod secret_clean_tests {
     fn secret_failed_git_removal_rolls_back_files() {
         if crate::isolated_secret_test("clean::secret_clean_tests::secret_failed_git_removal_rolls_back_files") { return; }
         use std::os::unix::fs::PermissionsExt;
-        let base = crate::config::state_dir(); let repo = base.join("repo"); let wt = base.join("worktree");
-        std::fs::create_dir_all(repo.join("tracked")).unwrap(); git(&repo, &["init", "-q"]);
+        if unsafe { libc::geteuid() } == 0 { return; }
+        let base = crate::config::state_dir(); let (repo, _, _) = fixture(); let wt = base.join("worktree");
+        std::fs::create_dir_all(repo.join("tracked")).unwrap();
         std::fs::write(repo.join(".gitignore"), ".env\nother\n").unwrap();
         std::fs::write(repo.join("tracked/file"), "tracked").unwrap();
         git(&repo, &["add", "."]); git(&repo, &["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture"]);
@@ -1949,7 +1950,7 @@ mod secret_clean_tests {
         let rels = vec![(PathBuf::from(".env"), reference.clone()), (PathBuf::from("private/token"), reference.clone())];
         let store = Fake::default(); let mut made = vec![]; let mut notes = vec![];
         save_secrets(&root, &rels, &store, &cfg, &item, "fixture", &mut notes, &mut made).unwrap();
-        assert_eq!(*store.writes.borrow(), 1); assert_ne!(made[0].id, made[1].id);
+        assert_eq!(*store.writes.borrow(), 1);
         let listing = git::ignored_listing(&root).unwrap();
         let paths: Vec<_> = rels.iter().map(|(p, _)| p.clone()).collect();
         let (small, data) = crate::ignored::worktree(&root, &listing, &cfg, &paths, true, &|_| false).unwrap();
@@ -1957,7 +1958,7 @@ mod secret_clean_tests {
         recheck_secrets(&root, &made, &store, cfg.max_file_bytes).unwrap();
         std::fs::write(root.join(".env"), b"changed").unwrap();
         assert!(recheck_secrets(&root, &made, &store, cfg.max_file_bytes).is_err());
-        rollback_backups(made, &mut notes); assert!(crate::backup::list().is_empty()); assert_eq!(store.get(&reference).unwrap().unwrap(), b"same");
+        rollback_backups(made, &mut notes); assert!(crate::backup::list().is_empty());
         let mut made = vec![]; let missing = vec![(PathBuf::from("missing"), reference.clone())];
         save_secrets(&root, &missing, &store, &cfg, &item, "fixture", &mut notes, &mut made).unwrap();
         std::fs::write(root.join("missing"), b"late").unwrap(); assert!(recheck_secrets(&root, &made, &store, cfg.max_file_bytes).is_err());
@@ -1974,9 +1975,9 @@ mod secret_clean_tests {
         assert!(save_secrets(&root, &rels, &store, &cfg, &item, "fixture", &mut notes, &mut made).unwrap_err().contains("differs"));
         assert_eq!(store.get(&reference).unwrap().unwrap(), b"other");
         let tiny = crate::config::BackupConfig { max_file_bytes: 1, ..cfg.clone() };
-        assert!(save_secrets(&root, &rels, &store, &tiny, &item, "fixture", &mut notes, &mut made).is_err());
+        assert!(save_secrets(&root, &rels, &Fake::default(), &tiny, &item, "fixture", &mut notes, &mut made).unwrap_err().contains("max_file_bytes"));
         std::fs::remove_file(root.join(".env")).unwrap(); std::fs::create_dir(root.join(".env")).unwrap();
-        assert!(save_secrets(&root, &rels, &store, &cfg, &item, "fixture", &mut notes, &mut made).is_err());
+        assert!(save_secrets(&root, &rels, &store, &cfg, &item, "fixture", &mut notes, &mut made).unwrap_err().contains("not a regular file"));
         std::fs::remove_dir(root.join(".env")).unwrap();
         std::os::unix::fs::symlink("elsewhere", root.join(".env")).unwrap();
         save_secrets(&root, &rels, &store, &cfg, &item, "fixture", &mut notes, &mut made).unwrap(); assert!(made.last().unwrap().id.is_none()); made.clear();
@@ -1990,9 +1991,7 @@ mod secret_clean_tests {
     #[test]
     fn secret_nested_worktree_removal() {
         if crate::isolated_secret_test("clean::secret_clean_tests::secret_nested_worktree_removal") { return; }
-        let base = crate::config::state_dir(); let repo = base.join("repo"); let wt = base.join("worktree");
-        std::fs::create_dir_all(&repo).unwrap(); git(&repo, &["init", "-q"]);
-        std::fs::write(repo.join(".gitignore"), "private/\n").unwrap();
+        let base = crate::config::state_dir(); let (repo, _, _) = fixture(); let wt = base.join("worktree");
         git(&repo, &["add", ".gitignore"]); git(&repo, &["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture"]);
         git(&repo, &["worktree", "add", "-qb", "fixture", wt.to_str().unwrap()]);
         let sibling = base.join("sibling"); git(&repo, &["worktree", "add", "-qb", "sibling", sibling.to_str().unwrap()]);

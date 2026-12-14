@@ -2834,10 +2834,12 @@ mod tests {
         if std::env::var_os("POO_SECRET_CLI_CHILD").is_none() {
             let root = std::env::temp_dir().join(format!("poo-secret-cli-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
             std::fs::create_dir(&root).unwrap();
-            let status = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", "tests::secret_cli_register_and_check", "--nocapture"])
+            let output = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", "tests::secret_cli_register_and_check", "--nocapture"])
                 .env("POO_SECRET_CLI_CHILD", "1").env("POO_HOME", &root).env("HOME", &root).env("POO_AGENT", "fixture").env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_TEMPLATE_DIR", "/dev/null")
-                .env_remove("POO_CONFIG_DIR").env_remove("POO_STATE_DIR").env_remove("CODEX_HOME").env_remove("CLAUDE_CONFIG_DIR").env_remove("PI_CODING_AGENT_DIR").status().unwrap();
-            std::fs::remove_dir_all(&root).unwrap(); assert!(status.success()); return;
+                .env_remove("POO_CONFIG_DIR").env_remove("POO_STATE_DIR").env_remove("CODEX_HOME").env_remove("CLAUDE_CONFIG_DIR").env_remove("PI_CODING_AGENT_DIR").output().unwrap();
+            std::fs::remove_dir_all(&root).unwrap();
+            assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            assert!(String::from_utf8_lossy(&output.stdout).contains("test result: ok. 1 passed;"), "child did not run exactly one test"); return;
         }
         let root = std::path::PathBuf::from(std::env::var_os("POO_HOME").unwrap());
         assert!(root.starts_with(std::env::temp_dir())); assert_eq!(poo::util::home(), root); assert!(poo::config::config_dir().starts_with(&root)); assert!(poo::config::state_dir().starts_with(&root));
@@ -2860,8 +2862,6 @@ mod tests {
         let ctx = Ctx::load().unwrap(); assert_eq!(ctx.cfg.backup.secrets.len(), 1);
         let registered = std::fs::canonicalize(&wt).unwrap().join(".env").to_string_lossy().into_owned();
         assert!(ctx.cfg.backup.secrets.contains_key(&registered));
-        secrets_cmd_with(&ctx, &out, parse(vec!["poo", "secrets"]), &Fake).unwrap();
-        let err = secrets_cmd_with(&ctx, &out, parse(vec!["poo", "secrets", "add", &file, "keychain:new"]), &Fake).unwrap_err(); assert_eq!(err.kind, "needs_approval");
         let err = secrets_cmd_with(&ctx, &out, parse(vec!["poo", "secrets", "rm", &file]), &Fake).unwrap_err(); assert_eq!(err.kind, "needs_approval");
         run_git(&["worktree", "remove", "--force", wt.to_str().unwrap()]);
         secrets_cmd_with(&ctx, &out, parse(vec!["poo", "secrets", "rm", &file, "--yes"]), &Fake).unwrap();

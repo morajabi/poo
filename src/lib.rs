@@ -48,13 +48,14 @@ pub(crate) fn isolated_secret_test(name: &str) -> bool {
     }
     let root = std::env::temp_dir().join(format!("poo-secret-test-{}-{}-{}", std::process::id(), crate::util::short_hash(name), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
     std::fs::create_dir(&root).unwrap();
-    let status = std::process::Command::new(std::env::current_exe().unwrap())
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", name, "--nocapture"])
         .env("POO_SECRET_TEST_CHILD", "1").env("POO_HOME", &root)
         .env("HOME", &root).env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_TEMPLATE_DIR", "/dev/null")
         .env_remove("POO_CONFIG_DIR").env_remove("POO_STATE_DIR").env_remove("CODEX_HOME").env_remove("CLAUDE_CONFIG_DIR").env_remove("PI_CODING_AGENT_DIR")
-        .status().unwrap();
+        .output().unwrap();
     std::fs::remove_dir_all(&root).unwrap();
-    assert!(status.success());
+    assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("test result: ok. 1 passed;"), "child did not run exactly one test");
     true
 }

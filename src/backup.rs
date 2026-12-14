@@ -419,7 +419,9 @@ mod secret_backup_tests {
         let first = record(b.clone()).unwrap(); let second = record(b).unwrap(); assert_ne!(first.id, second.id);
         assert!(restore_with(&first.id, None, &store).is_err());
         let dest = crate::config::state_dir().join("destination"); std::fs::create_dir_all(&dest).unwrap();
-        symlink("missing", dest.join("private")).unwrap(); assert!(restore_with(&first.id, Some(&dest), &store).is_err()); std::fs::remove_file(dest.join("private")).unwrap();
+        let outside = crate::config::state_dir().join("outside"); std::fs::create_dir_all(&outside).unwrap();
+        symlink(&outside, dest.join("private")).unwrap(); assert!(restore_with(&first.id, Some(&dest), &store).is_err());
+        assert!(!outside.join(".env").exists()); std::fs::remove_file(dest.join("private")).unwrap();
         let (message, _) = restore_with(&first.id, Some(&dest), &store).unwrap();
         assert!(message.contains("current value") && message.contains("keychain:fixture"));
         assert_eq!(std::fs::read(dest.join("private/.env")).unwrap(), b"fixture secret");
@@ -437,6 +439,7 @@ mod secret_backup_tests {
         let old = serde_json::json!({"id":"old", "at":0, "kind":"files", "label":"old", "source":"fixture"}); assert!(serde_json::from_value::<Backup>(old).is_ok());
         let cfg = crate::config::BackupConfig { auto_prune_days: 1, ..Default::default() };
         assert_eq!(enforce(&cfg).pruned.len(), 2);
-        assert_eq!(store.get(&reference).unwrap().unwrap(), b"fixture secret");
+        forged.id = "unavailable".into(); record(forged).unwrap();
+        let listed = list(); assert_eq!(listed.len(), 1); assert!(!listed[0].exists);
     }
 }
