@@ -103,7 +103,7 @@ action = "delete"          # delete | trash | command
   and the child keeps the rest. A child that is itself an artifact takes that rule. Checkouts
   are not searched.
 - `provider` asks a provider for items. Built-in providers: `git-worktrees`,
-  `git-ignored`, `xcode-derived-data`, `simulator-devices`, `simulator-runtimes`,
+  `git-ignored`, `git-pack-garbage`, `xcode-derived-data`, `simulator-devices`, `simulator-runtimes`,
   `docker`, `homebrew`, `versions`, `exec`. Providers take parameters under `params`.
   `versions` lists old versions in `params.path`, keeping the one any `params.active`
   symlink points into and the newest `params.keep` others.

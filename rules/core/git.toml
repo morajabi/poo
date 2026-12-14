@@ -33,6 +33,22 @@ stacks = ["git"]
 description = "Large folders git ignores that no rule recognizes; never cleaned automatically."
 recommend = "Look at what produces them and add a rule in a mod (`poo mods new`) so poo can tier them."
 
+[[rule]]
+id = "git.pack-garbage"
+name = "Git pack garbage"
+bucket = "other"
+group = "Git"
+kind = "provider"
+provider = "git-pack-garbage"
+cost = "rebuild"
+rebuild = "Git manages its object store; investigate the reported files in the repository."
+tier = "review"
+report_only = true
+tags = ["git", "pack"]
+stacks = ["git"]
+description = "Files in objects/pack that Git reports as garbage, sometimes left by an interrupted fetch or repack."
+recommend = "Check whether a fetch or repack is running, then investigate Git's count-objects output."
+
 # ---------------------------------------------------------------------------
 # GitHub CLI and git clients
 # ---------------------------------------------------------------------------

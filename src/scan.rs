@@ -554,7 +554,7 @@ fn dedupe_candidates<'a>(found: Vec<(PathBuf, &'a Rule, bool)>) -> Vec<(PathBuf,
 
 fn rule_with_provider<'a>(cat: &'a Catalog, provider: &str) -> Vec<&'a Rule> {
     // Isolated scans keep only the git providers, which look at the folders being walked.
-    if isolated() && !matches!(provider, "git-ignored" | "git-worktrees") {
+    if isolated() && !matches!(provider, "git-ignored" | "git-worktrees" | "git-pack-garbage") {
         return vec![];
     }
     cat.enabled_rules()
@@ -803,7 +803,7 @@ pub fn scan(cfg: &Config, cat: &Catalog, opts: &ScanOptions) -> Report {
 
     *phase.lock().unwrap_or_else(|e| e.into_inner()) = "classifying".into();
     warnings.extend(blocked_warnings());
-    let report = build_report(cfg, cat, raws, found_projects, &procs_list, roots, warnings, started);
+    let report = build_report(cfg, cat, raws, found_projects, &procs_list, roots, warnings, started, opts);
     trace(&started, "report built");
     report_progress(true);
     report
@@ -1464,6 +1464,34 @@ fn classify(raw: &Raw, rule: &Rule, cat: &Catalog, cfg: &Config, safety: &crate:
     finish(v, Tier::Warm)
 }
 
+fn pack_garbage_items(rule: &Rule, found: &[FoundProject], roots: Option<&[PathBuf]>) -> Vec<Raw> {
+    let mut stores: HashMap<PathBuf, &FoundProject> = HashMap::new();
+    for project in found.iter().filter(|f| matches!(f.kind.as_str(), "repo" | "worktree" | "submodule")) {
+        let Some(common) = git::common_dir(&project.path, roots) else { continue };
+        stores.entry(common).and_modify(|old| {
+            if (project.kind != "repo", &project.path) < (old.kind != "repo", &old.path) { *old = project; }
+        }).or_insert(project);
+    }
+    stores.into_par_iter().filter_map(|(common, project)| {
+        let files = git::pack_garbage(&common)?;
+        if files.is_empty() { return None; }
+        let total = files.iter().try_fold(0u64, |sum, f| sum.checked_add(f.bytes))?;
+        let newest = files.iter().map(|f| f.modified).max()?;
+        let children = files.iter().map(|f| Child { name: f.path.file_name().unwrap().to_string_lossy().into_owned(), bytes: f.bytes }).collect();
+        let reasons = vec![format!("Git reports {} here as garbage", crate::util::plural(files.len() as u64, "file"))];
+        let metadata: Vec<_> = files.iter().map(|f| {
+            let name = f.path.file_name().unwrap().to_string_lossy().into_owned();
+            let age_days = crate::util::days_since(f.modified).max(0);
+            serde_json::json!({"name": name, "bytes": f.bytes, "modified": f.modified, "age_days": age_days})
+        }).collect();
+        let mut meta = BTreeMap::new();
+        meta.insert("pack_garbage".into(), serde_json::json!(metadata));
+        Some(Raw { path: common.join("objects/pack"), name: rule.name.clone(), rule: rule.id.clone(),
+            sized: Some((Sized::of(total, files.len() as u64, newest), children)), last_used: Some(newest),
+            project: Some(project.path.clone()), reasons, meta, origin: "pack-garbage".into(), report_only: true, ..Default::default() })
+    }).collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_report(
     cfg: &Config,
@@ -1474,6 +1502,7 @@ fn build_report(
     roots: Vec<PathBuf>,
     warnings: Vec<String>,
     started: Instant,
+    opts: &ScanOptions,
 ) -> Report {
     // Projects by path, for activity lookups (longest prefix wins).
     // The deepest project folder above a path is its longest prefix; on duplicates the first wins.
@@ -1488,6 +1517,12 @@ fn build_report(
 
     // Drop raws nested inside another non-worktree item (already counted there).
     let mut raws = raws;
+    if !opts.no_providers {
+        if let Some(rule) = rule_with_provider(cat, "git-pack-garbage").into_iter().next() {
+            let canonical_roots: Vec<PathBuf> = roots.iter().filter_map(|r| std::fs::canonicalize(r).ok()).collect();
+            raws.extend(pack_garbage_items(rule, &found, opts.roots.is_some().then_some(&canonical_roots)));
+        }
+    }
     raws.sort_by(|a, b| a.path.cmp(&b.path));
     let mut kept: Vec<Raw> = Vec::with_capacity(raws.len());
     for r in raws {
@@ -2928,7 +2963,7 @@ pub fn scan_incremental(cfg: &Config, cat: &Catalog, opts: &ScanOptions) -> Opti
     });
     trace(&started, "index");
     warnings.extend(blocked_warnings());
-    let mut report = build_report(cfg, cat, raws, projects, &procs_list, roots, warnings, started);
+    let mut report = build_report(cfg, cat, raws, projects, &procs_list, roots, warnings, started, opts);
     trace(&started, "report");
     report.warnings.retain(|w| !w.is_empty());
     Some(report)

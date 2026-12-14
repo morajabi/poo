@@ -1,0 +1,85 @@
+#![cfg(unix)]
+use poo::{catalog, clean, config::Config, model::RiskLevel, plan, scan::{self, ScanOptions}};
+use std::{path::Path, process::Command};
+
+fn git(dir: &Path, args: &[&str]) -> std::process::Output {
+    let out = Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+        .args(args).current_dir(dir).env("LC_ALL", "C").output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    out
+}
+
+#[test]
+fn pack_garbage_report_is_unique_read_only_and_scoped() {
+    let base = std::env::temp_dir().join(format!("poo-pack-report-{}", std::process::id()));
+    std::fs::create_dir_all(&base).unwrap();
+    let base = std::fs::canonicalize(base).unwrap();
+    let home = base.join("home");
+    let dev = home.join("dev");
+    std::fs::create_dir_all(&dev).unwrap();
+    std::fs::create_dir_all(base.join("poo/config")).unwrap();
+    std::fs::write(base.join("poo/config/config.toml"), "[scan]\nmin_item_bytes = 1\n").unwrap();
+    std::env::set_var("HOME", &home);
+    std::env::set_var("POO_HOME", base.join("poo"));
+    std::env::set_var("POO_ISOLATED", "1");
+    std::env::set_var("POO_NO_TELEMETRY", "1");
+    std::env::remove_var("POO_STATE_DIR");
+    let repo = dev.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q"]);
+    std::fs::write(repo.join("readme"), b"test").unwrap();
+    git(&repo, &["add", "readme"]);
+    git(&repo, &["commit", "-qm", "fixture"]);
+    let wt = dev.join("worktree");
+    git(&repo, &["worktree", "add", "-q", "--detach", wt.to_str().unwrap()]);
+    let pack = repo.join(".git/objects/pack");
+    std::fs::write(pack.join("tmp_pack_one"), b"1234").unwrap();
+    std::fs::write(pack.join("tmp_pack_two"), b"123456").unwrap();
+    let output = git(&repo, &["count-objects", "-v"]);
+    assert!(String::from_utf8_lossy(&output.stdout).contains("garbage: 2"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("garbage found"));
+    let cfg = Config::load().unwrap();
+    let cat = catalog::load(&cfg);
+    assert!(cat.errors.is_empty(), "{:?}", cat.errors);
+    let opts = ScanOptions { roots: Some(vec![dev.clone()]), ..Default::default() };
+    let report = scan::scan(&cfg, &cat, &opts);
+    let items: Vec<_> = report.items.iter().filter(|i| i.rule == "git.pack-garbage").collect();
+    assert_eq!(items.len(), 1, "{:?}", report.items);
+    let item = items[0];
+    assert_eq!(item.bytes, 10);
+    assert!(item.report_only);
+    assert_eq!(item.meta["pack_garbage"].as_array().unwrap().len(), 2);
+    assert!(item.meta["pack_garbage"][0]["age_days"].is_i64());
+    assert!(cat.plans.iter().all(|p| !plan::eligible(p, item)));
+    let result = clean::clean(&[item.clone()], &cat, &clean::CleanOptions { mode: RiskLevel::Force, ..Default::default() });
+    assert_eq!(result.results[0].status, "skipped");
+    println!("fixture: {} bytes, {} files, report-only, excluded from plans, clean skipped", item.bytes, item.meta["pack_garbage"].as_array().unwrap().len());
+    // A scoped scan of the worktree must not inspect the common store outside its root.
+    let scoped = scan::scan(&cfg, &cat, &ScanOptions { roots: Some(vec![wt]), ..Default::default() });
+    assert!(!scoped.items.iter().any(|i| i.rule == "git.pack-garbage"));
+    std::fs::create_dir_all(repo.join(".git/objects/aa")).unwrap();
+    std::fs::write(repo.join(".git/objects/aa/bad"), b"loose").unwrap();
+    let mixed = scan::scan(&cfg, &cat, &opts);
+    assert!(!mixed.items.iter().any(|i| i.rule == "git.pack-garbage"));
+    std::fs::remove_file(repo.join(".git/objects/aa/bad")).unwrap();
+    let moved = repo.join(".git/objects/pack-moved");
+    std::fs::rename(&pack, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &pack).unwrap();
+    let linked = scan::scan(&cfg, &cat, &opts);
+    assert!(!linked.items.iter().any(|i| i.rule == "git.pack-garbage"));
+    std::fs::remove_file(&pack).unwrap();
+    std::fs::rename(&moved, &pack).unwrap();
+    let objects = repo.join(".git/objects");
+    let moved_objects = repo.join(".git/objects-moved");
+    std::fs::rename(&objects, &moved_objects).unwrap();
+    std::os::unix::fs::symlink(&moved_objects, &objects).unwrap();
+    let linked = scan::scan(&cfg, &cat, &opts);
+    assert!(!linked.items.iter().any(|i| i.rule == "git.pack-garbage"));
+    std::fs::remove_file(&objects).unwrap();
+    std::fs::rename(&moved_objects, &objects).unwrap();
+    std::fs::remove_file(pack.join("tmp_pack_one")).unwrap();
+    std::fs::remove_file(pack.join("tmp_pack_two")).unwrap();
+    let empty = scan::scan(&cfg, &cat, &opts);
+    assert!(!empty.items.iter().any(|i| i.rule == "git.pack-garbage"));
+    std::fs::remove_dir_all(base).unwrap();
+}

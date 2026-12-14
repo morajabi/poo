@@ -27,6 +27,7 @@ pub fn is_core_rule(id: &str) -> bool {
 
 pub const PROVIDERS: &[(&str, &str)] = &[
     ("git-worktrees", "Linked git worktrees of every repo found, with dirty, merged and agent status"),
+    ("git-pack-garbage", "Pack files Git reports as garbage"),
     ("git-ignored", "Large git-ignored folders no other rule explains"),
     ("xcode-derived-data", "Xcode DerivedData folders mapped to their workspace, with orphan detection"),
     ("simulator-devices", "Simulator devices from simctl, with availability and last boot"),

@@ -289,6 +289,38 @@ pub(crate) fn run_capture_bytes(cmd: &[&str], timeout_secs: u64) -> Option<Vec<u
     }
 }
 
+
+/// Capture both streams without allowing either pipe to block the child.
+pub(crate) fn run_capture_output(cmd: &[&str], env: &[(&str, &str)], remove_env: &[std::ffi::OsString], timeout_secs: u64) -> Option<(Vec<u8>, Vec<u8>)> {
+    use std::io::Read;
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+    let mut command = Command::new(cmd.first()?);
+    command.args(&cmd[1..]).env("PATH", tool_path(cmd.first()?));
+    for key in remove_env { command.env_remove(key); }
+    let mut child = command.envs(env.iter().copied())
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
+        .process_group(0).spawn().ok()?;
+    fn drain<R: Read + Send + 'static>(mut pipe: R) -> std::thread::JoinHandle<Option<Vec<u8>>> {
+        std::thread::spawn(move || { let mut buf = Vec::new(); pipe.read_to_end(&mut buf).ok()?; Some(buf) })
+    }
+    let out = drain(child.stdout.take()?);
+    let err = drain(child.stderr.take()?);
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let result = out.join().ok().flatten().zip(err.join().ok().flatten());
+        let _ = tx.send(result);
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
+    match wait_until(&mut child, deadline) {
+        Waited::Exited(status) => {
+            let output = finish_reading(&child, &rx, deadline);
+            if status.success() { output } else { None }
+        }
+        Waited::TimedOut | Waited::Failed(_) => None,
+    }
+}
+
 enum Waited {
     Exited(std::process::ExitStatus),
     /// Past the deadline: its process group was killed and it was reaped.

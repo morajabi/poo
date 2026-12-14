@@ -1,6 +1,6 @@
 //! Git repos, linked worktrees and ignored folders.
 
-use crate::util::{run_capture, run_capture_bytes};
+use crate::util::{run_capture, run_capture_bytes, run_capture_output};
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -73,6 +73,73 @@ pub fn git_dir(checkout: &Path) -> Option<PathBuf> {
     let p = text.trim().strip_prefix("gitdir:")?.trim();
     let p = PathBuf::from(p);
     Some(if p.is_absolute() { p } else { checkout.join(p) })
+}
+
+/// Resolve linked worktrees to their shared object store.
+pub fn common_dir(checkout: &Path, roots: Option<&[PathBuf]>) -> Option<PathBuf> {
+    if std::fs::symlink_metadata(checkout.join(".git")).ok()?.file_type().is_symlink() { return None; }
+    let dir = std::fs::canonicalize(git_dir(checkout)?).ok()?;
+    if roots.is_some_and(|roots| !roots.iter().any(|root| dir.starts_with(root))) { return None; }
+    let common = dir.join("commondir");
+    let resolved = match std::fs::read_to_string(common) {
+        Ok(text) => std::fs::canonicalize(dir.join(text.trim())).ok(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(dir),
+        Err(_) => None,
+    }?;
+    if roots.is_some_and(|roots| !roots.iter().any(|root| resolved.starts_with(root))) { return None; }
+    Some(resolved)
+}
+
+#[derive(Debug)]
+pub struct PackFile {
+    pub path: PathBuf,
+    pub bytes: u64,
+    pub modified: i64,
+}
+
+/// Only trust a complete, unambiguous account from Git, never a filename heuristic.
+pub fn pack_garbage(common: &Path) -> Option<Vec<PackFile>> {
+    let objects = common.join("objects");
+    let pack = objects.join("pack");
+    for dir in [&objects, &pack] {
+        let md = std::fs::symlink_metadata(dir).ok()?;
+        if !md.file_type().is_dir() { return None; }
+    }
+    // Alternates can refer to another store; skip rather than probing outside the scope.
+    match std::fs::symlink_metadata(objects.join("info/alternates")) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
+        _ => return None,
+    }
+    let arg = format!("--git-dir={}", common.to_str()?);
+    let git_env: Vec<_> = std::env::vars_os().map(|(key, _)| key)
+        .filter(|key| key.to_string_lossy().starts_with("GIT_")).collect();
+    let (out, err) = run_capture_output(&["git", "--no-optional-locks", &arg, "count-objects", "-v"], &[("LC_ALL", "C")], &git_env, 10)?;
+    parse_pack_garbage(&pack, &out, &err)
+}
+
+fn parse_pack_garbage(pack: &Path, out: &[u8], err: &[u8]) -> Option<Vec<PackFile>> {
+    let out = std::str::from_utf8(out).ok()?;
+    let mut counts = out.lines().filter_map(|line| line.strip_prefix("garbage: "));
+    let count: usize = counts.next()?.parse().ok()?;
+    if counts.next().is_some() { return None; }
+    let mut seen = std::collections::HashSet::new();
+    let mut files = Vec::new();
+    let stderr = std::str::from_utf8(err).ok()?;
+    if stderr.chars().any(|c| c.is_control() && c != '\n') { return None; }
+    for line in stderr.lines() {
+        if line.is_empty() { return None; }
+        let warning = line.strip_prefix("warning: ")?;
+        let path = ["garbage found: ", "no corresponding .idx: ", "no corresponding .pack: ", "no corresponding .idx or .pack: "]
+            .iter().find_map(|prefix| warning.strip_prefix(prefix))?;
+        let path = PathBuf::from(path);
+        if !path.is_absolute() || path.parent()? != pack || !seen.insert(path.clone()) { return None; }
+        let md = std::fs::symlink_metadata(&path).ok()?;
+        if !md.file_type().is_file() { return None; }
+        files.push(PackFile { modified: crate::fsutil::mtime(&path)?, bytes: md.len(), path });
+    }
+    if files.len() != count { return None; }
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    Some(files)
 }
 
 /// Last commit, checkout, merge or rebase in the checkout. The index is not used: any tool
@@ -508,4 +575,41 @@ pub fn agent_for_path(path: &Path, homes: &[(PathBuf, String)]) -> Option<String
         ("/.terragon/", "terragon"),
     ];
     guesses.iter().find(|(m, _)| s.contains(m)).map(|(_, a)| a.to_string())
+}
+
+#[cfg(test)]
+mod pack_garbage_tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn pack_garbage_parser_rejects_ambiguous_output() {
+        let base = std::env::temp_dir().join(format!("poo-pack-parser-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        let base = std::fs::canonicalize(base).unwrap();
+        let file = base.join("file");
+        std::fs::write(&file, b"abc").unwrap();
+        let stdout = b"garbage: 1\n";
+        for reason in ["garbage found", "no corresponding .idx", "no corresponding .pack", "no corresponding .idx or .pack"] {
+            let stderr = format!("warning: {reason}: {}\n", file.display());
+            assert_eq!(parse_pack_garbage(&base, stdout, stderr.as_bytes()).unwrap().len(), 1);
+        }
+        assert!(parse_pack_garbage(&base, b"garbage: 0\n", b"").unwrap().is_empty());
+        let line = format!("warning: garbage found: {}\n", file.display());
+        for (out, err) in [
+            (b"count: 1\n".as_slice(), line.clone()),
+            (b"garbage: 2\n", line.clone()),
+            (stdout, format!("{line}{line}")),
+            (stdout, format!("{line}\n")),
+            (stdout, format!("{line}unexpected\n")),
+            (stdout, "warning: garbage found: relative\n".into()),
+            (stdout, format!("warning: garbage found: {}\n", base.join("sub/file").display())),
+            (stdout, format!("warning: garbage found: {}\n", base.join("missing").display())),
+            (stdout, format!("warning: garbage found: {}\r\n", file.display())),
+        ] { assert!(parse_pack_garbage(&base, out, err.as_bytes()).is_none(), "{err:?}"); }
+        let link = base.join("link");
+        symlink(&file, &link).unwrap();
+        assert!(parse_pack_garbage(&base, stdout, format!("warning: garbage found: {}\n", link.display()).as_bytes()).is_none());
+        std::fs::remove_dir_all(base).unwrap();
+    }
 }
