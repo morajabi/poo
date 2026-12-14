@@ -239,6 +239,11 @@ fn saved_preview_pins_items_and_reports_text() {
     assert!(rows.iter().any(|r| r["reason"].as_str().is_some_and(|v| v.contains("replaced since the preview"))), "{replaced}");
     assert!(rows.iter().any(|r| r["path"].as_str().is_some_and(|p| p.ends_with("sibling/target")) && r["status"] == "would-clean"), "{replaced}");
     assert!(!replaced.to_string().contains("new/target"));
+    assert!(scan(&home).status.success());
+    let missing = poo_in(&home, &["clean", "--preview", id, "--dry-run", "--dangerously-include-protected", "--json"]);
+    let missing: serde_json::Value = serde_json::from_slice(&missing.stdout).unwrap();
+    let replaced_row = missing["results"].as_array().unwrap().iter().find(|r| r["path"].as_str().is_some_and(|p| p.ends_with("app/target"))).unwrap();
+    assert!(replaced_row["reason"].as_str().unwrap().contains("replaced since the preview"), "{missing}");
     let file = home.join(".poo/state/previews").join(format!("{id}.json"));
     let original: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     for (field, value) in [("made_at", serde_json::json!(0)), ("machine", serde_json::json!("another-boot")), ("version", serde_json::json!(999))] {

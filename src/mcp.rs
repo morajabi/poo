@@ -111,7 +111,7 @@ fn annotate(mut tools: Value) -> Value {
             "overview" => ("Disk overview", true),
             "list_items" => ("List items", true),
             "inspect" => ("Inspect an item", true),
-            "plan" => ("Preview a cleaning plan", false),
+            "plan" => ("Preview a cleaning plan", true),
             "projects" => ("Projects and worktrees", true),
             "catalog" => ("Rules and buckets", true),
             "explain_path" => ("Explain a path", true),
@@ -125,10 +125,7 @@ fn annotate(mut tools: Value) -> Value {
             _ => ("", true),
         };
         let mut a = json!({"title": title, "readOnlyHint": read_only, "openWorldHint": false});
-        if t["name"] == "plan" {
-            a["destructiveHint"] = json!(false);
-            a["idempotentHint"] = json!(false);
-        } else if !read_only {
+        if !read_only {
             a["destructiveHint"] = json!(true);
             a["idempotentHint"] = json!(false);
         }
@@ -300,7 +297,7 @@ fn call(ctx: &mut Ctx, name: &str, a: &Value) -> Result<Value> {
             let filter = filter_from(ctx, a)?;
             let mode = mode_from(a);
             let p = ops::make_plan(ctx, &r, &id, target, &filter, Admission::mode(mode))?;
-            let preview = crate::preview::save(&p);
+            let preview = crate::preview::save(&p, r.scanned_at);
             let warning = crate::preview::warning(&p, &preview);
             let mut v = json!({"preview": preview, "preview_warning": warning, "plan": p.plan, "name": p.name, "bytes": p.bytes, "count": p.count, "target_bytes": p.target_bytes,
                       "items": lean(&p.items)});

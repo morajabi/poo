@@ -91,7 +91,9 @@ Other builds are on the [releases page](https://github.com/morajabi/poo/releases
   ```
 
 A preview lasts one hour or until restart. It records folder identity at plan time; the
-report may use cached classifications. Unsupported command items (including Docker prune
+report may use cached classifications; a folder replaced before the plan is not reliably
+detectable. Simulator runtimes are identified by their runtime id, which cannot distinguish
+a removal and reinstallation under the same id. Unsupported command items (including Docker prune
 and Homebrew cleanup) are skipped by preview cleaning and can be cleaned by id. As with
 other live checks, a folder can still change between the final check and removal.
 

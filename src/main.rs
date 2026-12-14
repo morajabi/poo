@@ -1448,7 +1448,7 @@ fn real_main(cli: Cli) -> R {
                 return Err(CliError::new("usage", 2, format!("the {} plan needs a target: free space is already above its goal", p.plan))
                     .hint(format!("pick how much to free: `poo free 20G` or `poo plan {} --free 20G`", p.plan)));
             }
-            p.preview = poo::preview::save(&p);
+            p.preview = poo::preview::save(&p, r.scanned_at);
             p.preview_warning = poo::preview::warning(&p, &p.preview);
             if out.json {
                 emit(&out, &serde_json::to_value(&p).unwrap_or_default());

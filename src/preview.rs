@@ -24,7 +24,7 @@ pub struct Saved {
 fn dir() -> PathBuf {
     crate::config::state_dir().join("previews")
 }
-pub fn save(plan: &PlanResult) -> Option<String> {
+pub fn save(plan: &PlanResult, scanned_at: i64) -> Option<String> {
     let preview = Preview {
         version: VERSION,
         machine: util::machine_id()?,
@@ -37,13 +37,21 @@ pub fn save(plan: &PlanResult) -> Option<String> {
                 path: i.path.clone(),
                 name: i.name.clone(),
                 bytes: i.total_bytes,
-                file: fsutil::file_id(&i.path),
+                file: file_from_report(fsutil::file_id(&i.path), scanned_at),
                 action_hash: scope_hash(i),
             })
             .collect(),
     };
     save_preview(&preview)
 }
+// Scan timestamps have second precision. A birth time in the same second is inconclusive.
+fn file_from_report(file: Option<fsutil::FileId>, scanned_at: i64) -> Option<fsutil::FileId> {
+    file.filter(|id| {
+        id.created_ns
+            .is_none_or(|ns| (ns / 1_000_000_000) as i64 <= scanned_at)
+    })
+}
+
 /// Bind the deletion action and its exclusion and contents-only settings.
 pub fn scope_hash(item: &crate::model::Item) -> String {
     let scope = (
@@ -165,4 +173,20 @@ pub fn load(id: &str) -> anyhow::Result<Preview> {
         );
     }
     Ok(preview)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preview_identity_rejects_birth_after_report_second() {
+        let file = fsutil::FileId {
+            dev: 1,
+            ino: 2,
+            created_ns: Some(11_000_000_000),
+        };
+        assert!(file_from_report(Some(file.clone()), 10).is_none());
+        assert!(file_from_report(Some(file), 11).is_some());
+    }
 }

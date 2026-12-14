@@ -812,9 +812,14 @@ pub fn preview_items(
     let mut items = vec![];
     let mut expect = std::collections::HashMap::new();
     let mut skipped = vec![];
+    let lookup: std::collections::HashMap<(&str, &str), &Item> =
+        r.items.iter().map(|i| ((i.id.as_str(), i.path.as_str()), i)).collect();
     for saved in &preview.items {
-        let current = r.items.iter().find(|i| i.id == saved.id && i.path == saved.path);
+        let current = lookup.get(&(saved.id.as_str(), saved.path.as_str())).copied();
         let reason = match current {
+            None if replaced_since_preview(saved) => {
+                Some("replaced since the preview: a different folder is at this path now; preview again to include it".into())
+            }
             None => Some("no longer in the scan: removed, or it no longer matches its rule".to_string()),
             Some(i) if i.report_only => Some(crate::clean::report_only_message(i)),
             Some(i) if action_changed(saved, i) => Some("deletion scope changed since the preview; preview again".into()),
@@ -822,7 +827,7 @@ pub fn preview_items(
                 Some("this command may clean more than was previewed; clean it by id instead".into())
             }
             Some(i) if !i.path.contains("://") && saved.file.as_ref().is_none_or(|f| f.created_ns.is_none()) => {
-                Some("folder identity including creation time was unavailable at preview; preview again".into())
+                Some("folder identity including creation time was unavailable at preview, or the folder was created after the scan; rescan and preview again".into())
             }
             Some(_) => None,
         };
@@ -845,6 +850,15 @@ pub fn preview_items(
         }
     }
     (items, expect, skipped)
+}
+
+fn replaced_since_preview(saved: &crate::preview::Saved) -> bool {
+    let Some(expected) = &saved.file else { return false; };
+    if expected.created_ns.is_none() { return false; }
+    crate::fsutil::file_id(&saved.path).is_some_and(|actual| {
+        actual.dev != expected.dev || actual.ino != expected.ino
+            || actual.created_ns.is_some_and(|created| Some(created) != expected.created_ns)
+    })
 }
 
 fn action_changed(saved: &crate::preview::Saved, item: &Item) -> bool {
