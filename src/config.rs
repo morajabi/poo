@@ -95,6 +95,9 @@ pub struct ScanConfig {
     /// Ask GitHub (through an installed, signed-in `gh`) whether a worktree's pull request
     /// merged. Catches squash merges of branches that changed after the merge.
     pub pr_lookup: bool,
+    /// An agent's MCP call waits this long (seconds) for a scan another poo process is running,
+    /// then answers from the last report with a note; 0 waits for the scan.
+    pub mcp_wait_seconds: u64,
     /// relaxed | default | eager: scales every warm and idle window (x2, x1, x0.5).
     pub pace: Pace,
     /// Anything used this recently (minutes) is active now: no plan cleans it.
@@ -136,6 +139,7 @@ impl Default for ScanConfig {
             landed_idle_hours: 1,
             worktree_idle_hours: 4,
             pr_lookup: true,
+            mcp_wait_seconds: 20,
             pace: Pace::Default,
             hot_minutes: 60,
         }
@@ -438,6 +442,7 @@ pub const KEYS: &[(&str, &str)] = &[
     ("scan.idle_hours", "Builds of other checkouts go idle after this many hours (default 6)."),
     ("scan.landed_idle_hours", "Builds of worktrees whose work landed (merged, squash-merged, rebased, PR merged) go unused after this many hours (default 1)."),
     ("scan.worktree_idle_hours", "Builds of agent worktrees nobody has open go idle after this many hours (default 4)."),
+    ("scan.mcp_wait_seconds", "How long an agent's MCP call waits for a scan another poo process is running before it answers from the last report and says so (default 20; 0 waits for the scan). Scans take turns: one at a time, and a waiting one reuses the report the first saved."),
     ("scan.pr_lookup", "Ask GitHub through `gh` whether a worktree's pull request merged (default on; answers cached)."),
     ("scan.max_depth / scan.exclude / scan.min_item_bytes / scan.fresh_seconds / scan.cache_minutes", "How deep and where poo walks, the smallest item shown, how long a report is reused before it updates from the file-change journal, and how long it is reused when a full walk would be needed."),
     ("backup.config_files", "Copy small ignored files (.env, Local.xcconfig) before removing a worktree (default on)."),

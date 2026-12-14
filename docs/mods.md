@@ -457,6 +457,7 @@ hot_minutes = 60
 warm_days = 7
 idle_days = 3
 pace = "default"               # relaxed doubles every window, eager halves
+mcp_wait_seconds = 20          # agents wait this long for another poo's scan, then use the last report
 
 [menubar]
 show = true                    # Poo.app follows these too, live

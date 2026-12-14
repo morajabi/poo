@@ -242,6 +242,7 @@ fn mode_from(a: &Value) -> RiskLevel {
 }
 
 fn call(ctx: &mut Ctx, name: &str, a: &Value) -> Result<Value> {
+    crate::scan::set_wait_budget(ctx.cfg.scan.mcp_wait_seconds);
     let full = a.get("full").and_then(|v| v.as_bool()).unwrap_or(false);
     let rescan = full || a.get("rescan").and_then(|v| v.as_bool()).unwrap_or(false);
     match name {
@@ -321,7 +322,7 @@ fn call(ctx: &mut Ctx, name: &str, a: &Value) -> Result<Value> {
                 a.get("ids").and_then(|v| v.as_array()).map(|ids| ids.iter().filter_map(|x| x.as_str().map(String::from)).collect());
             let mut r = match &id_keys {
                 Some(keys) => ops::report_for_ids(ctx, keys, ScanOptions::default())?,
-                None => ops::report(ctx, false, ScanOptions::default())?,
+                None => ops::report_current(ctx, ScanOptions::default())?,
             };
             let dry = a.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(true);
             let approved = a.get("approved_by_user").and_then(|v| v.as_bool()).unwrap_or(false);
