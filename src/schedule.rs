@@ -1,4 +1,4 @@
-//! Routine cleanups. One launchd agent wakes poo every 15 minutes; poo runs whichever
+//! Routine cleanups. A launchd agent or systemd user timer wakes poo every 15 minutes; poo runs whichever
 //! `[[schedule]]` entries are due. Scheduled runs rescan first and only ever clean in
 //! standard mode: no forced or dangerous items without a person.
 
@@ -16,9 +16,11 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::PathBuf;
 
+pub mod systemd;
+
 pub const LABEL: &str = "com.morajabi.poo.scheduler";
 
-/// How often launchd wakes the scheduler (the agent's `StartInterval`).
+/// How often the scheduler wakes.
 pub const TICK_SECS: i64 = 900;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -217,20 +219,28 @@ pub fn presets() -> Vec<(&'static str, &'static str, Schedule)> {
     ]
 }
 
-fn plist_path() -> PathBuf {
+#[cfg(not(target_os = "linux"))]
+fn agent_path() -> PathBuf {
     crate::util::home().join("Library/LaunchAgents").join(format!("{}.plist", LABEL))
 }
 
+#[cfg(target_os = "linux")]
+fn agent_path() -> PathBuf { systemd::agent_dir().join("poo-scheduler.service") }
+
+#[cfg(not(target_os = "linux"))]
 fn uid() -> u32 {
     unsafe { libc::getuid() }
 }
 
 pub fn agent_installed() -> bool {
-    plist_path().exists()
+    agent_path().exists()
 }
 
 pub fn agent_loaded() -> bool {
-    crate::util::run_capture(&["launchctl", "print", &format!("gui/{}/{}", uid(), LABEL)], 5).is_some()
+    #[cfg(target_os = "linux")]
+    { systemd::unit_loaded(&systemd::Manager::default()) }
+    #[cfg(not(target_os = "linux"))]
+    { crate::util::run_capture(&["launchctl", "print", &format!("gui/{}/{}", uid(), LABEL)], 5).is_some() }
 }
 
 const HOME_VARS: [&str; 5] = ["POO_HOME", "POO_CONFIG_DIR", "POO_STATE_DIR", "XDG_CONFIG_HOME", "XDG_STATE_HOME"];
@@ -241,6 +251,7 @@ fn home_vars() -> Vec<(&'static str, String)> {
 }
 
 /// The same variables as written into an installed agent's plist.
+#[cfg(not(target_os = "linux"))]
 fn plist_home_vars(text: &str) -> Vec<(&'static str, String)> {
     HOME_VARS
         .iter()
@@ -258,9 +269,19 @@ fn plist_home_vars(text: &str) -> Vec<(&'static str, String)> {
 /// install one that would clean the real disk on a throwaway config.
 fn agent_conflict() -> Option<String> {
     let ours = home_vars();
-    if let Ok(text) = std::fs::read_to_string(plist_path()) {
-        if plist_home_vars(&text) != ours {
-            return Some("the scheduler agent belongs to another poo config; not touched (run `poo schedule install` to take it over)".into());
+    #[cfg(target_os = "linux")]
+    let paths = systemd::unit_paths(&systemd::Manager::default(), &systemd::agent_dir());
+    #[cfg(not(target_os = "linux"))]
+    let paths = vec![agent_path()];
+    for path in paths {
+        if let Ok(text) = std::fs::read_to_string(path) {
+            #[cfg(target_os = "linux")]
+            let installed = systemd::unit_home_vars(&text);
+            #[cfg(not(target_os = "linux"))]
+            let installed = plist_home_vars(&text);
+            if installed != ours {
+                return Some("the scheduler agent belongs to another poo config; not touched (run `poo schedule install` to take it over)".into());
+            }
         }
     }
     let tmp = std::env::temp_dir();
@@ -268,26 +289,36 @@ fn agent_conflict() -> Option<String> {
         let p = std::path::Path::new(v);
         p.starts_with(&tmp) || p.starts_with("/tmp") || p.starts_with("/private/tmp") || p.starts_with("/private/var/folders")
     });
-    throwaway.then(|| "config lives in a temporary folder; launchd agent not touched".into())
+    throwaway.then(|| "config lives in a temporary folder; scheduler not touched".into())
 }
 
-/// Installs (or refreshes) the launchd agent that runs `poo schedule tick`.
+/// Installs (or refreshes) the scheduler that runs `poo schedule tick`.
 pub fn install_agent() -> Result<PathBuf> {
     if crate::clean::read_only() {
-        bail!("POO_READ_ONLY set: the launchd agent was not installed");
+        bail!("POO_READ_ONLY set: the scheduler was not installed");
     }
-    let bin = std::fs::canonicalize(std::env::current_exe()?)?;
-    let log = state_dir().join("scheduler.log");
-    std::fs::create_dir_all(state_dir())?;
-    let path = std::env::var("PATH").unwrap_or_default();
-    let path = format!("{}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", path);
-    let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
-    let mut env = format!("<key>PATH</key><string>{}</string><key>HOME</key><string>{}</string>", esc(&path), esc(&crate::util::home().to_string_lossy()));
-    for (var, v) in home_vars() {
-        env.push_str(&format!("<key>{}</key><string>{}</string>", var, esc(&v)));
+    #[cfg(target_os = "linux")]
+    {
+        let bin = std::fs::canonicalize(std::env::current_exe()?)?;
+        let log = state_dir().join("scheduler.log");
+        std::fs::create_dir_all(state_dir())?;
+        let (service, timer) = systemd::systemd_units(&bin.to_string_lossy(), &log.to_string_lossy(), &std::env::var("PATH").unwrap_or_default(), &crate::util::home().to_string_lossy(), &home_vars());
+        return systemd::install_units(&systemd::Manager::default(), &systemd::agent_dir(), &service, &timer);
     }
-    let plist = format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?>
+    #[cfg(not(target_os = "linux"))]
+    {
+        let bin = std::fs::canonicalize(std::env::current_exe()?)?;
+        let log = state_dir().join("scheduler.log");
+        std::fs::create_dir_all(state_dir())?;
+        let path = std::env::var("PATH").unwrap_or_default();
+        let path = format!("{}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", path);
+        let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+        let mut env = format!("<key>PATH</key><string>{}</string><key>HOME</key><string>{}</string>", esc(&path), esc(&crate::util::home().to_string_lossy()));
+        for (var, v) in home_vars() {
+            env.push_str(&format!("<key>{}</key><string>{}</string>", var, esc(&v)));
+        }
+        let plist = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
@@ -304,50 +335,62 @@ pub fn install_agent() -> Result<PathBuf> {
 </dict>
 </plist>
 "#,
-        label = LABEL,
-        bin = esc(&bin.to_string_lossy()),
-        env = env,
-        log = esc(&log.to_string_lossy()),
-    );
-    let p = plist_path();
-    std::fs::create_dir_all(p.parent().unwrap())?;
-    std::fs::write(&p, plist)?;
-    let domain = format!("gui/{}", uid());
-    let _ = std::process::Command::new("launchctl").args(["bootout", &format!("{}/{}", domain, LABEL)]).output();
-    let out = std::process::Command::new("launchctl").args(["bootstrap", &domain, &p.to_string_lossy()]).output()?;
-    if !out.status.success() {
-        bail!("launchctl bootstrap failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+            label = LABEL,
+            bin = esc(&bin.to_string_lossy()),
+            env = env,
+            log = esc(&log.to_string_lossy()),
+        );
+        let p = agent_path();
+        std::fs::create_dir_all(p.parent().unwrap())?;
+        std::fs::write(&p, plist)?;
+        let domain = format!("gui/{}", uid());
+        let _ = std::process::Command::new("launchctl").args(["bootout", &format!("{}/{}", domain, LABEL)]).output();
+        let out = std::process::Command::new("launchctl").args(["bootstrap", &domain, &p.to_string_lossy()]).output()?;
+        if !out.status.success() {
+            bail!("launchctl bootstrap failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+        }
+        Ok(p)
     }
-    Ok(p)
 }
 
 pub fn uninstall_agent() -> Result<()> {
     if crate::clean::read_only() {
-        bail!("POO_READ_ONLY set: the launchd agent was not touched");
+        bail!("POO_READ_ONLY set: the scheduler was not touched");
     }
-    let _ = std::process::Command::new("launchctl").args(["bootout", &format!("gui/{}/{}", uid(), LABEL)]).output();
-    let p = plist_path();
-    if p.exists() {
-        std::fs::remove_file(p)?;
+    #[cfg(target_os = "linux")]
+    { return systemd::remove_units(&systemd::Manager::default(), &systemd::agent_dir()); }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = std::process::Command::new("launchctl").args(["bootout", &format!("gui/{}/{}", uid(), LABEL)]).output();
+        let p = agent_path();
+        if p.exists() {
+            std::fs::remove_file(p)?;
+        }
+        Ok(())
     }
-    Ok(())
 }
 
-/// Keeps the launchd agent in step with config: installed while any schedule is enabled.
+/// Keeps the scheduler in step with config: installed while any schedule is enabled.
 pub fn sync_agent(cfg: &Config) -> Result<Option<String>> {
     if crate::clean::read_only() {
-        return Ok(Some("POO_READ_ONLY set; launchd agent not touched (schedules saved to config only)".into()));
+        return Ok(Some("POO_READ_ONLY set; scheduler not touched (schedules saved to config only)".into()));
     }
     if std::env::var_os("POO_NO_LAUNCHD").is_some() {
-        return Ok(Some("POO_NO_LAUNCHD set; launchd agent not touched".into()));
+        return Ok(Some("POO_NO_LAUNCHD set; scheduler not touched".into()));
     }
     if let Some(why) = agent_conflict() {
         return Ok(Some(why));
     }
     let any = cfg.schedule.iter().any(|s| s.enabled);
     if any {
+        #[cfg(target_os = "linux")]
+        if !systemd::manager_available(&systemd::Manager::default()) { return Ok(Some(systemd::MANUAL.into())); }
         let p = install_agent()?;
-        Ok(Some(format!("scheduler agent active ({})", crate::util::tilde(&p))))
+        #[cfg(target_os = "linux")]
+        let kind = "timer";
+        #[cfg(not(target_os = "linux"))]
+        let kind = "agent";
+        Ok(Some(format!("scheduler {} active ({})", kind, crate::util::tilde(&p))))
     } else if agent_installed() {
         uninstall_agent()?;
         Ok(Some("no enabled schedules; scheduler agent removed".into()))

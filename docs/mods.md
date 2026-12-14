@@ -345,9 +345,14 @@ order = 200
 ## Schedules
 
 Schedules live in `config.toml` and are managed with `poo schedule` (presets: nightly,
-quick, guard, weekly) or the MCP `schedules` tool. A launchd agent
-(`com.morajabi.poo.scheduler`) wakes poo every 15 minutes; due schedules rescan, evaluate
+quick, guard, weekly) or the MCP `schedules` tool. A launchd agent on macOS or a
+systemd user timer on Linux wakes poo every 15 minutes; due schedules rescan, evaluate
 their plan with their filters, and clean in standard mode.
+
+If no systemd user service manager is available, run `poo schedule tick` every 15 minutes
+with your own scheduler, using the same `POO_HOME`, `POO_CONFIG_DIR`, `POO_STATE_DIR`,
+`XDG_CONFIG_HOME` and `XDG_STATE_HOME` values as your shell. On a headless machine,
+`loginctl enable-linger` keeps the user timer running after logout; poo never runs it.
 
 ```toml
 [[schedule]]

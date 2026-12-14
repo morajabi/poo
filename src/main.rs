@@ -294,7 +294,7 @@ enum Cmd {
         #[arg(long, hide = true)]
         background: bool,
     },
-    /// Routine cleanups that run on their own (launchd).
+    /// Routine cleanups that run on their own (launchd agent on macOS or systemd user timer on Linux).
     Schedule {
         #[command(subcommand)]
         cmd: Option<ScheduleCmd>,
@@ -756,12 +756,12 @@ enum ScheduleCmd {
     },
     /// List presets.
     Presets,
-    /// Called by launchd every 15 minutes.
+    /// Called by the scheduler every 15 minutes.
     #[command(hide = true)]
     Tick,
-    /// Reinstall the launchd agent.
+    /// Reinstall the launchd agent (macOS) or systemd user timer (Linux).
     Install,
-    /// Remove the launchd agent (schedules stay in config).
+    /// Remove the launchd agent (macOS) or systemd user timer (Linux); schedules stay in config.
     Uninstall,
     /// Recent scheduler activity.
     Log {
@@ -2315,7 +2315,7 @@ fn print_doctor(ctx: &Ctx, roots: &[std::path::PathBuf], detected: bool, integra
         line(Some(ok), format!("{}: {}", t.name, text), (!ok).then(|| format!("run `poo integration install {}`", t.id)));
     }
 
-    // Schedules need the launchd agent.
+    // Schedules need the launchd agent (macOS) or systemd user timer (Linux).
     let enabled = ctx.cfg.schedule.iter().filter(|s| s.enabled).count();
     if enabled == 0 {
         line(None, "no schedules".into(), Some("see `poo schedule presets`".into()));
@@ -2481,7 +2481,9 @@ fn schedule_cmd(ctx: &mut Ctx, out: &Out, cmd: ScheduleCmd) -> R {
         }
         ScheduleCmd::Install => {
             let p = sch::install_agent()?;
-            save_sync(&ctx.cfg, format!("installed {}", tilde(&p)))
+            let what = format!("installed {}", tilde(&p));
+            if out.json { emit(out, &json!({"ok": true, "changed": what, "agent": null})); } else { println!("{}", what); }
+            Ok(())
         }
         ScheduleCmd::Uninstall => {
             sch::uninstall_agent()?;

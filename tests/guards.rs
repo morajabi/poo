@@ -36,6 +36,10 @@ fn env_guards_only_add_safety() {
     std::env::remove_var("POO_CLEAN_ONLY_UNDER");
 
     // Read-only: a real clean becomes a dry run and says so; the folder stays.
+    std::env::set_var("POO_HOME", &base);
+    std::env::set_var("POO_CONFIG_DIR", base.join("config"));
+    std::env::set_var("POO_STATE_DIR", base.join("state"));
+    std::env::remove_var("POO_CORE_DIR");
     let cat = catalog::load(&Config::default());
     std::env::set_var("POO_READ_ONLY", "1");
     let opts = CleanOptions { dry_run: false, mode: RiskLevel::Danger, ..Default::default() };
