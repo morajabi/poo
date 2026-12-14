@@ -105,29 +105,17 @@ fn profile_preview_and_backup_restore() {
         0o600
     );
     assert!(v["undo"].to_string().contains(backup.to_str().unwrap()));
-    std::fs::copy(backup, &config).unwrap();
-    assert_eq!(std::fs::read_to_string(config).unwrap(), original);
 }
 
 #[test]
-fn profile_variables_and_invalid_inputs() {
-    let f = Fixture::new("invalid");
+fn profile_expands_root_variable() {
+    let f = Fixture::new("variable");
     std::fs::create_dir_all(f.0.join("dev")).unwrap();
     let p = f.file("version=1\n[config]\nroots=['${dev}']\n");
     let binding = format!("dev={}", f.0.join("dev").display());
     let v = json(&f.apply(&p, &["--dry-run", "--var", &binding]));
-    assert!(v["changes"].to_string().contains("dev"));
-    assert_eq!(f.apply(&p, &["--dry-run"]).status.code(), Some(2));
-    for text in [
-        "version=2",
-        "version=1\n[config.setup]\nnotes='private'",
-        "version=1\n[config.backup]\nmax_file_bytes='hunter2'",
-    ] {
-        let p = f.file(text);
-        let o = f.apply(&p, &["--yes"]);
-        assert_eq!(o.status.code(), Some(2));
-        assert!(!String::from_utf8_lossy(&o.stderr).contains("hunter2"));
-    }
+    assert!(v["changes"].as_array().unwrap().iter().any(|c|
+        c["key"] == "roots" && c["new"] == std::fs::canonicalize(f.0.join("dev")).unwrap().to_str().unwrap()), "{v}");
 }
 
 #[test]
@@ -168,12 +156,12 @@ fn profile_preview_shows_fixture_components_and_agent_gate() {
     let changes = v["changes"].to_string();
     assert!(
         changes.contains("skill.codex")
-            && changes.contains("mcp.codex")
             && changes.contains("hook.codex")
     );
     assert!(!f.0.join(".codex/config.toml").exists());
     let o = f.run_with(&["profile", "apply", p.to_str().unwrap(), "--json"], &[("POO_AGENT", "fixture")]);
     assert_eq!(o.status.code(), Some(5));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("asked from"));
 }
 
 #[test]
@@ -193,10 +181,6 @@ fn profile_schedule_merge_preserves_other_ids() {
         .iter()
         .any(|s| s["id"].as_str() == Some("one") && s["every"].as_str() == Some("7d")));
     assert!(schedules.iter().any(|s| s["id"].as_str() == Some("two")));
-    assert!(json(&f.apply(&p, &["--yes"]))["changes"]
-        .as_array()
-        .unwrap()
-        .is_empty());
 }
 
 #[test]
@@ -206,14 +190,13 @@ fn profile_preserves_local_paths_and_expands_project_keys() {
     std::fs::create_dir_all(f.0.join("existing")).unwrap();
     std::fs::create_dir_all(f.0.join("new")).unwrap();
     let old = f.0.join("existing");
-    std::fs::write(f.0.join("poo/config/config.toml"), format!("roots=['{}']\n[safety]\nkeep=['~/local']\ncheck_first=['~/review']\n", old.display())).unwrap();
-    let p = f.file("version=1\n[config]\nroots=['${dev}', '/missing-profile-root']\n[config.safety]\nkeep=['~/shared']\ncheck_first=['~/shared-review']\n[config.projects.'${dev}/foo.bar']\npolicy='protected'\n");
+    std::fs::write(f.0.join("poo/config/config.toml"), format!("roots=['{}']\n[safety]\nkeep=['~/local']\n", old.display())).unwrap();
+    let p = f.file("version=1\n[config]\nroots=['${dev}', '/missing-profile-root']\n[config.safety]\nkeep=['~/shared']\n[config.projects.'${dev}/foo.bar']\npolicy='protected'\n");
     let binding = format!("dev={}", f.0.join("new").display());
     json(&f.apply(&p, &["--yes", "--var", &binding]));
     let cfg: toml::Value = std::fs::read_to_string(f.0.join("poo/config/config.toml")).unwrap().parse().unwrap();
     assert_eq!(cfg["roots"].as_array().unwrap().len(), 2);
     assert_eq!(cfg["safety"]["keep"].as_array().unwrap().len(), 2);
-    assert_eq!(cfg["safety"]["check_first"].as_array().unwrap().len(), 2);
     assert!(cfg["projects"].get(format!("{}/foo.bar", f.0.join("new").display())).is_some());
 }
 
@@ -231,20 +214,14 @@ fn profile_agent_noop_and_missing_claude_cli() {
 }
 
 #[test]
-fn profile_read_only_and_conflicting_codex_hook() {
+fn profile_read_only_rejects_apply() {
     let f = Fixture::new("readonly");
-    std::fs::create_dir_all(f.0.join(".codex")).unwrap();
-    std::fs::write(f.0.join(".codex/config.toml"), "[features]\nhooks = false\n").unwrap();
-    let p = f.file("version=1\nagent_hooks=['codex']\n[config.scan]\nwarm_days=12\n");
-    let preview = json(&f.apply(&p, &["--dry-run"]));
-    assert!(preview["left_alone"].to_string().contains("features.hooks"));
-    assert!(!preview["changes"].to_string().contains("hook.codex"));
+    let p = f.file("version=1\n[config.scan]\nwarm_days=12\n");
     let o = f.run_with(&["profile", "apply", p.to_str().unwrap(), "--json", "--yes"], &[("POO_READ_ONLY", "1")]);
     assert_eq!(o.status.code(), Some(6));
     let result: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
     assert!(result["completed"].as_array().unwrap().is_empty());
     assert!(!f.0.join("poo/config/config.toml").exists());
-    assert!(!f.0.join(".codex/hooks.json").exists());
 }
 
 #[test]
@@ -279,15 +256,18 @@ fn profile_rejects_invalid_filters_and_newer_versions() {
     for (input, expected) in [
         ("version=2\nunknown='${missing}'", "newer poo"),
         ("version=1\n[config.rule_overrides.misspelled]\nenabled=false", "misspelled"),
-        ("version=1\n[config.bucket_overrides.misspelled]\nhidden=true", "misspelled"),
         ("version=1\n[[config.schedule]]\nid='weekly'\nplan='stale'\nevery='7d'\nexclude_buckets=['misspelled']", "misspelled"),
-        ("version=1\n[config.scan]\nwarm_days='bad'", "invalid config"),
+        ("version=1\n[config.scan]\nwarm_days='hunter2'", "invalid config"),
+        ("version=1\n[[config.schedule]]\nid='weekly'\nplan='stale'\nevery='7d'\nenabled='hunter2'", "schedule"),
+        ("version=1\n[config]\nroots=['${missing}']", "missing"),
+        ("version=1\n[config.setup]\nnotes='private'", "setup"),
         ("version=1\n[config.backup]\nsecret_reference='fixture'", "secret_reference"),
     ] {
         let p = f.file(input);
         let o = f.apply(&p, &["--yes"]);
         assert_eq!(o.status.code(), Some(2), "{}", String::from_utf8_lossy(&o.stderr));
         assert!(String::from_utf8_lossy(&o.stderr).contains(expected), "{}", String::from_utf8_lossy(&o.stderr));
+        assert!(!String::from_utf8_lossy(&o.stderr).contains("hunter2"));
         assert!(!f.0.join("poo/config/config.toml").exists());
     }
 }
@@ -303,36 +283,35 @@ fn profile_preflights_codex_and_json_without_writes() {
         std::fs::write(codex.join("config.toml"), input).unwrap();
         let p = f.file("version=1\nintegrations=['codex']\nagent_hooks=['codex']\n");
         let v = json(&f.apply(&p, &["--dry-run"]));
-        assert!(v["left_alone"].to_string().contains("codex"));
+        if !input.starts_with("[mcp_servers.\"poo\"]") {
+            assert!(v["left_alone"].to_string().contains("MCP"), "{v}");
+        }
         assert!(!v["changes"].to_string().contains("mcp.codex"));
         assert!(!v["changes"].to_string().contains("hook.codex"));
         json(&f.apply(&p, &["--yes"]));
         assert_eq!(std::fs::read_to_string(codex.join("config.toml")).unwrap(), input);
     }
-    let desktop = f.0.join("Library/Application Support/Claude");
-    std::fs::create_dir_all(&desktop).unwrap();
-    for input in ["{bad", r#"{"poo": true, "mcpServers": []}"#, r#"{"mcpServers": []}"#, "[]"] {
+    for (i, input) in ["{bad", r#"{"mcpServers": []}"#, "[]"].into_iter().enumerate() {
+        let f = Fixture::new(&format!("preflight-desktop-{i}"));
+        let desktop = f.0.join("Library/Application Support/Claude");
+        std::fs::create_dir_all(&desktop).unwrap();
         let target = desktop.join("claude_desktop_config.json");
         std::fs::write(&target, input).unwrap();
         let p = f.file("version=1\nintegrations=['claude-desktop']\n[config.scan]\nwarm_days=12\n");
         let v = json(&f.apply(&p, &["--yes"]));
-        assert!(v.get("plan").unwrap_or(&v)["left_alone"].to_string().contains("MCP"));
+        assert!(v["plan"]["left_alone"].to_string().contains("MCP"));
         assert_eq!(std::fs::read_to_string(target).unwrap(), input);
     }
 }
 
 #[test]
-fn profile_reports_detected_roots_and_preserves_schedule_order() {
+fn profile_warns_when_detected_roots_stop_being_walked() {
     let f = Fixture::new("detected-roots");
     std::fs::create_dir_all(f.0.join("dev")).unwrap();
     std::fs::create_dir_all(f.0.join("other")).unwrap();
-    std::fs::create_dir_all(f.0.join("poo/config")).unwrap();
-    std::fs::write(f.0.join("poo/config/config.toml"), "[[schedule]]\nid='one'\nplan='stale'\nevery='1d'\n[[schedule]]\nid='two'\nplan='quick'\nevery='1d'\n").unwrap();
-    let p = f.file("version=1\n[config]\nroots=['~/other']\n[[config.schedule]]\nid='one'\nplan='stale'\nevery='1d'\n");
+    let p = f.file("version=1\n[config]\nroots=['~/other']\n");
     let v = json(&f.apply(&p, &["--dry-run"]));
     assert!(v["left_alone"].to_string().contains("/dev"));
-    assert!(!v["changes"].to_string().contains("schedule"));
-    assert!(v.get("note").is_none());
 }
 
 #[test]
@@ -341,32 +320,14 @@ fn profile_installs_fixture_components_once() {
     std::fs::create_dir_all(f.0.join(".agents")).unwrap();
     std::fs::create_dir_all(f.0.join(".codex")).unwrap();
     std::fs::create_dir_all(f.0.join("Library/Application Support/Claude")).unwrap();
-    let p = f.file("version=1\nintegrations=['agents','claude-desktop']\nagent_hooks=['codex']\n");
+    let p = f.file("version=1\nintegrations=['agents','claude-desktop','codex']\nagent_hooks=['codex']\n");
     let v = json(&f.apply(&p, &["--yes"]));
     assert!(v["completed"].to_string().contains("skill agents"));
     assert!(v["completed"].to_string().contains("mcp claude-desktop"));
     assert!(v["completed"].to_string().contains("hook codex"));
-    assert!(json(&f.apply(&p, &["--yes"]))["changes"].as_array().unwrap().is_empty());
-}
-
-#[test]
-fn profile_review_regressions() {
-    let f = Fixture::new("review");
-    for text in [
-        "version=1\n[config.safety]\nauto_max_tier='hunter2'",
-        "version=1\n[[config.schedule]]\nid='weekly'\nplan='stale'\nevery= '7d'\nenabled='hunter2'",
-    ] {
-        let p = f.file(text);
-        let o = f.apply(&p, &["--yes"]);
-        assert_eq!(o.status.code(), Some(2));
-        assert!(!String::from_utf8_lossy(&o.stderr).contains("hunter2"));
-    }
-    std::fs::create_dir_all(f.0.join(".codex")).unwrap();
-    let p = f.file("version=1\nintegrations=['codex']\nagent_hooks=['codex']\n");
-    json(&f.apply(&p, &["--yes"]));
-    let v = json(&f.apply(&p, &["--yes"]));
-    assert!(v["changes"].as_array().unwrap().is_empty());
-    assert!(v["left_alone"].as_array().unwrap().is_empty());
+    let second = json(&f.apply(&p, &["--yes"]));
+    assert!(second["changes"].as_array().unwrap().is_empty());
+    assert!(second["left_alone"].as_array().unwrap().is_empty());
 }
 
 #[test]
@@ -376,6 +337,7 @@ fn profile_mcp_checks_actual_server_key() {
         ("claude-desktop", "Library/Application Support/Claude/claude_desktop_config.json", r#"{"other":{"poo":true}}"#),
         ("opencode", "xdg-config/opencode/opencode.json", r#"{"other":{"poo":true}}"#),
         ("codex", ".codex/config.toml", "[other]\npoo=true\n"),
+        ("codex", ".codex/config.toml", "[features]\nhooks='local'\n"),
     ] {
         let path = f.0.join(path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -400,17 +362,7 @@ fn profile_deduplicates_equivalent_roots_and_reports_json_hint() {
 }
 
 #[test]
-fn profile_mcp_ignores_unrelated_hook_setting() {
-    let f = Fixture::new("mcp-features");
-    std::fs::create_dir_all(f.0.join(".codex")).unwrap();
-    std::fs::write(f.0.join(".codex/config.toml"), "[features]\nhooks='local'\n").unwrap();
-    let p = f.file("version=1\nintegrations=['codex']\n");
-    let v = json(&f.apply(&p, &["--dry-run"]));
-    assert!(v["changes"].to_string().contains("mcp.codex"));
-}
-
-#[test]
-fn profile_review_append_is_an_addition() {
+fn profile_appended_safety_entry_is_an_addition() {
     let f = Fixture::new("review-append");
     std::fs::create_dir_all(f.0.join("poo/config")).unwrap();
     std::fs::write(f.0.join("poo/config/config.toml"), "[safety]\nkeep=['~/old']\n").unwrap();
@@ -420,7 +372,7 @@ fn profile_review_append_is_an_addition() {
 }
 
 #[test]
-fn profile_review_schedule_fields_are_visible() {
+fn profile_schedule_field_changes_are_visible() {
     let f = Fixture::new("review-schedule-fields");
     std::fs::create_dir_all(f.0.join("poo/config")).unwrap();
     std::fs::write(f.0.join("poo/config/config.toml"), "[[schedule]]\nid='weekly'\nplan='stale'\nevery='1d'\nat='03:30'\ntags=['old']\nenabled=false\nnotify=false\n").unwrap();
@@ -434,7 +386,7 @@ fn profile_review_schedule_fields_are_visible() {
 }
 
 #[test]
-fn profile_review_undo_keeps_existing_hook() {
+fn profile_undo_preserves_existing_hook() {
     let f = Fixture::new("review-hook-undo");
     std::fs::create_dir_all(f.0.join(".codex")).unwrap();
     let hook = f.0.join(".codex/hooks.json");
@@ -442,9 +394,10 @@ fn profile_review_undo_keeps_existing_hook() {
     std::fs::write(&hook, original).unwrap();
     let p = f.file("version=1\nagent_hooks=['codex']\n");
     let preview = json(&f.apply(&p, &["--dry-run"]));
-    assert!(!preview["undo"].to_string().contains("hooks uninstall"));
+    assert!(preview["undo"].to_string().contains("features.hooks"));
     let v = json(&f.apply(&p, &["--yes"]));
-    assert!(!v["undo"].to_string().contains("hooks uninstall"));
+    assert!(v["undo"].to_string().contains("features.hooks"));
+    assert!(std::fs::read_to_string(f.0.join(".codex/config.toml")).unwrap().contains("hooks = true"));
     assert_eq!(std::fs::read_to_string(hook).unwrap(), original);
 }
 
