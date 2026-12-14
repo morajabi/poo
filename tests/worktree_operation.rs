@@ -73,7 +73,9 @@ fn unfinished_git_operations_keep_only_their_own_worktree() {
     assert!(!item.report_only && item.bucket == "worktrees");
     assert!(item.tier == Tier::Protected && paused(&item));
     assert!(cat.plans.iter().all(|plan| !poo::plan::eligible(plan, &item)));
-    assert!(item.reasons.iter().any(|r| r.contains("bisect")));
+    assert!(item.reasons[0].contains("bisect"));
+    assert_eq!(item.risks[0].tag, "git-operation");
+    assert!(item.risks.iter().any(|r| r.tag == "recent"));
     assert!(!paused(&worktree_item(&report, &sibling)));
     assert!(clean::admit(&item, &cat, &danger, &[]).unwrap_err().contains("bisect"));
 

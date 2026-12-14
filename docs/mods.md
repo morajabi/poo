@@ -170,13 +170,17 @@ poo combines cost with activity into a tier for each item:
 
 ### Risks and modes
 
-Every item carries `risks`. Each risk names the mode that may clean it anyway:
+Every item carries `risks`. Most risks name the mode that may clean it anyway:
 
 | mode (JSON) | CLI flag | allows |
 |---|---|---|
 | `safe` | (default) | items without risks; plans and schedules only ever use this |
 | `in-use` | `--include-in-use` | `recent`, `agent-active`, `review`, `whole-checkout`, `dirty` (poo stashes the real changes first, never build output) |
 | `dangerous` | `--dangerously-include-protected` | `build-running`, `app-running`, `data`, `protected`, `unreachable-commits` (saved to a `poo/<name>` branch first), paths outside your home folder except system trees (your own `roots` on an external drive need no flag) |
+
+The `git-operation` risk keeps a linked worktree in every mode, even with
+`--dangerously-include-protected`. poo checks the worktree's own Git directory again
+before moving files or removing it. Finish or abort the operation, then scan again.
 
 Status labels people see: junk, unused (cold), idle, in use (warm), active now (hot), check
 first (review), kept (protected).

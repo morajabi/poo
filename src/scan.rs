@@ -1269,17 +1269,17 @@ fn classify(raw: &Raw, rule: &Rule, cat: &Catalog, cfg: &Config, safety: &crate:
     let finish = |mut v: Verdict, t: Tier| {
         v.tier = t;
         tier_risks(t, &mut v.risks);
+        // Git can start or finish an operation in the main repo's metadata without
+        // changing the linked checkout. Recheck even when reusing an indexed Raw.
+        if raw.action == Some(ActionKind::WorktreeRemove) && raw.repo.is_some() {
+            if let Err(reason) = git::check_no_operation(&raw.path) {
+                v.tier = Tier::Protected;
+                v.reasons.insert(0, reason.clone());
+                v.risks.insert(0, Risk::new("git-operation", RiskLevel::Danger, reason));
+            }
+        }
         v
     };
-    // Git can start or finish an operation in the main repo's metadata without
-    // changing the linked checkout. Recheck even when reusing an indexed Raw.
-    if raw.action == Some(ActionKind::WorktreeRemove) {
-        if let Err(reason) = git::check_no_operation(&raw.path) {
-            v.reasons.insert(0, reason.clone());
-            v.risks.insert(0, Risk::new("git-operation", RiskLevel::Danger, reason));
-            return finish(v, Tier::Protected);
-        }
-    }
     // Running apps and builds make anything hot, even provider-tiered items.
     if let Some(app) = rule.running_apps.iter().find(|a| procs_list.iter().any(|p| &p.name == *a)) {
         v.reasons.push(format!("{} is running", app));
