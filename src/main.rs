@@ -664,6 +664,16 @@ enum BackupsCmd {
         #[arg(long, short)]
         yes: bool,
     },
+    /// Recreate a removed worktree and restore its saved pieces.
+    Recover {
+        id: String,
+        #[arg(long)]
+        to: std::path::PathBuf,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long, short)]
+        yes: bool,
+    },
     /// Apply the age limit and size budget from config now.
     Enforce,
     /// Print the backups folder.
@@ -2511,26 +2521,50 @@ fn backups_cmd(ctx: &Ctx, out: &Out, cmd: BackupsCmd) -> R {
         BackupsCmd::Ls => {
             let list = backup::list();
             let total = backup::total_bytes(&list);
+            let recoveries = backup::recoveries();
             if out.json {
-                emit(out, &json!({"backups": list, "total_bytes": total, "dir": backup::dir(), "budget_bytes": ctx.cfg.backup.max_backup_bytes, "auto_prune_days": ctx.cfg.backup.auto_prune_days}));
+                emit(
+                    out,
+                    &json!({"recoveries": recoveries, "backups": list, "total_bytes": total, "dir": backup::dir(), "budget_bytes": ctx.cfg.backup.max_backup_bytes, "auto_prune_days": ctx.cfg.backup.auto_prune_days}),
+                );
             } else if list.is_empty() {
                 println!("No backups. poo saves ignored config files and data, stashes and rescue branches here before removing worktrees.");
             } else {
                 render::backups(&list, total, &ctx.cfg.backup);
             }
+            if !out.json {
+                render::recoveries(&recoveries);
+            }
             Ok(())
         }
-        BackupsCmd::Prune { ids, older_than, all, dry_run, yes } => {
+        BackupsCmd::Prune {
+            ids,
+            older_than,
+            all,
+            dry_run,
+            yes,
+        } => {
             let days = match older_than {
-                Some(s) => Some(s.trim_end_matches('d').parse::<u32>().map_err(|_| CliError::new("usage", 2, "use --older-than 30d"))?),
+                Some(s) => Some(
+                    s.trim_end_matches('d')
+                        .parse::<u32>()
+                        .map_err(|_| CliError::new("usage", 2, "use --older-than 30d"))?,
+                ),
                 None if all => Some(0),
                 None => None,
             };
             if ids.is_empty() && days.is_none() {
-                return Err(CliError::new("usage", 2, "pass backup ids, --older-than 30d or --all"));
+                return Err(CliError::new(
+                    "usage",
+                    2,
+                    "pass backup ids, --older-than 30d or --all",
+                ));
             }
             if !dry_run && !yes && (!is_tty(0) || out.json) {
-                return Err(CliError::new("needs_approval", 5, "pruning backups is permanent").hint("pass --yes"));
+                return Err(
+                    CliError::new("needs_approval", 5, "pruning backups is permanent")
+                        .hint("pass --yes"),
+                );
             }
             if !dry_run && !yes && !confirm("Prune these backups permanently (stashes are dropped, rescue branches deleted)?") {
                 println!("Cancelled.");
@@ -2540,7 +2574,12 @@ fn backups_cmd(ctx: &Ctx, out: &Out, cmd: BackupsCmd) -> R {
             if out.json {
                 emit(out, &serde_json::to_value(&r).unwrap_or_default());
             } else {
-                println!("{} {} backup(s), {}.", if dry_run { "Would prune" } else { "Pruned" }, r.pruned.len(), bytes(r.freed_bytes));
+                println!(
+                    "{} {} backup(s), {}.",
+                    if dry_run { "Would prune" } else { "Pruned" },
+                    r.pruned.len(),
+                    bytes(r.freed_bytes)
+                );
                 for (id, e) in &r.failed {
                     println!("✗ {}: {}", id, e);
                 }
@@ -2550,10 +2589,16 @@ fn backups_cmd(ctx: &Ctx, out: &Out, cmd: BackupsCmd) -> R {
         BackupsCmd::Restore { id, to, yes } => {
             // An unknown id fails before asking for --yes.
             if !backup::list().iter().any(|b| b.id == id) {
-                return Err(CliError::new("not_found", 3, format!("no backup `{}`", id)).hint("ids come from `poo backups`"));
+                return Err(CliError::new("not_found", 3, format!("no backup `{}`", id))
+                    .hint("ids come from `poo backups`"));
             }
             if !yes && !is_tty(0) {
-                return Err(CliError::new("needs_approval", 5, "restoring writes files into the original folder (or --to)").hint("pass --yes"));
+                return Err(CliError::new(
+                    "needs_approval",
+                    5,
+                    "restoring writes files into the original folder (or --to)",
+                )
+                .hint("pass --yes"));
             }
             let (msg, n) = backup::restore(&id, to.as_deref())?;
             if out.json {
@@ -2563,12 +2608,64 @@ fn backups_cmd(ctx: &Ctx, out: &Out, cmd: BackupsCmd) -> R {
             }
             Ok(())
         }
+        BackupsCmd::Recover {
+            id,
+            to,
+            dry_run,
+            yes,
+        } => {
+            if !backup::recoveries().iter().any(|r| r.id == id) {
+                return Err(CliError::new(
+                    "not_found",
+                    3,
+                    format!("no recovery `{}`", id),
+                ));
+            }
+            let preview = backup::recover(&id, &to, true)?;
+            if !dry_run && !preview.ok {
+                return Err(CliError::new("missing", 2, preview.missing.join("; ")));
+            }
+            if !dry_run && !yes && (!is_tty(0) || out.json) {
+                return Err(
+                    CliError::new("needs_approval", 5, "recovery creates a worktree")
+                        .hint("pass --yes"),
+                );
+            }
+            if !dry_run && !yes && !confirm("Create this recovered worktree?") {
+                println!("Cancelled.");
+                return Ok(());
+            }
+            let plan = if dry_run {
+                preview
+            } else {
+                backup::recover(&id, &to, false)?
+            };
+            if out.json {
+                emit(out, &serde_json::to_value(&plan).unwrap_or_default());
+            } else {
+                println!("{}", plan.message);
+                println!("checkout {} at {} (saved branch: {})", plan.to.display(), plan.recovery.head, plan.recovery.branch.as_deref().unwrap_or("detached"));
+                for part in &plan.recovery.parts { println!("  {} {} ({})", if part.available { "available" } else { "missing" }, part.kind, part.backup_id); }
+                for note in &plan.recovery.omitted { println!("  omitted: {}", note); }
+                for m in &plan.missing {
+                    println!("missing: {}", m);
+                }
+            }
+            if !plan.ok {
+                return Err(CliError::new("missing", 2, plan.missing.join("; ")));
+            }
+            Ok(())
+        }
         BackupsCmd::Enforce => {
             let r = backup::enforce(&ctx.cfg.backup);
             if out.json {
                 emit(out, &serde_json::to_value(&r).unwrap_or_default());
             } else {
-                println!("Pruned {} backup(s), {}.", r.pruned.len(), bytes(r.freed_bytes));
+                println!(
+                    "Pruned {} backup(s), {}.",
+                    r.pruned.len(),
+                    bytes(r.freed_bytes)
+                );
             }
             Ok(())
         }

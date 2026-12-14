@@ -868,3 +868,32 @@ mod tests {
         }
     }
 }
+pub fn recoveries(list: &[crate::backup::Recovery]) {
+    if list.is_empty() {
+        return;
+    }
+    let st = Style::new();
+    println!("\n{}", st.bold("Recoveries"));
+    for r in list {
+        println!(
+            "{}  {}  {}@{}  {}",
+            r.id,
+            r.label,
+            r.branch.as_deref().unwrap_or("detached"),
+            &r.head[..r.head.len().min(8)],
+            r.repo
+        );
+        for p in &r.parts {
+            println!(
+                "  {} {} {} ({})",
+                if p.available { "available" } else { "missing" },
+                p.kind,
+                p.backup_id,
+                p.r#ref.as_deref().unwrap_or("")
+            );
+            }
+        for note in &r.omitted {
+            println!("  omitted: {}", note);
+        }
+    }
+}

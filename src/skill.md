@@ -31,6 +31,7 @@ item gets a tier that says how much regret cleaning it causes.
   Use a mode only after the user agreed to it for those items; quote poo's warnings.
 - Before cleaning, poo backs up what removal would lose (small ignored config files,
   stashes, rescue branches) and lists them in `poo backups`. Tell the user about them.
+  `poo backups recover <id> --to <new-folder> --dry-run` previews recreating a saved worktree and its backups.
 - Before cleaning anything beyond junk, show the user what goes: sizes, tiers and
   reasons from poo's output.
 - Use IDs and paths exactly as poo prints them. Do not predict them.

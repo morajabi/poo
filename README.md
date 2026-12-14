@@ -125,6 +125,7 @@ Schedules and the low-disk guard stop at `idle` by default. Nothing automatic ev
 - Nothing is deleted until you confirm it or turn on a schedule or hook.
 - Worktrees are backed up first: uncommitted work is stashed, detached commits saved to a
   branch, small ignored files like `.env` copied aside. `poo backups` restores them.
+  `poo backups recover <id> --to <new-folder>` recreates a saved worktree and its backups together.
   Other ignored files go with the worktree; `backup.ignored_data = true` backs up the ones
   no rule explains (run output, notes) and data like archives and local databases too, and
   keeps a worktree whose backup would not fit in `backup.max_backup_bytes`. Once a worktree

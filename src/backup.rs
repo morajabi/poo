@@ -354,3 +354,190 @@ fn walk(d: &Path) -> Vec<PathBuf> {
     }
     out
 }
+/// A snapshot of the pieces saved by one worktree removal.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecoveryPart {
+    pub backup_id: String,
+    pub kind: String,
+    pub r#ref: Option<String>,
+    pub stash_oid: Option<String>,
+    #[serde(default)]
+    pub files: Vec<String>,
+    #[serde(default)]
+    pub available: bool,
+}
+
+impl RecoveryPart {
+    pub fn from_backup(b: &Backup, stash_oid: Option<String>, files: Vec<String>) -> Self {
+        Self {
+            backup_id: b.id.clone(),
+            kind: b.kind.clone(),
+            r#ref: b.r#ref.clone().or_else(|| b.path.clone()),
+            stash_oid,
+            files,
+            available: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Recovery {
+    pub id: String,
+    pub at: i64,
+    pub label: String,
+    pub source: String,
+    pub repo: String,
+    pub head: String,
+    pub branch: Option<String>,
+    pub parts: Vec<RecoveryPart>,
+    pub omitted: Vec<String>,
+}
+
+pub fn record_recovery(mut recovery: Recovery) -> Result<Recovery> {
+    if recovery.id.is_empty() {
+        recovery.id = short_hash(&format!(
+            "{}|{}|{:?}",
+            recovery.source,
+            recovery.at,
+            recovery
+                .parts
+                .iter()
+                .map(|p| &p.backup_id)
+                .collect::<Vec<_>>()
+        ));
+    }
+    std::fs::create_dir_all(dir())?;
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir().join("recoveries.jsonl"))?;
+    let mut line = serde_json::to_vec(&recovery)?;
+    line.push(b'\n');
+    f.write_all(&line)?;
+    Ok(recovery)
+}
+
+pub fn recoveries() -> Vec<Recovery> {
+    let backups = read_all();
+    let mut records: Vec<Recovery> = std::fs::read_to_string(dir().join("recoveries.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect();
+    for r in &mut records {
+        for part in &mut r.parts {
+            part.available = backups
+                .iter()
+                .find(|b| b.id == part.backup_id)
+                .is_some_and(|b| match part.kind.as_str() {
+                    "stash" => part.stash_oid.as_deref().is_some_and(|oid| {
+                        git(&r.repo, &["stash", "list", "--format=%H"])
+                            .is_some_and(|list| list.lines().any(|line| line == oid))
+                    }),
+                    "files" => b.path.as_deref().is_some_and(|p| {
+                        Path::new(p).is_dir()
+                            && part.files.iter().all(|f| Path::new(p).join(f).is_file())
+                    }),
+                    _ => exists(b),
+                });
+        }
+    }
+    records.sort_by(|a, b| b.at.cmp(&a.at));
+    records
+}
+
+#[derive(Debug, Serialize)]
+pub struct RecoveryPlan {
+    pub recovery: Recovery,
+    pub to: PathBuf,
+    pub missing: Vec<String>,
+    pub ok: bool,
+    pub message: String,
+}
+
+pub fn recover(id: &str, to: &Path, dry_run: bool) -> Result<RecoveryPlan> {
+    let recovery = recoveries()
+        .into_iter()
+        .find(|r| r.id == id)
+        .ok_or_else(|| anyhow!("no recovery `{}`", id))?;
+    let mut missing = Vec::new();
+    if std::fs::symlink_metadata(to).is_ok() {
+        missing.push(format!("destination {} already exists", to.display()));
+    }
+    if git(&recovery.repo, &["rev-parse", "--git-dir"]).is_none() {
+        missing.push("repository is unavailable".into());
+    }
+    if git(
+        &recovery.repo,
+        &["cat-file", "-e", &format!("{}^{{commit}}", recovery.head)],
+    )
+    .is_none()
+    {
+        missing.push("saved HEAD is unavailable".into());
+    }
+    for p in &recovery.parts {
+        if !p.available {
+            missing.push(format!("{} backup {} is missing", p.kind, p.backup_id));
+        }
+    }
+    let mut plan = RecoveryPlan {
+        recovery,
+        to: to.to_path_buf(),
+        ok: missing.is_empty(),
+        missing,
+        message: "checkout will be detached at the saved HEAD".into(),
+    };
+    if dry_run || !plan.ok {
+        return Ok(plan);
+    }
+    std::fs::create_dir(to)?;
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&plan.recovery.repo)
+        .args(["worktree", "add", "--detach"])
+        .arg(to)
+        .arg(&plan.recovery.head)
+        .output();
+    match output {
+        Ok(o) if o.status.success() => {}
+        other => {
+            let _ = std::fs::remove_dir(to);
+            bail!("could not create checkout: {:?}", other);
+        }
+    }
+    for p in &plan.recovery.parts {
+        if p.kind == "files" {
+            let (_, copied) = restore(&p.backup_id, Some(to)).map_err(|e| {
+                anyhow!(
+                    "checkout kept at {}; restore failed: {}; backups are unchanged",
+                    to.display(),
+                    e
+                )
+            })?;
+            if copied != p.files.len() as u64 {
+                bail!("checkout kept at {}; some backup files could not be restored without overwriting or following links; backups are unchanged", to.display());
+            }
+        }
+    }
+    for p in &plan.recovery.parts {
+        if p.kind == "stash" {
+            let oid = p
+                .stash_oid
+                .as_deref()
+                .ok_or_else(|| anyhow!("stash identity missing"))?;
+            let output = std::process::Command::new("git")
+                .arg("-C")
+                .arg(to)
+                .args(["stash", "apply", oid])
+                .output()?;
+            if !output.status.success() {
+                bail!("checkout kept at {}; stash apply failed: {} {}; stash and backups are unchanged", to.display(), String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            }
+        }
+    }
+    plan.message = format!(
+        "recovered detached checkout at {}; backups are unchanged",
+        to.display()
+    );
+    Ok(plan)
+}

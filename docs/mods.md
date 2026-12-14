@@ -231,6 +231,7 @@ ignored folder poo cannot read, stays (risk `ignored-data`) until
 `--dangerously-include-protected` erases it, so give recurring tool or scratch folders a rule
 in your mod. It also stashes uncommitted work when you chose `--include-in-use`, and saves
 detached commits to a `poo/` branch. Every one is recorded: `poo backups` lists them,
+and `poo backups recover <id> --to <new-folder>` recreates a saved worktree with its backups;
 `poo backups restore <id>` copies files back into the worktree (never overwriting); once the
 worktree is gone, recreate it and pass `--to <folder>`, or copy them from the backup folder
 `poo backups` shows. `poo backups prune <id>|--older-than 30d` removes them. File backups have a budget

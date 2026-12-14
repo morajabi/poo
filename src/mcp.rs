@@ -456,7 +456,7 @@ fn call(ctx: &mut Ctx, name: &str, a: &Value) -> Result<Value> {
             match action.as_str() {
                 "list" => {
                     let l = crate::backup::list();
-                    Ok(json!({"backups": l, "total_bytes": crate::backup::total_bytes(&l), "budget_bytes": ctx.cfg.backup.max_backup_bytes}))
+                    Ok(json!({"recoveries": crate::backup::recoveries(), "backups": l, "total_bytes": crate::backup::total_bytes(&l), "budget_bytes": ctx.cfg.backup.max_backup_bytes}))
                 }
                 "prune" => {
                     let ids: Vec<String> = a.get("ids").and_then(|v| v.as_array()).map(|v| v.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
