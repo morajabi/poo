@@ -259,10 +259,71 @@ pub fn run_capture(cmd: &[&str], timeout_secs: u64) -> Option<String> {
     run_capture_bytes(cmd, timeout_secs).map(|out| String::from_utf8_lossy(&out).into_owned())
 }
 
+/// Counts the git and gh children running at once and makes the next one wait when `max` are
+/// out. A scan over thousands of worktrees asks git a handful of questions about each; without
+/// a bound every scan thread has a child of its own and the machine runs out of CPU.
+pub struct Gate {
+    max: usize,
+    running: std::sync::Mutex<usize>,
+    freed: std::sync::Condvar,
+    peak: std::sync::atomic::AtomicUsize,
+}
+
+/// Held while one child runs; the next waiter starts when it drops.
+pub struct Permit<'a>(Option<&'a Gate>);
+
+impl Gate {
+    /// `max` 0 means no bound.
+    pub const fn new(max: usize) -> Gate {
+        Gate { max, running: std::sync::Mutex::new(0), freed: std::sync::Condvar::new(), peak: std::sync::atomic::AtomicUsize::new(0) }
+    }
+
+    pub fn acquire(&self) -> Permit<'_> {
+        if self.max == 0 {
+            return Permit(None);
+        }
+        let mut n = self.running.lock().unwrap_or_else(|e| e.into_inner());
+        while *n >= self.max {
+            n = self.freed.wait(n).unwrap_or_else(|e| e.into_inner());
+        }
+        *n += 1;
+        self.peak.fetch_max(*n, std::sync::atomic::Ordering::Relaxed);
+        Permit(Some(self))
+    }
+
+    /// The most children that ran at once.
+    pub fn peak(&self) -> usize {
+        self.peak.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+impl Drop for Permit<'_> {
+    fn drop(&mut self) {
+        if let Some(g) = self.0 {
+            *g.running.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+            g.freed.notify_one();
+        }
+    }
+}
+
+/// `scan.max_subprocesses` (default 4) from the config file, read once.
+fn git_gate() -> &'static Gate {
+    static GATE: std::sync::OnceLock<Gate> = std::sync::OnceLock::new();
+    GATE.get_or_init(|| Gate::new(crate::config::Config::load().map_or(crate::config::DEFAULT_MAX_SUBPROCESSES, |c| c.scan.max_subprocesses)))
+}
+
+/// A permit to start `program` when it is git or gh, which a scan runs by the thousand.
+pub(crate) fn subprocess_permit(program: &str) -> Option<Permit<'static>> {
+    let name = Path::new(program).file_name().and_then(|n| n.to_str()).unwrap_or(program);
+    matches!(name, "git" | "gh").then(|| git_gate().acquire())
+}
+
 pub(crate) fn run_capture_bytes(cmd: &[&str], timeout_secs: u64) -> Option<Vec<u8>> {
     use std::io::Read;
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
+    // The timeout runs from the start, not from the wait for a turn.
+    let _permit = subprocess_permit(cmd.first()?);
     // Its own process group, so a timeout also stops what it started.
     let mut child = Command::new(cmd.first()?)
         .args(&cmd[1..])
@@ -491,6 +552,45 @@ pub fn tool_path(program: &str) -> std::ffi::OsString {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn gate_bounds_how_many_run_at_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let gate = super::Gate::new(3);
+        let now = AtomicUsize::new(0);
+        let seen = AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            for _ in 0..16 {
+                s.spawn(|| {
+                    let _p = gate.acquire();
+                    let n = now.fetch_add(1, Ordering::SeqCst) + 1;
+                    seen.fetch_max(n, Ordering::SeqCst);
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                    now.fetch_sub(1, Ordering::SeqCst);
+                });
+            }
+        });
+        assert!(seen.load(Ordering::SeqCst) <= 3);
+        assert_eq!(gate.peak(), 3);
+    }
+
+    #[test]
+    fn gate_without_a_bound_never_waits_and_a_dropped_permit_frees_a_turn() {
+        let open = super::Gate::new(0);
+        let held: Vec<_> = (0..10).map(|_| open.acquire()).collect();
+        assert_eq!(held.len(), 10);
+        let one = super::Gate::new(1);
+        drop(one.acquire());
+        drop(one.acquire());
+        assert_eq!(one.peak(), 1);
+    }
+
+    #[test]
+    fn only_git_and_gh_take_a_permit() {
+        assert!(super::subprocess_permit("/usr/bin/git").is_some());
+        assert!(super::subprocess_permit("gh").is_some());
+        assert!(super::subprocess_permit("tmutil").is_none());
+    }
+
     use super::*;
 
     #[test]

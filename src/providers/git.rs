@@ -343,6 +343,7 @@ impl Landed {
 
 fn succeeds(repo: &Path, args: &[&str]) -> bool {
     let d = repo.to_string_lossy().to_string();
+    let _permit = crate::util::subprocess_permit("git");
     std::process::Command::new("git")
         .args(["--no-optional-locks", "-C", &d])
         .args(args)
