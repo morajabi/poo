@@ -145,6 +145,8 @@ poo schedule add guard      # below 5 GB free, clean until 20 GB are free
 poo hooks install all       # agents clean a worktree once its work landed
 ```
 
+On Linux, schedules use a systemd user timer; without a user manager, run `poo schedule tick` from your own scheduler.
+
 ## CLI
 
 ```

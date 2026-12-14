@@ -533,8 +533,9 @@ fn schedules_tool(ctx: &mut Ctx, a: &Value) -> Result<Value> {
     };
     let save = |ctx: &mut Ctx, cfg: crate::config::Config| -> Result<Value> {
         cfg.save()?;
-        let note = sch::sync_agent(&cfg)?;
+        let note = sch::sync_agent(&cfg);
         ctx.reload()?;
+        let note = note?;
         Ok(json!({"ok": true, "agent": note, "schedules": ctx.cfg.schedule}))
     };
     match action.as_str() {

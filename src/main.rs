@@ -759,7 +759,7 @@ enum ScheduleCmd {
     /// Called by the scheduler every 15 minutes.
     #[command(hide = true)]
     Tick,
-    /// Reinstall the launchd agent (macOS) or systemd user timer (Linux).
+    /// Reinstall the launchd agent (macOS) or systemd user timer (Linux, even with no enabled schedules).
     Install,
     /// Remove the launchd agent (macOS) or systemd user timer (Linux); schedules stay in config.
     Uninstall,
@@ -2319,16 +2319,19 @@ fn print_doctor(ctx: &Ctx, roots: &[std::path::PathBuf], detected: bool, integra
     let enabled = ctx.cfg.schedule.iter().filter(|s| s.enabled).count();
     if enabled == 0 {
         line(None, "no schedules".into(), Some("see `poo schedule presets`".into()));
-    } else if poo::schedule::agent_loaded() && poo::schedule::manager_note().is_some() {
-        line(Some(false), "scheduler service failed".into(), poo::schedule::manager_note().map(String::from));
-    } else if poo::schedule::agent_loaded() {
-        line(Some(true), format!("scheduler running for {} schedule{}", enabled, if enabled == 1 { "" } else { "s" }), None);
     } else {
-        line(
-            Some(false),
-            format!("{} schedule{} on, but the scheduler is not {}", enabled, if enabled == 1 { "" } else { "s" }, if poo::schedule::agent_installed() { if cfg!(target_os = "linux") { "running" } else { "loaded" } } else { "installed" }),
-            Some(poo::schedule::manager_note().unwrap_or("run `poo schedule install`").into()),
-        );
+        let (loaded, note) = poo::schedule::agent_status();
+        if loaded && note.is_some() {
+            line(Some(false), "scheduler service failed".into(), note.map(String::from));
+        } else if loaded {
+            line(Some(true), format!("scheduler running for {} schedule{}", enabled, if enabled == 1 { "" } else { "s" }), None);
+        } else {
+            line(
+                Some(false),
+                format!("{} schedule{} on, but the scheduler is not {}", enabled, if enabled == 1 { "" } else { "s" }, if poo::schedule::agent_installed() { if cfg!(target_os = "linux") { "running" } else { "loaded" } } else { "installed" }),
+                Some(note.unwrap_or("run `poo schedule install`").into()),
+            );
+        }
     }
 
     // Tools poo uses when they are there.

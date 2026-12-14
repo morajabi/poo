@@ -1,5 +1,12 @@
 //! systemd user units and the manager operations used to maintain them.
 use anyhow::{bail, Result};
+
+#[derive(Debug)]
+pub struct NoManager;
+impl std::fmt::Display for NoManager {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(MANUAL) }
+}
+impl std::error::Error for NoManager {}
 use std::path::{Path, PathBuf};
 
 
@@ -28,12 +35,13 @@ pub fn systemd_units(
     path: &str,
     home: &str,
     vars: &[(&str, String)],
-) -> (String, String) {
+) -> Result<(String, String)> {
+    if log.contains(['\r', '\n']) { bail!("scheduler log path contains a newline, which systemd does not support"); }
     let env = format!("Environment=\"PATH={}\"\nEnvironment=\"HOME={}\"\n{}", quote(path, false), quote(home, false), config_environment(vars));
     let log = log.replace('%', "%%");
     let service = format!("[Unit]\nDescription=poo scheduler\n\n[Service]\nType=oneshot\nExecStart=\"{}\" schedule tick\n{}Nice=10\nIOSchedulingClass=idle\nStandardOutput=append:{}\nStandardError=append:{}\n", quote(bin, true), env, log, log);
     let timer = format!("[Unit]\nDescription=poo scheduler timer\n\n[Timer]\nOnActiveSec=1s\nOnUnitActiveSec={}\n\n[Install]\nWantedBy=timers.target\n", super::TICK_SECS);
-    (service, timer)
+    Ok((service, timer))
 }
 
 fn config_environment(vars: &[(&str, String)]) -> String {
@@ -46,12 +54,17 @@ fn config_environment(vars: &[(&str, String)]) -> String {
     env
 }
 
-pub fn unit_matches_home_vars(text: &str, vars: &[(&str, String)]) -> bool {
+pub fn unit_matches_home_vars(text: &str, home: &str, vars: &[(&str, String)]) -> bool {
+    let expected_home = format!("Environment=\"HOME={}\"", quote(home, false));
+    let mut found_home = false;
     let mut config = String::new();
     for line in text.lines() {
         let line = line.trim_start();
-        if line.starts_with("Environment=\"PATH=") || line.starts_with("Environment=\"HOME=") {
-            // The generated PATH and HOME each occupy one quoted assignment.
+        if line.starts_with("Environment=\"HOME=") {
+            if found_home || line != expected_home { return false; }
+            found_home = true;
+        } else if line.starts_with("Environment=\"PATH=") {
+            // The generated PATH occupies one quoted assignment.
             if !line.ends_with('"') { return false; }
             let mut chars = line[13..line.len()-1].chars();
             while let Some(c) = chars.next() {
@@ -65,7 +78,7 @@ pub fn unit_matches_home_vars(text: &str, vars: &[(&str, String)]) -> bool {
             return false;
         }
     }
-    config == config_environment(vars)
+    found_home && config == config_environment(vars)
 }
 
 pub struct Manager {
@@ -140,7 +153,7 @@ fn write_unit(path: &Path, contents: &[u8]) -> Result<()> {
 }
 pub fn install_units(m: &Manager, dir: &Path, service: &str, timer: &str) -> Result<PathBuf> {
     if !manager_available(m) {
-        bail!(MANUAL);
+        return Err(NoManager.into());
     }
     std::fs::create_dir_all(dir)?;
     let paths = [dir.join(SERVICE), dir.join(TIMER)];
@@ -180,18 +193,18 @@ pub fn install_units(m: &Manager, dir: &Path, service: &str, timer: &str) -> Res
                 bail!("systemd reads {} instead of {}; start poo with the manager's XDG_CONFIG_HOME", found.map(|p| p.display().to_string()).unwrap_or_else(|| "no unit folder".into()), path.display());
             }
         }
-        m.checked(&["restart", TIMER])?;
         enable_attempted = true;
         m.checked(&["enable", TIMER])?;
+        m.checked(&["restart", TIMER])?;
         Ok(())
     })();
     if let Err(e) = result {
-        if !enabled && enable_attempted { let _ = m.checked(&["disable", TIMER]); }
+        let rollback = if !enabled && enable_attempted { m.checked(&["disable", "--now", TIMER]).err() } else { None };
         for (path, contents) in paths.iter().zip(&old) {
             match contents { Some(bytes) => write_unit(path, bytes)?, None if path.exists() => std::fs::remove_file(path)?, None => () }
         }
         let _ = m.checked(&["daemon-reload"]);
-        return Err(e);
+        return Err(match rollback { Some(rollback) => e.context(format!("failed to roll back timer enablement: {rollback}")), None => e });
     }
     Ok(paths[0].clone())
 }
@@ -206,7 +219,9 @@ pub fn remove_units(m: &Manager, dir: &Path) -> Result<()> {
                 }
             }
         }
-        m.checked(&["disable", "--now", TIMER])?;
+        if fragment(m, TIMER).is_some() {
+            m.checked(&["disable", "--now", TIMER])?;
+        }
     }
     for name in [SERVICE, TIMER] {
         match std::fs::remove_file(dir.join(name)) {
@@ -278,10 +293,10 @@ mod tests {
     #[test]
     fn systemd_units_tick_every_interval_and_round_trip() {
         let vars = vec![("POO_HOME", "a%\"\\$\n".to_string())];
-        let (service, timer) = systemd_units("/a b/$poo", "/tmp/log", "/bin", "/home", &vars);
+        let (service, timer) = systemd_units("/a b/$poo", "/tmp/log", "/bin", "/home", &vars).unwrap();
         assert!(service.contains("ExecStart=\"/a b/$$poo\" schedule tick"));
         assert!(service.contains("a%%\\\""));
-        assert!(unit_matches_home_vars(&service, &vars));
+        assert!(unit_matches_home_vars(&service, "/home", &vars));
         assert!(timer.contains("OnActiveSec=1s\nOnUnitActiveSec=900"));
         assert!(timer.contains("WantedBy=timers.target"));
     }
@@ -290,7 +305,7 @@ mod tests {
         let f = Fixture::new(None, "never matches");
         f.install().unwrap();
         assert!(f.dir.join(SERVICE).exists() && f.dir.join(TIMER).exists());
-        assert_eq!(f.calls(), "--user show -p Version --value\n--user show -p FragmentPath --value poo-scheduler.service\n--user show -p FragmentPath --value poo-scheduler.timer\n--user is-enabled poo-scheduler.timer\n--user daemon-reload\n--user show -p FragmentPath --value poo-scheduler.service\n--user show -p FragmentPath --value poo-scheduler.timer\n--user restart poo-scheduler.timer\n--user enable poo-scheduler.timer\n");
+        assert_eq!(f.calls(), "--user show -p Version --value\n--user show -p FragmentPath --value poo-scheduler.service\n--user show -p FragmentPath --value poo-scheduler.timer\n--user is-enabled poo-scheduler.timer\n--user daemon-reload\n--user show -p FragmentPath --value poo-scheduler.service\n--user show -p FragmentPath --value poo-scheduler.timer\n--user enable poo-scheduler.timer\n--user restart poo-scheduler.timer\n");
     }
     #[test]
     fn install_refuses_unread_folder() {
@@ -326,16 +341,16 @@ mod tests {
             if fail == "Version" {
                 assert_eq!(f.calls(), "--user show -p Version --value\n");
             } else {
-                assert_eq!(f.calls(), "--user show -p Version --value\n--user show -p FragmentPath --value poo-scheduler.service\n--user show -p FragmentPath --value poo-scheduler.timer\n--user disable --now poo-scheduler.timer\n--user daemon-reload\n");
+                assert_eq!(f.calls(), "--user show -p Version --value\n--user show -p FragmentPath --value poo-scheduler.service\n--user show -p FragmentPath --value poo-scheduler.timer\n--user show -p FragmentPath --value poo-scheduler.timer\n--user disable --now poo-scheduler.timer\n--user daemon-reload\n");
             }
         }
     }
     #[test]
     fn unknown_ownership_is_rejected() {
-        assert!(!unit_matches_home_vars("Environment=POO_HOME=/other/config", &[]));
-        assert!(!unit_matches_home_vars("Environment=\"XDG_FUTURE=value\"", &[]));
-        assert!(!unit_matches_home_vars("", &[]));
-        let (service, _) = systemd_units("/bin/poo", "/tmp/log", "/bin", "/home", &[]);
+        assert!(!unit_matches_home_vars("Environment=POO_HOME=/other/config", "/home", &[]));
+        assert!(!unit_matches_home_vars("Environment=\"XDG_FUTURE=value\"", "/home", &[]));
+        assert!(!unit_matches_home_vars("", "/home", &[]));
+        let (service, _) = systemd_units("/bin/poo", "/tmp/log", "/bin", "/home", &[]).unwrap();
         assert!(service.contains("UnsetEnvironment=POO_HOME POO_CONFIG_DIR POO_STATE_DIR XDG_CONFIG_HOME XDG_STATE_HOME"));
     }
     #[test]
@@ -383,7 +398,7 @@ mod tests {
             "case \"$*\" in", "case \"$*\" in\n  *is-enabled*|*restart*) exit 1 ;;");
         std::fs::write(&f.manager.program, script).unwrap();
         assert!(f.install().is_err());
-        assert!(!f.calls().contains("--user enable poo-scheduler.timer"));
+        assert!(f.calls().contains("--user disable --now poo-scheduler.timer"));
     }
     #[test]
     fn failed_service_is_distinct_from_active_timer_and_unknown() {
@@ -400,11 +415,45 @@ mod tests {
     #[test]
     fn ownership_ignores_path_contents_and_requires_exact_config() {
         let vars = vec![("POO_HOME", "a%\"\\".to_owned())];
-        let (service, _) = systemd_units("bin", "log", "/POO_HOME/XDG_STATE_HOME", "/XDG_CONFIG_HOME", &vars);
-        assert!(unit_matches_home_vars(&service, &vars));
-        assert!(!unit_matches_home_vars(&service.replace("UnsetEnvironment=", "#UnsetEnvironment="), &vars));
-        assert!(!unit_matches_home_vars(&(service.clone() + "EnvironmentFile=/tmp/config\n"), &vars));
-        assert!(!unit_matches_home_vars(&(service + "Environment=\"XDG_FUTURE=x\"\n"), &vars));
+        let (service, _) = systemd_units("bin", "log", "/POO_HOME/XDG_STATE_HOME", "/XDG_CONFIG_HOME", &vars).unwrap();
+        assert!(unit_matches_home_vars(&service, "/XDG_CONFIG_HOME", &vars));
+        assert!(!unit_matches_home_vars(&service.replace("UnsetEnvironment=", "#UnsetEnvironment="), "/XDG_CONFIG_HOME", &vars));
+        assert!(!unit_matches_home_vars(&(service.clone() + "EnvironmentFile=/tmp/config\n"), "/XDG_CONFIG_HOME", &vars));
+        assert!(!unit_matches_home_vars(&(service + "Environment=\"XDG_FUTURE=x\"\n"), "/XDG_CONFIG_HOME", &vars));
+    }
+    #[test]
+    fn fresh_restart_failure_restores_manager_state() {
+        let f = Fixture::new(None, "never matches");
+        let enabled = f.dir.join("enabled");
+        let active = f.dir.join("active");
+        let script = std::fs::read_to_string(&f.manager.program).unwrap().replace(
+            "case \"$*\" in",
+            &format!("case \"$*\" in\n  *is-enabled*) exit 4 ;;\n  *' enable '*) touch '{}' ;;\n  *' restart '*) touch '{}'; exit 1 ;;\n  *' disable --now '*) rm -f '{}' '{}' ;;", enabled.display(), active.display(), enabled.display(), active.display()));
+        std::fs::write(&f.manager.program, script).unwrap();
+        assert!(f.install().is_err());
+        assert!(!enabled.exists() && !active.exists());
+        assert!(!f.dir.join(SERVICE).exists() && !f.dir.join(TIMER).exists());
+    }
+    #[test]
+    fn home_and_log_path_are_checked() {
+        let (service, _) = systemd_units("bin", "/tmp/log", "/bin", "/home/one", &[]).unwrap();
+        assert!(!unit_matches_home_vars(&service, "/home/two", &[]));
+        for log in ["/tmp/a\nb", "/tmp/a\rb"] {
+            assert!(systemd_units("bin", log, "/bin", "/home", &[]).is_err());
+        }
+    }
+    #[test]
+    fn missing_timer_and_exit_four_are_tolerated() {
+        let f = Fixture::new(None, "never matches");
+        let script = std::fs::read_to_string(&f.manager.program).unwrap().replace(
+            "case \"$*\" in", "case \"$*\" in\n  *is-enabled*) exit 4 ;;");
+        std::fs::write(&f.manager.program, script).unwrap();
+        f.install().unwrap();
+        assert!(f.calls().contains("enable poo-scheduler.timer"));
+        let f = Fixture::new(Some(""), "disable");
+        std::fs::write(f.dir.join(SERVICE), "service").unwrap();
+        remove_units(&f.manager, &f.dir).unwrap();
+        assert!(!f.dir.join(SERVICE).exists());
     }
     #[test]
     fn status_and_fragment_use_fake_manager() {

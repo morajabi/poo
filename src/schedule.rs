@@ -233,7 +233,10 @@ fn uid() -> u32 {
 }
 
 pub fn agent_installed() -> bool {
-    agent_path().exists()
+    #[cfg(target_os = "linux")]
+    { agent_path().exists() || systemd::agent_dir().join("poo-scheduler.timer").exists() }
+    #[cfg(not(target_os = "linux"))]
+    { agent_path().exists() }
 }
 
 pub fn agent_loaded() -> bool {
@@ -241,6 +244,21 @@ pub fn agent_loaded() -> bool {
     { agent_installed() && systemd::agent_dir().join("poo-scheduler.timer").is_file() && agent_owner_conflict().is_none() && systemd::unit_loaded(&systemd::Manager::default()) }
     #[cfg(not(target_os = "linux"))]
     { crate::util::run_capture(&["launchctl", "print", &format!("gui/{}/{}", uid(), LABEL)], 5).is_some() }
+}
+
+/// Probe the scheduler once for status displays.
+pub fn agent_status() -> (bool, Option<&'static str>) {
+    #[cfg(target_os = "linux")]
+    {
+        let manager = systemd::Manager::default();
+        if !systemd::manager_available(&manager) { return (false, Some(systemd::MANUAL)); }
+        let loaded = agent_installed() && systemd::agent_dir().join("poo-scheduler.timer").is_file()
+            && agent_owner_conflict().is_none() && systemd::unit_loaded(&manager);
+        let note = (loaded && systemd::service_failed(&manager)).then_some("scheduler timer is running, but the last service run failed; check `systemctl --user status poo-scheduler.service`");
+        (loaded, note)
+    }
+    #[cfg(not(target_os = "linux"))]
+    { (agent_loaded(), None) }
 }
 
 pub fn manager_note() -> Option<&'static str> {
@@ -286,11 +304,14 @@ fn agent_owner_conflict() -> Option<String> {
     for path in paths {
         if let Ok(text) = std::fs::read_to_string(path) {
             #[cfg(target_os = "linux")]
-            let matches = systemd::unit_matches_home_vars(&text, &ours);
+            let matches = systemd::unit_matches_home_vars(&text, &crate::util::home().to_string_lossy(), &ours);
             #[cfg(not(target_os = "linux"))]
             let matches = plist_home_vars(&text) == ours;
             if !matches {
-                return Some("the scheduler agent belongs to another poo config; not touched".into());
+                #[cfg(target_os = "linux")]
+                return Some(format!("the scheduler agent belongs to another poo config; not touched (remove its units in {} to take it over)", agent_path().parent().unwrap().display()));
+                #[cfg(not(target_os = "linux"))]
+                return Some("the scheduler agent belongs to another poo config; not touched (run `poo schedule install` to take it over)".into());
             }
         }
     }
@@ -319,7 +340,7 @@ pub fn install_agent() -> Result<PathBuf> {
         let bin = std::fs::canonicalize(std::env::current_exe()?)?;
         let log = state_dir().join("scheduler.log");
         std::fs::create_dir_all(state_dir())?;
-        let (service, timer) = systemd::systemd_units(&bin.to_string_lossy(), &log.to_string_lossy(), &std::env::var("PATH").unwrap_or_default(), &crate::util::home().to_string_lossy(), &home_vars());
+        let (service, timer) = systemd::systemd_units(&bin.to_string_lossy(), &log.to_string_lossy(), &std::env::var("PATH").unwrap_or_default(), &crate::util::home().to_string_lossy(), &home_vars())?;
         return systemd::install_units(&systemd::Manager::default(), &systemd::agent_dir(), &service, &timer);
     }
     #[cfg(not(target_os = "linux"))]
@@ -407,7 +428,7 @@ pub fn sync_agent(cfg: &Config) -> Result<Option<String>> {
     let any = cfg.schedule.iter().any(|s| s.enabled);
     if any {
         #[cfg(target_os = "linux")]
-        let p = match install_agent() { Ok(p) => p, Err(e) if e.to_string() == systemd::MANUAL => return Ok(Some(systemd::MANUAL.into())), Err(e) => return Err(e) };
+        let p = match install_agent() { Ok(p) => p, Err(e) if e.downcast_ref::<systemd::NoManager>().is_some() => return Ok(Some(systemd::MANUAL.into())), Err(e) => return Err(e) };
         #[cfg(not(target_os = "linux"))]
         let p = install_agent()?;
         #[cfg(target_os = "linux")]
