@@ -238,14 +238,18 @@ pub fn agent_installed() -> bool {
 
 pub fn agent_loaded() -> bool {
     #[cfg(target_os = "linux")]
-    { agent_installed() && agent_owner_conflict().is_none() && systemd::unit_loaded(&systemd::Manager::default()) }
+    { agent_installed() && systemd::agent_dir().join("poo-scheduler.timer").is_file() && agent_owner_conflict().is_none() && systemd::unit_loaded(&systemd::Manager::default()) }
     #[cfg(not(target_os = "linux"))]
     { crate::util::run_capture(&["launchctl", "print", &format!("gui/{}/{}", uid(), LABEL)], 5).is_some() }
 }
 
 pub fn manager_note() -> Option<&'static str> {
     #[cfg(target_os = "linux")]
-    if !systemd::manager_available(&systemd::Manager::default()) { return Some(systemd::MANUAL); }
+    {
+        let manager = systemd::Manager::default();
+        if !systemd::manager_available(&manager) { return Some(systemd::MANUAL); }
+        if systemd::unit_loaded(&manager) && systemd::service_failed(&manager) { return Some("scheduler timer is running, but the last service run failed; check `systemctl --user status poo-scheduler.service`"); }
+    }
     None
 }
 
@@ -282,10 +286,10 @@ fn agent_owner_conflict() -> Option<String> {
     for path in paths {
         if let Ok(text) = std::fs::read_to_string(path) {
             #[cfg(target_os = "linux")]
-            let installed = systemd::unit_home_vars(&text);
+            let matches = systemd::unit_matches_home_vars(&text, &ours);
             #[cfg(not(target_os = "linux"))]
-            let installed = Some(plist_home_vars(&text));
-            if installed.as_ref() != Some(&ours) {
+            let matches = plist_home_vars(&text) == ours;
+            if !matches {
                 return Some("the scheduler agent belongs to another poo config; not touched".into());
             }
         }
@@ -319,19 +323,23 @@ pub fn install_agent() -> Result<PathBuf> {
         return systemd::install_units(&systemd::Manager::default(), &systemd::agent_dir(), &service, &timer);
     }
     #[cfg(not(target_os = "linux"))]
-    {
-        let bin = std::fs::canonicalize(std::env::current_exe()?)?;
-        let log = state_dir().join("scheduler.log");
-        std::fs::create_dir_all(state_dir())?;
-        let path = std::env::var("PATH").unwrap_or_default();
-        let path = format!("{}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", path);
-        let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
-        let mut env = format!("<key>PATH</key><string>{}</string><key>HOME</key><string>{}</string>", esc(&path), esc(&crate::util::home().to_string_lossy()));
-        for (var, v) in home_vars() {
-            env.push_str(&format!("<key>{}</key><string>{}</string>", var, esc(&v)));
-        }
-        let plist = format!(
-            r#"<?xml version="1.0" encoding="UTF-8"?>
+    { install_launchd_agent() }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn install_launchd_agent() -> Result<PathBuf> {
+    let bin = std::fs::canonicalize(std::env::current_exe()?)?;
+    let log = state_dir().join("scheduler.log");
+    std::fs::create_dir_all(state_dir())?;
+    let path = std::env::var("PATH").unwrap_or_default();
+    let path = format!("{}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", path);
+    let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let mut env = format!("<key>PATH</key><string>{}</string><key>HOME</key><string>{}</string>", esc(&path), esc(&crate::util::home().to_string_lossy()));
+    for (var, v) in home_vars() {
+        env.push_str(&format!("<key>{}</key><string>{}</string>", var, esc(&v)));
+    }
+    let plist = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
@@ -348,22 +356,21 @@ pub fn install_agent() -> Result<PathBuf> {
 </dict>
 </plist>
 "#,
-            label = LABEL,
-            bin = esc(&bin.to_string_lossy()),
-            env = env,
-            log = esc(&log.to_string_lossy()),
-        );
-        let p = agent_path();
-        std::fs::create_dir_all(p.parent().unwrap())?;
-        std::fs::write(&p, plist)?;
-        let domain = format!("gui/{}", uid());
-        let _ = std::process::Command::new("launchctl").args(["bootout", &format!("{}/{}", domain, LABEL)]).output();
-        let out = std::process::Command::new("launchctl").args(["bootstrap", &domain, &p.to_string_lossy()]).output()?;
-        if !out.status.success() {
-            bail!("launchctl bootstrap failed: {}", String::from_utf8_lossy(&out.stderr).trim());
-        }
-        Ok(p)
+        label = LABEL,
+        bin = esc(&bin.to_string_lossy()),
+        env = env,
+        log = esc(&log.to_string_lossy()),
+    );
+    let p = agent_path();
+    std::fs::create_dir_all(p.parent().unwrap())?;
+    std::fs::write(&p, plist)?;
+    let domain = format!("gui/{}", uid());
+    let _ = std::process::Command::new("launchctl").args(["bootout", &format!("{}/{}", domain, LABEL)]).output();
+    let out = std::process::Command::new("launchctl").args(["bootstrap", &domain, &p.to_string_lossy()]).output()?;
+    if !out.status.success() {
+        bail!("launchctl bootstrap failed: {}", String::from_utf8_lossy(&out.stderr).trim());
     }
+    Ok(p)
 }
 
 pub fn uninstall_agent() -> Result<()> {

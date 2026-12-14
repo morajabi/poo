@@ -2319,6 +2319,8 @@ fn print_doctor(ctx: &Ctx, roots: &[std::path::PathBuf], detected: bool, integra
     let enabled = ctx.cfg.schedule.iter().filter(|s| s.enabled).count();
     if enabled == 0 {
         line(None, "no schedules".into(), Some("see `poo schedule presets`".into()));
+    } else if poo::schedule::agent_loaded() && poo::schedule::manager_note().is_some() {
+        line(Some(false), "scheduler service failed".into(), poo::schedule::manager_note().map(String::from));
     } else if poo::schedule::agent_loaded() {
         line(Some(true), format!("scheduler running for {} schedule{}", enabled, if enabled == 1 { "" } else { "s" }), None);
     } else {
