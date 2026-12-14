@@ -16,7 +16,8 @@ use toml::Value;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Profile {
-    version: u32,
+    #[serde(rename = "version")]
+    _version: u32,
     #[serde(default)]
     integrations: Vec<String>,
     #[serde(default)]
@@ -43,6 +44,11 @@ pub fn load(path: &Path, overrides: &[String]) -> Result<Profile> {
     let table = value
         .as_table_mut()
         .ok_or_else(|| anyhow!("profile must be a table"))?;
+    match table.get("version").and_then(Value::as_integer) {
+        Some(1) => {}
+        Some(_) => bail!("profile was made for a newer poo (unsupported version)"),
+        None => bail!("profile version must be 1"),
+    }
     let mut vars: BTreeMap<String, String> = table
         .get("vars")
         .cloned()
@@ -58,30 +64,12 @@ pub fn load(path: &Path, overrides: &[String]) -> Result<Profile> {
     }
     // Defaults are bindings, not profile fields to expand recursively.
     table.remove("vars");
-    if let Some(projects) = value
-        .get_mut("config")
-        .and_then(|c| c.get_mut("projects"))
-        .and_then(Value::as_table_mut)
-    {
-        let old = std::mem::take(projects);
-        for (key, val) in old {
-            let mut expanded = Value::String(key);
-            substitute(&mut expanded, &vars)?;
-            let key = expanded.as_str().unwrap().to_owned();
-            if projects.insert(key, val).is_some() {
-                bail!("duplicate project after variable expansion");
-            }
-        }
-    }
     substitute(&mut value, &vars)?;
-    let p: Profile = value
-        .try_into()
-        .map_err(|_| anyhow!("invalid profile fields"))?;
-    if p.version != 1 {
-        bail!("profile was made for a newer poo (unsupported version)");
-    }
-    if p.config.contains_key("setup") {
-        bail!("config.setup is machine-specific and cannot be in a profile");
+    let p: Profile = value.try_into().map_err(|e| anyhow!("invalid profile fields: {}", e))?;
+    for section in ["setup", "telemetry", "updates", "menubar", "app", "hints"] {
+        if p.config.contains_key(section) {
+            bail!("config.{} is machine-specific and cannot be in a profile", section);
+        }
     }
     Ok(p)
 }
@@ -119,8 +107,14 @@ fn substitute(v: &mut Value, vars: &BTreeMap<String, String>) -> Result<()> {
             }
         }
         Value::Table(t) => {
-            for (_, x) in t.iter_mut() {
-                substitute(x, vars)?;
+            let old = std::mem::take(t);
+            for (key, mut x) in old {
+                let mut expanded = Value::String(key);
+                substitute(&mut expanded, vars)?;
+                substitute(&mut x, vars)?;
+                if t.insert(expanded.as_str().unwrap().to_owned(), x).is_some() {
+                    bail!("duplicate key after variable expansion");
+                }
             }
         }
         _ => {}
@@ -131,8 +125,6 @@ fn substitute(v: &mut Value, vars: &BTreeMap<String, String>) -> Result<()> {
 #[derive(Serialize)]
 pub struct Change {
     pub key: String,
-    #[serde(skip)]
-    segments: Vec<String>,
     pub action: String,
     pub old: Option<Value>,
     pub new: Value,
@@ -144,7 +136,6 @@ pub struct Plan {
     pub left_alone: Vec<String>,
     pub scheduler: String,
     pub undo: Vec<String>,
-    pub note: Option<String>,
     #[serde(skip)]
     pub config: Config,
     #[serde(skip)]
@@ -165,6 +156,19 @@ fn merge(base: &mut Value, patch: Value) {
                     merge(x, v);
                 } else {
                     a.insert(k, v);
+                }
+            }
+        }
+        (Value::Array(a), Value::Array(b)) => {
+            for item in b {
+                if let Some(id) = item.get("id").and_then(Value::as_str) {
+                    if let Some(existing) = a.iter_mut().find(|x| x.get("id").and_then(Value::as_str) == Some(id)) {
+                        *existing = item;
+                    } else {
+                        a.push(item);
+                    }
+                } else if !a.contains(&item) {
+                    a.push(item);
                 }
             }
         }
@@ -195,7 +199,6 @@ fn diffs(
     if old != Some(new) {
         out.push(Change {
             key: key.join("."),
-            segments: key.to_vec(),
             action: if old == defaults { "sets" } else { "replaces" }.into(),
             old: old.cloned(),
             new: new.clone(),
@@ -211,28 +214,60 @@ fn claude_available() -> bool {
     util::which("claude").is_some()
 }
 
+fn codex_config() -> Result<Option<String>> {
+    let path = std::env::var_os("CODEX_HOME").map(PathBuf::from)
+        .unwrap_or_else(|| util::home().join(".codex")).join("config.toml");
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+fn codex_hooks_enabled() -> bool {
+    codex_config().ok().flatten().and_then(|s| s.parse::<toml::Table>().ok())
+        .and_then(|t| t.get("features").and_then(|f| f.get("hooks")).and_then(Value::as_bool)) == Some(true)
+}
 fn codex_hook_conflict() -> bool {
-    let path = std::env::var_os("CODEX_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| util::home().join(".codex"))
-        .join("config.toml");
-    let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
-        Err(_) => return true,
-    };
-    if text.trim().is_empty() {
-        return false;
-    }
-    match text.parse::<toml::Table>() {
-        Ok(t) => {
-            let feature = t.get("features").and_then(|f| f.get("hooks"));
-            t.get("features").is_some_and(|f| !f.is_table())
-                || feature.is_some_and(|v| v.as_bool() != Some(true))
-                || (feature.is_none() && text.lines().any(|l| l.trim_start().starts_with("hooks") && l.contains("true")))
+    let Ok(text) = codex_config() else { return true };
+    let Some(text) = text else { return false };
+    let Ok(table) = text.parse::<toml::Table>() else { return true };
+    match table.get("features") {
+        None => false,
+        Some(Value::Table(features)) => match features.get("hooks") {
+            Some(v) => v.as_bool() != Some(true),
+            None => !text.lines().any(|l| l.trim() == "[features]"),
         },
-        Err(_) => true,
+        Some(_) => true,
     }
+}
+fn mcp_preflight(id: &str, path: &str) -> Result<()> {
+    let text = match std::fs::read_to_string(util::expand(path)) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    if id == "codex" {
+        let t: toml::Table = text.parse().context("invalid Codex TOML")?;
+        if let Some(features) = t.get("features") {
+            let features = features.as_table().ok_or_else(|| anyhow!("features must be a table"))?;
+            if features.get("hooks").is_some_and(|v| !v.is_bool()) {
+                bail!("features.hooks must be a boolean");
+            }
+        }
+        if let Some(servers) = t.get("mcp_servers") {
+            let servers = servers.as_table().ok_or_else(|| anyhow!("mcp_servers must be a table"))?;
+            if servers.contains_key("poo") { bail!("poo MCP entry already exists"); }
+            if !text.lines().any(|l| l.trim() == "[mcp_servers]" || l.trim().starts_with("[mcp_servers.")) {
+                bail!("inline mcp_servers cannot be safely extended");
+            }
+        }
+    } else {
+        let v: serde_json::Value = serde_json::from_str(&text).context("invalid MCP JSON")?;
+        let obj = v.as_object().ok_or_else(|| anyhow!("MCP config must be an object"))?;
+        let key = if id == "opencode" { "mcp" } else { "mcpServers" };
+        if obj.get(key).is_some_and(|v| !v.is_object()) { bail!("{} must be an object", key); }
+    }
+    Ok(())
 }
 
 pub fn plan(cfg: &Config, mut profile: Profile, cat: &Catalog) -> Result<Plan> {
@@ -254,70 +289,43 @@ pub fn plan(cfg: &Config, mut profile: Profile, cat: &Catalog) -> Result<Plan> {
             profile.config.remove("roots");
         }
     }
-    if let Some(schedules) = profile.config.remove("schedule") {
-        let incoming: Vec<Schedule> = schedules
-            .try_into()
-            .map_err(|_| anyhow!("invalid config section: schedule"))?;
-        let mut merged = cfg.schedule.clone();
-        for s in incoming {
-            schedule::validate(&s, cat).map_err(|_| anyhow!("invalid config section: schedule"))?;
-            merged.retain(|x| x.id != s.id);
-            merged.push(s);
+    if cfg.roots.is_empty() && profile.config.get("roots").and_then(Value::as_array).is_some_and(|r| !r.is_empty()) {
+        let (roots, _) = cfg.effective_roots();
+        if !roots.is_empty() {
+            left_alone.push(format!("detected roots will no longer be walked: {}; use poo roots add to retain them", roots.iter().map(|p| util::tilde(p)).collect::<Vec<_>>().join(", ")));
         }
-        profile
-            .config
-            .insert("schedule".into(), Value::try_from(merged)?);
     }
     let old = Value::try_from(cfg)?;
-    fn union(incoming: Option<&mut Value>, existing: Option<&Value>) {
-        if let (Some(Value::Array(incoming)), Some(Value::Array(existing))) = (incoming, existing) {
-            let mut values = existing.clone();
-            for item in incoming.iter() {
-                if !values.contains(item) { values.push(item.clone()); }
-            }
-            *incoming = values;
-        }
-    }
-    union(profile.config.get_mut("roots"), old.get("roots"));
-    if let Some(safety) = profile.config.get_mut("safety").and_then(Value::as_table_mut) {
-        for key in ["keep", "check_first"] {
-            union(safety.get_mut(key), old.get("safety").and_then(|v| v.get(key)));
-        }
-    }
     let defaults = Value::try_from(Config::default())?;
-    // Validate sections in isolation so serde diagnostics never reveal supplied values.
-    for (k, v) in &profile.config {
-        let mut candidate = old.clone();
-        let mut single = toml::Table::new();
-        single.insert(k.clone(), v.clone());
-        merge(&mut candidate, Value::Table(single));
-        let _: Config = candidate
-            .try_into()
-            .map_err(|_| anyhow!("invalid config section: {}", k))?;
-    }
+    let incoming_schedules: Vec<Schedule> = profile.config.get("schedule").cloned().map(Value::try_into).transpose().map_err(|e| anyhow!("invalid config.schedule: {}", e))?.unwrap_or_default();
     let mut effective = old.clone();
-    merge(&mut effective, Value::Table(profile.config.clone()));
-    let next: Config = effective
-        .clone()
-        .try_into()
-        .map_err(|_| anyhow!("invalid config section"))?;
-    ops::check_config(cfg, &next, cat).map_err(|_| anyhow!("invalid config values"))?;
+    merge(&mut effective, Value::Table(profile.config));
+    let next: Config = effective.try_into().map_err(|e: toml::de::Error| {
+        let mut message = e.to_string();
+        if let Some(start) = message.find("invalid type: string ") {
+            let value_start = start + "invalid type: string ".len();
+            if let Some(end) = message[value_start..].find(", expected") {
+                message.replace_range(value_start..value_start + end, "<value>");
+            }
+        }
+        anyhow!("invalid config: {}", message)
+    })?;
+    ops::check_config(cfg, &next, cat)?;
+    let next_catalog = crate::catalog::load(&next);
+    if let Some(error) = next_catalog.errors.iter().find(|e| !cat.errors.contains(e)) {
+        bail!("invalid config: {}", error);
+    }
+    for item in &incoming_schedules {
+        schedule::validate(item, &next_catalog).map_err(|e| anyhow!("invalid config.schedule {}: {}", item.id, e))?;
+        for bucket in item.buckets.iter().chain(&item.exclude_buckets) {
+            if !next_catalog.buckets.iter().any(|b| &b.id == bucket) {
+                bail!("invalid config.schedule {}: unknown bucket {}", item.id, bucket);
+            }
+        }
+    }
+    let effective = Value::try_from(&next)?;
     let mut changes = vec![];
     diffs(Some(&old), &effective, Some(&defaults), &[], &mut changes);
-    // A default explicitly present in config.toml is still a local value.
-    if let Ok(text) = std::fs::read_to_string(config::config_path()) {
-        if let Ok(written) = text.parse::<Value>() {
-            for change in &mut changes {
-                let mut value = Some(&written);
-                for part in &change.segments {
-                    value = value.and_then(|v| v.get(part));
-                }
-                if value.is_some() {
-                    change.action = "replaces".into();
-                }
-            }
-        }
-    }
     let agents = agent::status();
     let targets = hooks::status();
     for id in profile
@@ -343,6 +351,12 @@ pub fn plan(cfg: &Config, mut profile: Profile, cat: &Catalog) -> Result<Plan> {
                 });
             } else if !t.skill_current {
                 left_alone.push(format!("{} skill differs, left alone; refresh with poo integration install {} --skill-only", id, id));
+            }
+        }
+        if t.mcp_config.is_some() && id != "claude" {
+            if let Err(e) = mcp_preflight(&id, t.mcp_config.as_deref().unwrap()) {
+                left_alone.push(format!("{} MCP: {}; left alone", id, e));
+                continue;
             }
         }
         if t.mcp_config.is_some()
@@ -371,12 +385,12 @@ pub fn plan(cfg: &Config, mut profile: Profile, cat: &Catalog) -> Result<Plan> {
             .ok_or_else(|| anyhow!("unknown hook: {}", id))?;
         if !t.detected {
             missing.push(format!("hook: {}", id));
-        } else if !t.installed && id == "codex" && codex_hook_conflict() {
+        } else if id == "codex" && codex_hook_conflict() {
             left_alone.push(
                 "codex hook: incompatible features.hooks setting or unreadable config; left alone"
                     .into(),
             );
-        } else if !t.installed {
+        } else if !t.installed || (id == "codex" && !codex_hooks_enabled()) {
             steps.push(Step {
                 id,
                 kind: "hook",
@@ -387,7 +401,6 @@ pub fn plan(cfg: &Config, mut profile: Profile, cat: &Catalog) -> Result<Plan> {
     for s in &steps {
         changes.push(Change {
             key: format!("{}.{}", s.kind, s.id),
-            segments: vec![],
             action: "install".into(),
             old: None,
             new: Value::String(s.path.clone().unwrap_or_default()),
@@ -396,7 +409,7 @@ pub fn plan(cfg: &Config, mut profile: Profile, cat: &Catalog) -> Result<Plan> {
     let installed = schedule::agent_installed();
     let loaded = std::env::var_os("POO_NO_LAUNCHD").is_none() && schedule::agent_loaded();
     let scheduler = if installed && schedule::agent_conflict().is_some() {
-        "installed for another config or unavailable; check poo schedule status"
+        "installed for another config or unavailable; check poo schedule ls"
     } else if loaded {
         "loaded; schedules can clean at the next 15-minute tick"
     } else if installed {
@@ -414,14 +427,12 @@ pub fn plan(cfg: &Config, mut profile: Profile, cat: &Catalog) -> Result<Plan> {
     for step in &steps {
         undo.push(step_undo(step));
     }
-    let note = changes.iter().any(|c| c.action != "install").then(|| ops::retier_hint().to_string());
     Ok(Plan {
         changes,
         missing,
         left_alone,
         scheduler,
         undo,
-        note,
         config: next,
         steps,
     })
@@ -518,13 +529,19 @@ pub fn apply(plan: Plan) -> Result<Outcome> {
             errors.push("hook codex: incompatible features.hooks setting; left alone".into());
             continue;
         }
+        if s.kind == "mcp" {
+            if let Err(e) = mcp_preflight(&s.id, s.path.as_deref().unwrap_or_default()) {
+                errors.push(format!("mcp {}: {}", s.id, e));
+                continue;
+            }
+        }
         let result = match s.kind {
             "skill" => agent::install(&s.id, true, false).map(|_| ()),
             "mcp" => agent::install(&s.id, false, true).map(|_| ()),
             _ => hooks::install(&s.id).map(|_| ()),
         };
         let present = if s.kind == "hook" {
-            hooks::status().iter().any(|t| t.id == s.id && t.installed)
+            hooks::status().iter().any(|t| t.id == s.id && t.installed) && (s.id != "codex" || codex_hooks_enabled())
         } else {
             agent::status().iter().any(|t| {
                 t.id == s.id
@@ -535,9 +552,9 @@ pub fn apply(plan: Plan) -> Result<Outcome> {
                     }
             })
         };
-        if present {
+        if present || (s.kind == "hook" && hooks::status().iter().any(|t| t.id == s.id && t.installed)) {
             undo.push(step_undo(s));
-            if result.is_ok() {
+            if present && result.is_ok() {
                 completed.push(format!("{} {}", s.kind, s.id));
             }
         }

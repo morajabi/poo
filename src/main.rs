@@ -829,15 +829,7 @@ fn profile_cmd(ctx: &Ctx, out: &Out, cmd: ProfileCmd) -> R {
         poo::profile::load(&file, &var).map_err(|e| CliError::new("usage", 2, e.to_string()))?;
     let plan = poo::profile::plan(&ctx.cfg, profile, &ctx.cat)
         .map_err(|e| CliError::new("usage", 2, e.to_string()))?;
-    if dry_run {
-        if out.json {
-            emit(out, &serde_json::to_value(&plan).unwrap_or_default());
-        } else {
-            print_profile(&plan);
-        }
-        return Ok(());
-    }
-    if plan.changes.is_empty() {
+    if dry_run || plan.changes.is_empty() {
         if out.json {
             emit(out, &serde_json::to_value(&plan).unwrap_or_default());
         } else {
@@ -877,6 +869,7 @@ fn profile_cmd(ctx: &Ctx, out: &Out, cmd: ProfileCmd) -> R {
         }
         for s in &result.completed {
             println!("completed: {}", s);
+            if s == "config" { println!("{}", ops::retier_hint()); }
         }
         for s in &result.errors {
             eprintln!("failed: {}", s);
@@ -921,7 +914,6 @@ fn print_profile(plan: &poo::profile::Plan) {
         println!("{}", s);
     }
     println!("scheduler: {}", plan.scheduler);
-    if let Some(note) = &plan.note { println!("{}", note); }
     for s in &plan.undo {
         println!("undo: {}", s);
     }

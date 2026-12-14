@@ -63,9 +63,9 @@ fn json(o: &Output) -> serde_json::Value {
 #[test]
 fn profile_apply_is_idempotent_and_keeps_schedule_separate() {
     let f = Fixture::new("apply");
-    let p = f.file("version = 1\nintegrations = ['cursor']\n[config]\nroots = ['/no-such-poo-profile-root']\n[config.scan]\nwarm_days = 12\n[[config.schedule]]\nid = 'weekly'\nplan = 'stale'\nevery = '7d'\n");
+    let p = f.file("version = 1\nintegrations = ['agents']\n[config]\nroots = ['/no-such-poo-profile-root']\n[config.scan]\nwarm_days = 12\n[[config.schedule]]\nid = 'weekly'\nplan = 'stale'\nevery = '7d'\n");
     let v = json(&f.apply(&p, &["--yes"]));
-    assert!(v["plan"]["missing"].to_string().contains("cursor"));
+    assert!(v["plan"]["missing"].to_string().contains("agents"));
     assert!(v["plan"]["missing"].to_string().contains("root"));
     assert_eq!(v["plan"]["scheduler"], "not installed");
     assert!(std::fs::read_to_string(f.0.join("poo/config/config.toml"))
@@ -87,7 +87,7 @@ fn profile_preview_and_backup_restore() {
     let p = f.file("version=1\n[config.scan]\nwarm_days=12\n");
     let v = json(&f.apply(&p, &["--dry-run"]));
     assert_eq!(v["changes"][0]["old"], 7);
-    assert_eq!(v["changes"][0]["action"], "replaces");
+    assert_eq!(v["changes"][0]["action"], "sets");
     assert_eq!(std::fs::read_to_string(&config).unwrap(), original);
     assert_eq!(f.apply(&p, &[]).status.code(), Some(5));
     let v = json(&f.apply(&p, &["--yes"]));
@@ -137,7 +137,7 @@ fn profile_leaves_existing_components_untouched() {
     let mcp = codex.join("config.toml");
     let hook = codex.join("hooks.json");
     std::fs::write(&skill, "local skill").unwrap();
-    std::fs::write(&mcp, "[mcp_servers.poo]\ncommand='custom'\n").unwrap();
+    std::fs::write(&mcp, "[mcp_servers.poo]\ncommand='custom'\n[features]\nhooks=true\n").unwrap();
     std::fs::write(
         &hook,
         r#"{"hooks":{"Stop":[{"hooks":[{"command":"poo hook agent-done"}]}]}}"#,
@@ -284,5 +284,85 @@ fn profile_reports_partial_hook_write_and_undo() {
     assert!(result["errors"].to_string().contains("hook codex"));
     assert!(result["undo"].to_string().contains("poo hooks uninstall codex"));
     assert!(f.0.join(".codex/hooks.json").exists());
-    assert_eq!(std::fs::read_to_string(config).unwrap(), "# local config\n");
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), "# local config\n");
+    let retry = json(&f.apply(&p, &["--yes"]));
+    assert!(retry["completed"].to_string().contains("hook codex"));
+    assert!(std::fs::read_to_string(config).unwrap().contains("hooks = true"));
+    assert!(json(&f.apply(&p, &["--yes"]))["changes"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn profile_rejects_invalid_filters_and_newer_versions() {
+    let f = Fixture::new("validation");
+    for (input, expected) in [
+        ("version=2\nunknown='${missing}'", "newer poo"),
+        ("version=1\n[config.rule_overrides.misspelled]\nenabled=false", "misspelled"),
+        ("version=1\n[config.bucket_overrides.misspelled]\nenabled=false", "misspelled"),
+        ("version=1\n[[config.schedule]]\nid='weekly'\nplan='stale'\nevery='7d'\nexclude_buckets=['misspelled']", "misspelled"),
+        ("version=1\n[config.scan]\nwarm_days='bad'", "warm_days"),
+        ("version=1\n[config.backup]\nsecret_reference='fixture'", "secret_reference"),
+    ] {
+        let p = f.file(input);
+        let o = f.apply(&p, &["--yes"]);
+        assert_eq!(o.status.code(), Some(2), "{}", String::from_utf8_lossy(&o.stderr));
+        assert!(String::from_utf8_lossy(&o.stderr).contains(expected), "{}", String::from_utf8_lossy(&o.stderr));
+        assert!(!f.0.join("poo/config/config.toml").exists());
+    }
+}
+
+#[test]
+fn profile_preflights_codex_and_json_without_writes() {
+    let f = Fixture::new("preflight");
+    let codex = f.0.join(".codex");
+    std::fs::create_dir_all(&codex).unwrap();
+    let hook = codex.join("hooks.json");
+    std::fs::write(&hook, r#"{"hooks":{"Stop":[{"hooks":[{"command":"poo hook agent-done"}]}]}}"#).unwrap();
+    for input in ["[mcp_servers.\"poo\"]\ncommand='custom'\n[features]\nhooks=false\n", "mcp_servers=4\nfeatures = { other = true }\n", "mcp_servers = {}\nfeatures = { other = true }\n", "not valid toml"] {
+        std::fs::write(codex.join("config.toml"), input).unwrap();
+        let p = f.file("version=1\nintegrations=['codex']\nagent_hooks=['codex']\n");
+        let v = json(&f.apply(&p, &["--dry-run"]));
+        assert!(v["left_alone"].to_string().contains("codex"));
+        assert!(!v["changes"].to_string().contains("mcp.codex"));
+        assert!(!v["changes"].to_string().contains("hook.codex"));
+        json(&f.apply(&p, &["--yes"]));
+        assert_eq!(std::fs::read_to_string(codex.join("config.toml")).unwrap(), input);
+    }
+    let desktop = f.0.join("Library/Application Support/Claude");
+    std::fs::create_dir_all(&desktop).unwrap();
+    for input in ["{bad", r#"{"poo": true, "mcpServers": []}"#, r#"{"mcpServers": []}"#, "[]"] {
+        let target = desktop.join("claude_desktop_config.json");
+        std::fs::write(&target, input).unwrap();
+        let p = f.file("version=1\nintegrations=['claude-desktop']\n[config.scan]\nwarm_days=12\n");
+        let v = json(&f.apply(&p, &["--yes"]));
+        assert!(v.get("plan").unwrap_or(&v)["left_alone"].to_string().contains("MCP"));
+        assert_eq!(std::fs::read_to_string(target).unwrap(), input);
+    }
+}
+
+#[test]
+fn profile_reports_detected_roots_and_preserves_schedule_order() {
+    let f = Fixture::new("detected-roots");
+    std::fs::create_dir_all(f.0.join("dev")).unwrap();
+    std::fs::create_dir_all(f.0.join("other")).unwrap();
+    std::fs::create_dir_all(f.0.join("poo/config")).unwrap();
+    std::fs::write(f.0.join("poo/config/config.toml"), "[[schedule]]\nid='one'\nplan='stale'\nevery='1d'\n[[schedule]]\nid='two'\nplan='quick'\nevery='1d'\n").unwrap();
+    let p = f.file("version=1\n[config]\nroots=['~/other']\n[[config.schedule]]\nid='one'\nplan='stale'\nevery='1d'\n");
+    let v = json(&f.apply(&p, &["--dry-run"]));
+    assert!(v["left_alone"].to_string().contains("/dev"));
+    assert!(!v["changes"].to_string().contains("schedule"));
+    assert!(v.get("note").is_none());
+}
+
+#[test]
+fn profile_installs_fixture_components_once() {
+    let f = Fixture::new("install-components");
+    std::fs::create_dir_all(f.0.join(".agents")).unwrap();
+    std::fs::create_dir_all(f.0.join(".codex")).unwrap();
+    std::fs::create_dir_all(f.0.join("Library/Application Support/Claude")).unwrap();
+    let p = f.file("version=1\nintegrations=['agents','claude-desktop']\nagent_hooks=['codex']\n");
+    let v = json(&f.apply(&p, &["--yes"]));
+    assert!(v["completed"].to_string().contains("skill agents"));
+    assert!(v["completed"].to_string().contains("mcp claude-desktop"));
+    assert!(v["completed"].to_string().contains("hook codex"));
+    assert!(json(&f.apply(&p, &["--yes"]))["changes"].as_array().unwrap().is_empty());
 }
