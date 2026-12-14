@@ -23,6 +23,7 @@ pub mod safety;
 pub mod model;
 pub mod plan;
 pub mod procs;
+pub mod profile;
 pub mod providers;
 pub mod scan;
 pub mod schedule;

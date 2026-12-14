@@ -80,6 +80,11 @@ struct FilterArgs {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Preview and apply a reusable machine profile.
+    Profile {
+        #[command(subcommand)]
+        cmd: ProfileCmd,
+    },
     /// Interactive terminal UI (default with no command in a terminal).
     Ui,
     /// Free space, areas and plans (the default when piped or with --text).
@@ -796,6 +801,66 @@ enum IntegrationCmd {
     },
 }
 
+#[derive(Subcommand)]
+enum ProfileCmd {
+    /// Preview or apply a profile without starting the scheduler.
+    Apply {
+        file: std::path::PathBuf,
+        /// Override a profile variable (name=value).
+        #[arg(long)]
+        var: Vec<String>,
+        /// Show changes without writing them.
+        #[arg(long)]
+        dry_run: bool,
+        /// Confirm the changes.
+        #[arg(long, short)]
+        yes: bool,
+    },
+}
+
+fn profile_cmd(ctx: &Ctx, out: &Out, cmd: ProfileCmd) -> R {
+    let ProfileCmd::Apply { file, var, dry_run, yes } = cmd;
+    let profile = poo::profile::load(&file, &var).map_err(|e| CliError::new("usage", 2, e.to_string()))?;
+    let plan = poo::profile::plan(&ctx.cfg, profile, &ctx.cat).map_err(|e| CliError::new("usage", 2, e.to_string()))?;
+    if dry_run {
+        if out.json { emit(out, &serde_json::to_value(&plan).unwrap_or_default()); }
+        else { print_profile(&plan); }
+        return Ok(());
+    }
+    let loosened = poo::safety::loosens_with(&ctx.cfg, &plan.config, &ctx.cat);
+    agent_gate(yes, if loosened.is_empty() { "this profile installs persistent changes".into() } else { format!("this profile {} and lets poo clean more without asking", loosened.join(", ")) })?;
+    if plan.changes.is_empty() {
+        if out.json { emit(out, &serde_json::to_value(&plan).unwrap_or_default()); } else { print_profile(&plan); }
+        return Ok(());
+    }
+    if !yes {
+        print_profile(&plan);
+        if !confirm("Apply this profile?") { return Err(CliError::new("needs_approval", 5, "profile was not applied").hint("review the preview and pass --yes to apply")); }
+    }
+    let result = poo::profile::apply(plan)?;
+    if out.json { emit(out, &serde_json::to_value(&result).unwrap_or_default()); }
+    else {
+        if yes { print_profile(&result.plan); }
+        for s in &result.completed { println!("completed: {}", s); }
+        for s in &result.errors { eprintln!("failed: {}", s); }
+        println!("scheduler: {}; to start it: poo schedule install", result.plan.scheduler);
+        for s in &result.undo { println!("undo: {}", s); }
+    }
+    if !result.errors.is_empty() { return Err(CliError::new("partial", 6, "some profile steps failed; see completed steps and undo instructions")); }
+    Ok(())
+}
+
+fn print_profile(plan: &poo::profile::Plan) {
+    if plan.changes.is_empty() { println!("nothing to change"); }
+    for c in &plan.changes {
+        if c.action == "replaces" { println!("{}: replaces {} with {}", c.key, c.old.as_ref().map(ToString::to_string).unwrap_or_default(), c.new); }
+        else { println!("{}: {} {}", c.key, c.action, c.new); }
+    }
+    for s in &plan.missing { println!("missing: {}", s); }
+    for s in &plan.left_alone { println!("{}", s); }
+    println!("scheduler: {}", plan.scheduler);
+}
+
 struct Out {
     json: bool,
 }
@@ -1348,6 +1413,7 @@ fn real_main(cli: Cli) -> R {
         return poo::mcp::serve().map_err(Into::into);
     }
     let mut ctx = Ctx::load().map_err(config_error)?;
+    if let Cmd::Profile { cmd } = cmd { return profile_cmd(&ctx, &out, cmd); }
     if ctx.cfg.updates.check && !matches!(cmd, Cmd::Update { .. } | Cmd::Watch { .. }) && poo::update::background_allowed() {
         if let Some(n) = poo::update::background(ctx.cfg.updates.auto) {
             if !out.json && is_tty(2) {
@@ -1356,6 +1422,7 @@ fn real_main(cli: Cli) -> R {
         }
     }
     match cmd {
+        Cmd::Profile { .. } => unreachable!(),
         Cmd::Overview { rescan } => {
             let r = ops::report(&ctx, rescan, scan_opts(&out, false))?;
             clear_progress(&out);
@@ -2648,7 +2715,7 @@ const HELP_GROUPS: &[(&str, &[&str])] = &[
     ("Clean", &["plan", "clean", "free", "backups", "gc"]),
     ("Keep it tidy", &["scan", "watch", "schedule", "hooks"]),
     ("Agents", &["mcp", "integration", "prompt", "ask", "hint"]),
-    ("Set up and extend", &["setup", "roots", "config", "buckets", "rules", "mods", "catalog", "suggest", "doctor", "update"]),
+    ("Set up and extend", &["profile", "setup", "roots", "config", "buckets", "rules", "mods", "catalog", "suggest", "doctor", "update"]),
 ];
 
 fn grouped_help(cmd: &clap::Command) -> String {

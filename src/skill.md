@@ -286,3 +286,5 @@ tier and clean:
 
 Prefer config overrides (`poo config add safety.check_first <folder>`, `poo rules set <id> warm_days=7`, `poo rules disable <id>`,
 `poo buckets set <id> --name ...`) for small changes and a mod for new knowledge.
+
+For machine profiles, run `poo profile apply <file> --dry-run` first; pass `--yes` only after the user agrees.

@@ -148,7 +148,7 @@ pub fn status() -> Vec<Target> {
             Target {
                 id: s.id,
                 name: s.name,
-                detected: s.dir.is_dir() || s.also.iter().any(|d| d.exists()) || (!s.bin.is_empty() && which(s.bin).is_some()),
+                detected: s.dir.is_dir() || s.also.iter().any(|d| (std::env::var_os("POO_ISOLATED").is_none() || d.starts_with(home())) && d.exists()) || (!s.bin.is_empty() && which(s.bin).is_some()),
                 skill_path: skill_file.as_ref().map(|f| tilde(f)),
                 skill_installed: text.is_some(),
                 skill_current: text

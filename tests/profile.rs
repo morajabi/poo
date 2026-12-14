@@ -1,0 +1,214 @@
+//! Profile tests use only synthetic homes and agent files.
+use std::{
+    path::{Path, PathBuf},
+    process::{Command, Output},
+};
+
+struct Fixture(PathBuf);
+impl Fixture {
+    fn new(name: &str) -> Self {
+        let p = std::env::temp_dir().join(format!("poo-profile-{}-{}", std::process::id(), name));
+        std::fs::create_dir_all(&p).unwrap();
+        Self(p)
+    }
+    fn file(&self, text: &str) -> PathBuf {
+        let p = self.0.join("profile.toml");
+        std::fs::write(&p, text).unwrap();
+        p
+    }
+    fn run(&self, args: &[&str]) -> Output {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_poo"));
+        c.args(args)
+            .env("HOME", &self.0)
+            .env("POO_HOME", self.0.join("poo"))
+            .env("XDG_CONFIG_HOME", self.0.join("xdg-config"))
+            .env("XDG_STATE_HOME", self.0.join("xdg-state"))
+            .env("PATH", self.0.join("empty-path"))
+            .env("POO_ISOLATED", "1")
+            .env("POO_NO_LAUNCHD", "1")
+            .env("POO_NO_UPDATE_CHECK", "1")
+            .env("POO_AGENT", "0");
+        for key in [
+            "CODEX_HOME",
+            "CLAUDE_CONFIG_DIR",
+            "PI_CODING_AGENT_DIR",
+            "POO_CONFIG_DIR",
+            "POO_STATE_DIR",
+            "POO_READ_ONLY",
+        ] {
+            c.env_remove(key);
+        }
+        c.output().unwrap()
+    }
+    fn apply(&self, p: &Path, extra: &[&str]) -> Output {
+        let mut args = vec!["profile", "apply", p.to_str().unwrap(), "--json"];
+        args.extend_from_slice(extra);
+        self.run(&args)
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+fn json(o: &Output) -> serde_json::Value {
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    serde_json::from_slice(&o.stdout).unwrap()
+}
+
+#[test]
+fn profile_apply_is_idempotent_and_keeps_schedule_separate() {
+    let f = Fixture::new("apply");
+    let p = f.file("version = 1\nintegrations = ['cursor']\n[config]\nroots = ['/no-such-poo-profile-root']\n[config.scan]\nwarm_days = 12\n[[config.schedule]]\nid = 'weekly'\nplan = 'stale'\nevery = '7d'\n");
+    let v = json(&f.apply(&p, &["--yes"]));
+    assert!(v["plan"]["missing"].to_string().contains("cursor"));
+    assert!(v["plan"]["missing"].to_string().contains("root"));
+    assert_eq!(v["plan"]["scheduler"], "not installed");
+    assert!(std::fs::read_to_string(f.0.join("poo/config/config.toml"))
+        .unwrap()
+        .contains("weekly"));
+    assert!(!f.0.join("Library/LaunchAgents").exists());
+    let v = json(&f.apply(&p, &["--yes"]));
+    assert_eq!(v["changes"].as_array().unwrap().len(), 0);
+}
+
+#[test]
+fn profile_preview_and_backup_restore() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new("backup");
+    std::fs::create_dir_all(f.0.join("poo/config")).unwrap();
+    let original = "# comment\n[scan]\nwarm_days = 7\n";
+    let config = f.0.join("poo/config/config.toml");
+    std::fs::write(&config, original).unwrap();
+    let p = f.file("version=1\n[config.scan]\nwarm_days=12\n");
+    let v = json(&f.apply(&p, &["--dry-run"]));
+    assert_eq!(v["changes"][0]["old"], 7);
+    assert_eq!(v["changes"][0]["action"], "replaces");
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), original);
+    assert_eq!(f.apply(&p, &[]).status.code(), Some(5));
+    let v = json(&f.apply(&p, &["--yes"]));
+    let backup = std::fs::read_dir(f.0.join("poo/state/profile"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    assert_eq!(std::fs::read_to_string(&backup).unwrap(), original);
+    assert_eq!(
+        std::fs::metadata(&backup).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert!(v["undo"].to_string().contains(backup.to_str().unwrap()));
+    std::fs::copy(backup, &config).unwrap();
+    assert_eq!(std::fs::read_to_string(config).unwrap(), original);
+}
+
+#[test]
+fn profile_variables_and_invalid_inputs() {
+    let f = Fixture::new("invalid");
+    std::fs::create_dir_all(f.0.join("dev")).unwrap();
+    let p = f.file("version=1\n[config]\nroots=['${dev}']\n");
+    let binding = format!("dev={}", f.0.join("dev").display());
+    let v = json(&f.apply(&p, &["--dry-run", "--var", &binding]));
+    assert!(v["changes"].to_string().contains("dev"));
+    assert_eq!(f.apply(&p, &["--dry-run"]).status.code(), Some(2));
+    for text in [
+        "version=2",
+        "version=1\n[config.setup]\nnotes='private'",
+        "version=1\n[config.backup]\nmax_file_bytes='hunter2'",
+    ] {
+        let p = f.file(text);
+        let o = f.apply(&p, &["--yes"]);
+        assert_eq!(o.status.code(), Some(2));
+        assert!(!String::from_utf8_lossy(&o.stderr).contains("hunter2"));
+    }
+}
+
+#[test]
+fn profile_leaves_existing_components_untouched() {
+    let f = Fixture::new("existing");
+    let codex = f.0.join(".codex");
+    std::fs::create_dir_all(codex.join("skills/poo")).unwrap();
+    let skill = codex.join("skills/poo/SKILL.md");
+    let mcp = codex.join("config.toml");
+    let hook = codex.join("hooks.json");
+    std::fs::write(&skill, "local skill").unwrap();
+    std::fs::write(&mcp, "[mcp_servers.poo]\ncommand='custom'\n").unwrap();
+    std::fs::write(
+        &hook,
+        r#"{"hooks":{"Stop":[{"hooks":[{"command":"poo hook agent-done"}]}]}}"#,
+    )
+    .unwrap();
+    let before: Vec<_> = [&skill, &mcp, &hook]
+        .iter()
+        .map(|p| std::fs::read(p).unwrap())
+        .collect();
+    let p = f.file(
+        "version=1\nintegrations=['codex']\nagent_hooks=['codex']\n[config.scan]\nwarm_days=12\n",
+    );
+    let v = json(&f.apply(&p, &["--yes"]));
+    assert!(v["plan"]["left_alone"].to_string().contains("differs"));
+    for (p, b) in [&skill, &mcp, &hook].iter().zip(before) {
+        assert_eq!(std::fs::read(p).unwrap(), b);
+    }
+}
+
+#[test]
+fn profile_preview_shows_fixture_components_and_agent_gate() {
+    let f = Fixture::new("preview");
+    std::fs::create_dir_all(f.0.join(".codex")).unwrap();
+    let p = f.file("version=1\nintegrations=['codex']\nagent_hooks=['codex']\n[config.safety]\nauto_max_tier='warm'\n");
+    let v = json(&f.apply(&p, &["--dry-run"]));
+    let changes = v["changes"].to_string();
+    assert!(
+        changes.contains("skill.codex")
+            && changes.contains("mcp.codex")
+            && changes.contains("hook.codex")
+    );
+    assert!(!f.0.join(".codex/config.toml").exists());
+    let mut c = Command::new(env!("CARGO_BIN_EXE_poo"));
+    c.args(["profile", "apply", p.to_str().unwrap(), "--json"])
+        .env("HOME", &f.0)
+        .env("POO_HOME", f.0.join("poo"))
+        .env("XDG_CONFIG_HOME", f.0.join("xdg-config"))
+        .env("XDG_STATE_HOME", f.0.join("xdg-state"))
+        .env("PATH", f.0.join("empty-path"))
+        .env("POO_ISOLATED", "1")
+        .env("POO_NO_LAUNCHD", "1")
+        .env("POO_NO_UPDATE_CHECK", "1")
+        .env("POO_AGENT", "fixture");
+    for key in [
+        "CODEX_HOME",
+        "CLAUDE_CONFIG_DIR",
+        "PI_CODING_AGENT_DIR",
+        "POO_CONFIG_DIR",
+        "POO_STATE_DIR",
+        "POO_READ_ONLY",
+    ] {
+        c.env_remove(key);
+    }
+    assert_eq!(c.output().unwrap().status.code(), Some(5));
+}
+
+#[test]
+fn profile_schedule_merge_preserves_other_ids() {
+    let f = Fixture::new("merge");
+    std::fs::create_dir_all(f.0.join("poo/config")).unwrap();
+    std::fs::write(f.0.join("poo/config/config.toml"), "[[schedule]]\nid='one'\nplan='stale'\nevery='1d'\n[[schedule]]\nid='two'\nplan='quick'\nevery='1d'\n").unwrap();
+    let p = f.file("version=1\n[[config.schedule]]\nid='one'\nplan='stale'\nevery='7d'\n");
+    json(&f.apply(&p, &["--yes"]));
+    let config: toml::Value = std::fs::read_to_string(f.0.join("poo/config/config.toml"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    let schedules = config["schedule"].as_array().unwrap();
+    assert_eq!(schedules.len(), 2);
+    assert!(schedules
+        .iter()
+        .any(|s| s["id"].as_str() == Some("one") && s["every"].as_str() == Some("7d")));
+    assert!(schedules.iter().any(|s| s["id"].as_str() == Some("two")));
+    assert!(json(&f.apply(&p, &["--yes"]))["changes"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+}

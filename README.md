@@ -187,6 +187,8 @@ cargo build --release          # CLI
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) and [docs/releasing.md](docs/releasing.md).
 
+Use [machine profiles](docs/profiles.md) to preview and apply configuration across machines.
+
 ## License
 
 [MIT](LICENSE)
