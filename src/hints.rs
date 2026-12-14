@@ -626,15 +626,43 @@ mod tests {
 
     #[test]
     fn session_paths_overlap_by_component_and_expired_lists_hold_covered_worktrees() {
-        let claims = |expires| Claims(vec![("manager.json".into(), serde_json::from_value::<SessionList>(json!({
+        let file = std::env::temp_dir().join(format!("poo-claims-{}.json", std::process::id()));
+        let load = |doc: &str| {
+            use std::io::Write;
+            std::fs::File::create_new(&file).unwrap().write_all(doc.as_bytes()).unwrap();
+            let claims = Claims::load(&[file.to_string_lossy().into()]);
+            std::fs::remove_file(&file).unwrap();
+            claims
+        };
+        let claims = |expires| load(&json!({
             "expires": expires, "coverage_roots": ["/w"], "claims": [{"path": "/w/a", "holder": "agent"}]
-        })).unwrap().validated())]);
+        }).to_string());
         let live = claims(4_000_000_000i64);
         for path in ["/w", "/w/a", "/w/a/sub"] {
             assert!(live.holds_path(Path::new(path), true).unwrap().reason.contains("held by agent"));
         }
         assert!(live.holds_path(Path::new("/w/ab"), true).is_none());
         assert!(claims(1).holds_path(Path::new("/w/ab"), true).unwrap().reason.contains("expired"));
+
+        // Invalid snapshots must protect even an unlisted sibling. Keep the
+        // raw JSON so repeated keys reach the same decoder the manager uses.
+        for doc in [
+            r#"{"expires":4000000000,"coverage_roots":[],"claims":[{"path":"/x","holder":"test"}],"claims":[]}"#,
+            r#"{"expires":4000000000,"coverage_roots":[],"claims":[{"path":"/x","path":"/y","holder":"test"}]}"#,
+            r#"[4000000000,["/w"],[]]"#,
+            r#"{"expires":4000000000,"coverage_roots":[],"claims":[["/w/a","review"]]}"#,
+            r#"{"expires":4000000000,"coverage_roots":[]}"#,
+            r#"{"version":2,"expires":4000000000,"coverage_roots":[],"claims":[],"reservations":["/w/ab"]}"#,
+            r#"{"expires":4000000000,"coverage_roots":[],"claims":[{"path":"/w/a","holder":"test","state":"active"}]}"#,
+            r#"{"expires":"4000000000","coverage_roots":[],"claims":[]}"#,
+            r#"{"expires":1.5,"coverage_roots":[],"claims":[]}"#,
+            r#"{"expires":4000000000,"coverage_roots":["/w/../a"],"claims":[]}"#,
+            r#"{"expires":4000000000,"coverage_roots":[],"claims":[{"path":"/w/a","holder":"a"},{"path":"b","holder":"b"}]}"#,
+            r#"{"expires":4000000000,"coverage_roots":[],"claims":[{"path":"~/dev/a","holder":"a"}]}"#,
+        ] {
+            let hold = load(doc).holds_path(Path::new("/w/ab"), true).unwrap();
+            assert!(hold.reason.contains("could not read session list"), "{doc}");
+        }
     }
 
     #[test]
