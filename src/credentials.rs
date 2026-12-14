@@ -48,7 +48,11 @@ pub(crate) fn below(dir: &Path) -> Result<bool, String> {
     if !root.file_type().is_dir() {
         return Err("build output is not a directory".into());
     }
-    crate::hints::first_below_same_device(dir, &|path, is_dir| {
+    #[cfg(unix)]
+    let root_dev = { use std::os::unix::fs::MetadataExt; Some(root.dev()) };
+    #[cfg(not(unix))]
+    let root_dev = None;
+    crate::hints::first_below(dir, &|path, is_dir| {
         if is_dir {
             return false;
         }
@@ -59,39 +63,21 @@ pub(crate) fn below(dir: &Path) -> Result<bool, String> {
         if !credential_name(&name) {
             return false;
         }
-        let parent = path.parent().and_then(|p| p.strip_prefix(dir).ok());
-        if let Some(parent) = parent {
-            let parts: Vec<_> = parent
-                .components()
-                .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase())
-                .collect();
-            // Ignore only explicitly labelled test data within a dependency checkout.
-            if parts.iter().enumerate().any(|(i, p)| {
-                matches!(p.as_str(), "node_modules" | "package" | "checkouts")
-                    && i + 3 < parts.len()
-                    && parts[i + 2..].windows(2).any(|w| {
-                        matches!(w[0].as_str(), "test" | "tests")
-                            && matches!(w[1].as_str(), "data" | "fixtures")
-                    })
-            }) {
-                return false;
-            }
-        }
-        if env_name(&name.to_ascii_lowercase()) {
-            if let Some(parent) = path.parent().and_then(|p| p.strip_prefix(dir).ok()) {
-                let parts: Vec<_> = parent.components().collect();
-                if parts.iter().enumerate().any(|(i, c)| {
-                    i + 1 < parts.len()
-                        && c.as_os_str()
-                            .to_str()
-                            .is_some_and(|n| n.eq_ignore_ascii_case("node_modules"))
-                }) {
-                    return false;
-                }
-            }
-        }
-        true
-    })
+        let parts: Vec<_> = path.parent().and_then(|p| p.strip_prefix(dir).ok())
+            .into_iter().flat_map(|p| p.components())
+            .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase()).collect();
+        let excluded = parts.iter().enumerate().any(|(i, part)| {
+            // Only a package's own .env is packaged data, including scoped packages.
+            let package_root = part == "node_modules" && name.eq_ignore_ascii_case(".env")
+                && (parts.len() == i + 2 || (parts.len() == i + 3 && parts[i + 1].starts_with('@')));
+            let fixture = matches!(part.as_str(), "node_modules" | "package" | "checkouts")
+                && i + 3 < parts.len()
+                && parts[i + 2..].windows(2).any(|w| matches!(w[0].as_str(), "test" | "tests")
+                    && matches!(w[1].as_str(), "data" | "fixtures"));
+            package_root || fixture
+        });
+        !excluded
+    }, root_dev)
     .map(|hit| hit.is_some())
 }
 
@@ -173,7 +159,7 @@ pub(crate) fn admit(
     if found && !item.risks.iter().any(|risk| risk.tag == "credential") {
         return Err("a likely credential appeared since the scan; rescan before cleaning".into());
     }
-    if found && opts.mode < RiskLevel::Force {
+    if !found && opts.mode < RiskLevel::Force {
         return Err(format!("{} (needs --include-in-use)", message));
     }
     Ok(vec![message.into()])
@@ -243,6 +229,16 @@ mod tests {
         let pkg = dir.join("node_modules/pkg/.env");
         std::fs::write(&pkg, "synthetic").unwrap();
         assert!(!below(&dir).unwrap());
+        std::fs::create_dir_all(dir.join("node_modules/@scope/pkg")).unwrap();
+        std::fs::write(dir.join("node_modules/@scope/pkg/.env"), "synthetic").unwrap();
+        assert!(!below(&dir).unwrap());
+        std::fs::write(dir.join("node_modules/pkg/.env.production"), "synthetic").unwrap();
+        assert!(below(&dir).unwrap());
+        std::fs::remove_file(dir.join("node_modules/pkg/.env.production")).unwrap();
+        std::fs::create_dir_all(dir.join("node_modules/pkg/config")).unwrap();
+        std::fs::write(dir.join("node_modules/pkg/config/.env.production"), "synthetic").unwrap();
+        assert!(below(&dir).unwrap());
+        std::fs::remove_file(dir.join("node_modules/pkg/config/.env.production")).unwrap();
         std::fs::write(dir.join("node_modules/.env"), "synthetic").unwrap();
         assert!(below(&dir).unwrap());
         std::fs::remove_file(dir.join("node_modules/.env")).unwrap();

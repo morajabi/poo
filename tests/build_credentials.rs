@@ -49,6 +49,20 @@ fn credentials_added_after_scan_are_rechecked() {
         &[]
     )
     .is_ok());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let blocked = target.join("release/a/b");
+        std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0)).unwrap();
+        // Privileged users can still read the directory, so this case requires non-root.
+        if std::fs::read_dir(&blocked).is_err() {
+            let force = CleanOptions { mode: RiskLevel::Force, ..Default::default() };
+            assert!(clean::admit(&item, &cat, &CleanOptions::default(), &[]).is_err());
+            assert!(clean::admit(&item, &cat, &force, &[]).is_ok());
+            assert!(clean::admit(&item, &cat, &CleanOptions { unattended: true, ..force }, &[]).is_err());
+        }
+        std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
     std::fs::write(target.join("release/a/b/.env"), "synthetic").unwrap();
     for opts in [
         CleanOptions::default(),
@@ -108,6 +122,7 @@ fn credentials_added_after_scan_are_rechecked() {
             && !json.contains("private.key")
             && !json.contains("synthetic secret")
     );
+    std::fs::write(target.join("release/another.p8"), "synthetic").unwrap();
     let result = clean::clean(
         &[found.clone()],
         &cat,

@@ -116,8 +116,9 @@ Homebrew.
 | hot | a build or its app is running | never |
 | review | big downloads, unknown folders, uncommitted worktrees, build folders holding a likely credential | never |
 
-Build outputs are checked for likely credential names without reading file contents. Common sample suffixes are excluded, as are package `.env` files in `node_modules` and clearly labelled test data inside dependency checkouts. A credential found after a scan requires a rescan before an explicit forced clean; incomplete checks and mount boundaries also receive review.
 | protected | data, Docker volumes, projects you protected | never |
+
+Build outputs are checked by name only, without reading file contents, so other credential names may be missed. Names ending in `example`, `sample`, `template`, `dist`, or `defaults` are excluded, as are `.env` files at package roots in `node_modules` and test data in labelled test/data or test/fixtures directories inside dependency checkouts. An incomplete check or mount boundary receives review. If a previously unflagged build first shows a credential during cleaning, rescan it before forcing a clean; an already flagged folder can be forced without tracking individual files.
 
 Schedules and the low-disk guard stop at `idle` by default. Nothing automatic ever touches
 `review` or `protected`. Change what counts as safe in Settings or with `poo config`.

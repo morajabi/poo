@@ -364,29 +364,8 @@ pub fn is_git_dir(p: &Path) -> bool {
 pub(crate) fn first_below(
     dir: &Path,
     hit: &dyn Fn(&Path, bool) -> bool,
+    root_dev: Option<u64>,
 ) -> Result<Option<PathBuf>, String> {
-    first_below_inner(dir, hit, false)
-}
-
-pub(crate) fn first_below_same_device(
-    dir: &Path,
-    hit: &dyn Fn(&Path, bool) -> bool,
-) -> Result<Option<PathBuf>, String> {
-    first_below_inner(dir, hit, true)
-}
-
-fn first_below_inner(
-    dir: &Path,
-    hit: &dyn Fn(&Path, bool) -> bool,
-    same_device: bool,
-) -> Result<Option<PathBuf>, String> {
-    #[cfg(unix)]
-    let root_dev = {
-        use std::os::unix::fs::MetadataExt;
-        std::fs::symlink_metadata(dir)
-            .map_err(|e| e.to_string())?
-            .dev()
-    };
     let mut stack = vec![dir.to_path_buf()];
     let mut seen = 0usize;
     while let Some(d) = stack.pop() {
@@ -407,7 +386,7 @@ fn first_below_inner(
             }
             if is_dir {
                 #[cfg(unix)]
-                if same_device {
+                if let Some(root_dev) = root_dev {
                     use std::os::unix::fs::MetadataExt;
                     let metadata = std::fs::symlink_metadata(e.path())
                         .map_err(|e| format!("could not inspect directory: {}", e))?;
@@ -419,7 +398,7 @@ fn first_below_inner(
                     }
                 }
                 #[cfg(not(unix))]
-                let _ = same_device;
+                let _ = root_dev;
                 stack.push(e.path());
             }
         }
@@ -428,7 +407,7 @@ fn first_below_inner(
 }
 
 fn git_below(dir: &Path) -> Result<Option<PathBuf>, String> {
-    first_below(dir, &|path, _| path.file_name().is_some_and(|name| name == ".git"))
+    first_below(dir, &|path, _| path.file_name().is_some_and(|name| name == ".git"), None)
 }
 
 /// What anything a hint declares must pass before poo deletes it, whatever the hint says:
