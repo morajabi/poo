@@ -599,10 +599,11 @@ fn check_deadline(deadline: std::time::Instant) -> Result<(), String> {
 }
 
 /// Check live file descriptors, including processes whose working directory is unreadable.
+/// Processes that deny access (such as other users or root) are not visible to this check.
 pub fn open_inside(roots: &[PathBuf], timeout: std::time::Duration) -> Result<Option<OpenFile>, String> {
     let deadline = std::time::Instant::now() + timeout;
     check_deadline(deadline)?;
-    // Our own descriptors must be readable: otherwise permission restrictions could hide all holders.
+    // Our own fd list is a canary for restrictions that would otherwise hide every holder.
     fd_paths(std::process::id() as i32, deadline, true)?;
     for pid in open_pids(deadline)? {
         check_deadline(deadline)?;
@@ -642,8 +643,12 @@ fn open_pids(deadline: std::time::Instant) -> Result<Vec<i32>, String> {
 fn fd_paths(pid: i32, deadline: std::time::Instant, own: bool) -> Result<Vec<PathBuf>, String> {
     use std::os::unix::ffi::OsStrExt;
     const PROC_PIDFDVNODEPATHINFO: i32 = 2;
-    const PATH_OFFSET: usize = 24 + 152;
-    const PATH_MAX: usize = 1024;
+    // vnode_fdinfowithpath is proc_fileinfo followed by vnode_info_path (SDK proc_info.h).
+    // libc exposes vnode_info_path but not proc_fileinfo; its SDK layout is below.
+    #[repr(C)]
+    struct ProcFileInfo { flags: u32, status: u32, offset: i64, kind: i32, guard: u32 }
+    const PATH_OFFSET: usize = std::mem::size_of::<ProcFileInfo>() + std::mem::offset_of!(libc::vnode_info_path, vip_path);
+    const PATH_MAX: usize = std::mem::size_of::<[[libc::c_char; 32]; 32]>();
     let fail = |e: std::io::Error| -> Result<Vec<PathBuf>, String> {
         if !own && ignorable_fd_error(&e) { Ok(vec![]) } else { Err(format!("cannot list files for pid {pid}: {e}")) }
     };
@@ -665,6 +670,7 @@ fn fd_paths(pid: i32, deadline: std::time::Instant, own: bool) -> Result<Vec<Pat
         }
         capacity *= 2;
     };
+    if own { return Ok(vec![]); }
     let mut paths = vec![];
     for fd in fds {
         check_deadline(deadline)?;
@@ -712,6 +718,7 @@ fn fd_paths(pid: i32, deadline: std::time::Instant, own: bool) -> Result<Vec<Pat
         Err(e) if !own && ignorable_fd_error(&e) => return Ok(vec![]),
         Err(e) => return Err(format!("cannot list files for pid {pid}: {e}")),
     };
+    if own { return Ok(vec![]); }
     let mut paths = vec![];
     for entry in entries {
         check_deadline(deadline)?;

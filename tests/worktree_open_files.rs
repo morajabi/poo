@@ -83,6 +83,60 @@ fn live_descriptors_block_all_clean_modes() {
         assert_eq!(result.results[0].status, "cleaned", "{:?}", result.results[0]);
         assert!(!wt.exists());
     }
+    // Start a holder after admission, while git checks for a detached HEAD during removal.
+    // The wrapper waits for the fixture's child, making the late recheck deterministic.
+    let wt = home.join("dev/late");
+    git(&repo, &["worktree", "add", "-q", "--detach", &wt.to_string_lossy()]);
+    let bin = base.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let real_git = Command::new("which").arg("git").output().unwrap();
+    assert!(real_git.status.success());
+    let real_git = String::from_utf8(real_git.stdout).unwrap().trim().to_string();
+    let wrapper = bin.join("git");
+    std::fs::write(&wrapper, r#"#!/bin/sh
+"$POO_TEST_GIT" "$@"
+status=$?
+case "$*" in
+  *"symbolic-ref -q HEAD"*)
+    : > "$POO_TEST_SIGNAL"
+    n=0
+    while [ ! -f "$POO_TEST_READY" ] && [ "$n" -lt 100 ]; do /bin/sleep 0.05; n=$((n + 1)); done
+    ;;
+esac
+exit "$status"
+"#).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let signal = base.join("signal");
+    let ready = base.join("ready");
+    let old_path = std::env::var_os("PATH").unwrap();
+    std::env::set_var("PATH", std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&old_path))).unwrap());
+    std::env::set_var("POO_TEST_GIT", real_git);
+    std::env::set_var("POO_TEST_SIGNAL", &signal);
+    std::env::set_var("POO_TEST_READY", &ready);
+    let target = wt.join("a.txt");
+    let thread_base = base.clone();
+    let thread = std::thread::spawn(move || {
+        let until = Instant::now() + Duration::from_secs(10);
+        while !signal.exists() {
+            assert!(Instant::now() < until, "git wrapper was not reached");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let h = holder(&target, &thread_base);
+        std::fs::write(ready, "ready").unwrap();
+        h
+    });
+    let result = clean::clean(&[item(&wt, &repo)], &cat, &standard);
+    let h = thread.join().unwrap();
+    std::env::set_var("PATH", old_path);
+    let r = &result.results[0];
+    assert_eq!(r.status, "skipped", "{r:?}");
+    assert!(r.reason.as_deref().unwrap_or("").contains(&h.0.id().to_string()), "{r:?}");
+    assert!(wt.join("a.txt").exists());
+    drop(h);
+    let result = clean::clean(&[item(&wt, &repo)], &cat, &standard);
+    assert_eq!(result.results[0].status, "cleaned", "{:?}", result.results[0]);
+
     let wt = home.join("dev/broken");
     git(&repo, &["worktree", "add", "-q", "--detach", &wt.to_string_lossy()]);
     std::fs::write(wt.join(".git"), "gitdir: /missing-gitdir-for-poo-test\n").unwrap();

@@ -819,7 +819,9 @@ fn unreachable_head(item: &Item) -> Result<Option<String>, String> {
     Ok((!git::reachable(Path::new(repo), &head)).then_some(head))
 }
 
-fn open_files_admit(item: &Item) -> Result<(), String> {
+const OPEN_FILES_SKIP: &str = "open-files-skip: ";
+
+fn open_files_admit(item: &Item, opts: &CleanOptions) -> Result<Option<String>, String> {
     let wt = Path::new(&item.path);
     let roots = std::fs::canonicalize(wt).and_then(|checkout| {
         let gitdir = git::git_dir(wt).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "missing Git directory"))?;
@@ -834,14 +836,43 @@ fn open_files_admit(item: &Item) -> Result<(), String> {
             return Err(format!("could not tell whether another process has files open here (no readable checkout or Git directory: {e}); skipped to be safe"));
         }
     };
-    match procs::open_inside(&roots, std::time::Duration::from_secs(10)) {
-        Ok(None) => Ok(()),
+    open_files_probe_result(procs::open_inside(&roots, std::time::Duration::from_secs(10)), &roots, opts)
+}
+
+fn open_files_probe_result(result: Result<Option<procs::OpenFile>, String>, roots: &[PathBuf], opts: &CleanOptions) -> Result<Option<String>, String> {
+    match result {
+        Ok(None) => Ok(None),
         Ok(Some(file)) => {
             let path = roots.iter().find_map(|r| file.path.strip_prefix(r).ok()).unwrap_or(&file.path);
             Err(format!("{} (pid {}) has {} open; close it and retry", file.name, file.pid, path.display()))
         }
-        Err(e) => Err(format!("could not tell whether another process has files open here ({e}); skipped to be safe")),
+        Err(e) => {
+            let why = format!("could not tell whether another process has files open here ({e})");
+            if opts.mode >= RiskLevel::Danger && !opts.unattended && !opts.actor.starts_with("schedule") && !opts.actor.starts_with("hook") {
+                Ok(Some(format!("open-files-unchecked: {why}")))
+            } else {
+                Err(format!("{why}; skipped to be safe"))
+            }
+        }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn open_file_probe_failure_only_warns_in_attended_danger() {
+    let roots = vec![PathBuf::from("/checkout")];
+    let fail = |opts: &CleanOptions| open_files_probe_result(Err("timed out".into()), &roots, opts);
+    for mode in [RiskLevel::Standard, RiskLevel::Force] {
+        assert!(fail(&CleanOptions { mode, ..Default::default() }).unwrap_err().contains("timed out"));
+    }
+    let danger = CleanOptions { mode: RiskLevel::Danger, ..Default::default() };
+    assert!(fail(&danger).unwrap().unwrap().contains("open-files-unchecked: "));
+    assert!(fail(&CleanOptions { unattended: true, ..danger.clone() }).is_err());
+    for actor in ["schedule:test", "hook:test"] {
+        assert!(fail(&CleanOptions { actor: actor.into(), ..danger.clone() }).is_err());
+    }
+    let holder = procs::OpenFile { pid: 123, name: "holder".into(), path: roots[0].join("file") };
+    assert!(open_files_probe_result(Ok(Some(holder)), &roots, &danger).unwrap_err().contains("holder"));
 }
 
 /// What a worktree holds now that removing it would lose for good, whatever the report said:
@@ -920,7 +951,7 @@ fn worktree_admit(item: &Item, cat: &Catalog, opts: &CleanOptions, procs_list: &
             warnings.push(format!("ignored-data: erases {}", e.trim_start_matches("holds ")));
         }
     }
-    open_files_admit(item)?;
+    if let Some(w) = open_files_admit(item, opts)? { warnings.push(w); }
     Ok(warnings)
 }
 
@@ -1113,6 +1144,10 @@ fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes:
                 &head[..head.len().min(12)]
             ));
         }
+    }
+    // The backup and stash can take time: check again before unlocking or staging.
+    if let Some(w) = open_files_admit(item, opts).map_err(|e| format!("{OPEN_FILES_SKIP}{e}"))? {
+        notes.push(w);
     }
     if has("locked") {
         let _ = git_out(&repo, &["worktree", "unlock", &registered]);
@@ -1591,6 +1626,13 @@ pub fn clean_with(items: &[Item], cat: &Catalog, opts: &CleanOptions, progress: 
                 }
                 log_history(item, &opts.actor, opts.mode, &notes, res.bytes);
             }
+            Err(e) if e.starts_with(OPEN_FILES_SKIP) => {
+                let why = e.trim_start_matches(OPEN_FILES_SKIP).to_string();
+                log_skip(item, &opts.actor, opts.mode, &why);
+                crate::telemetry::clean_skipped(item, &why, opts);
+                res.bytes = 0;
+                res.reason = Some(why);
+            }
             Err(e) if e == GONE => {
                 res.bytes = 0;
                 res.reason = Some(e);
@@ -1602,6 +1644,11 @@ pub fn clean_with(items: &[Item], cat: &Catalog, opts: &CleanOptions, progress: 
                 res.reason = Some(e);
             }
         }
+        notes.retain(|note| {
+            if !note.starts_with("open-files-unchecked:") { return true; }
+            if !res.warnings.iter().any(|w| w.starts_with("open-files-unchecked:")) { res.warnings.push(note.clone()); }
+            false
+        });
         res.notes = notes;
         results.push(res);
     }
