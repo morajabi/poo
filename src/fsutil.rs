@@ -715,6 +715,7 @@ mod preview_identity_tests {
         let original = FileId { dev: 1, ino: 2, created_ns: Some(3) };
         assert!(!original.matches(&FileId { dev: 1, ino: 2, created_ns: Some(4) }));
         assert!(!original.matches(&FileId { dev: 1, ino: 2, created_ns: None }));
-        assert!(!original.matches(&FileId { dev: 2, ino: 2, created_ns: None }));
+        assert!(!original.matches(&FileId { dev: 2, ino: 2, created_ns: Some(3) }));
+        assert!(!original.matches(&FileId { dev: 1, ino: 3, created_ns: Some(3) }));
     }
 }

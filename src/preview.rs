@@ -190,5 +190,16 @@ mod tests {
         };
         assert!(file_from_report(Some(file.clone()), 10).is_none());
         assert!(file_from_report(Some(file), 11).is_some());
+        let item: crate::model::Item = serde_json::from_value(serde_json::json!({
+            "id": "runtime", "path": "simruntime://abc", "name": "runtime", "rule": "fixture", "bucket": "caches", "group": "g",
+            "bytes": 1, "total_bytes": 1, "files": 1, "tier": "cold", "cost": "redownload", "reasons": [],
+            "action": {"kind": "command", "command": ["xcrun", "simctl", "runtime", "delete", "abc"]}
+        })).unwrap();
+        let plan = PlanResult {
+            plan: "fixture".into(), preview: None, preview_warning: None, name: "fixture".into(),
+            description: String::new(), bytes: 1, count: 1, target_bytes: None, items: vec![item],
+        };
+        let warning = warning(&plan, &Some("fixture".into())).unwrap();
+        assert!(warning.contains("totals include") && warning.contains("command items"), "{warning}");
     }
 }

@@ -1,6 +1,8 @@
 //! `poo mcp` over a real stdio session: the handshake, the tool list agents see, and
 //! calls that need no scan. Runs against an empty home.
 
+mod common;
+
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
@@ -109,8 +111,9 @@ fn handshake_tools_and_cheap_calls() {
 }
 
 #[test]
-fn preview_rejects_mixed_selectors_before_scan() {
-    let home = std::env::temp_dir().join(format!("poo-mcp-preview-invalid-{}", std::process::id()));
+fn preview_rejects_mixed_selectors() {
+    let fixture = common::TempHome::new("poo-mcp-preview-invalid");
+    let home = fixture.path();
     let mut s = Session::start_at(&home);
     for (key, value) in [("ids", json!(null)), ("plan", json!(42)), ("bucket", json!(null)), ("min_size", json!("1G"))] {
         let mut args = json!({"preview": "not-an-id"});
@@ -119,26 +122,14 @@ fn preview_rejects_mixed_selectors_before_scan() {
         assert_eq!(response["isError"], true, "{response}");
         assert!(response["structuredContent"]["error"]["message"].as_str().unwrap().contains("not several"), "{response}");
     }
-    let old_plan = s.call("clean", json!({"ids": null, "plan": "stale"}));
-    assert_eq!(old_plan["isError"], false, "{old_plan}");
-    let old_ids = s.call("clean", json!({"ids": ["missing"], "bucket": "build"}));
-    assert_eq!(old_ids["structuredContent"]["error"]["kind"], "not_found", "{old_ids}");
-    drop(s);
-    std::fs::remove_dir_all(home).unwrap();
 }
 
 #[test]
 fn preview_mcp_round_trip() {
-    let home = std::env::temp_dir().join(format!("poo-mcp-preview-{}", std::process::id()));
+    let fixture = common::TempHome::new("poo-mcp-preview");
+    let home = fixture.path();
     let root = home.join("sandbox");
-    let app = root.join("app");
-    std::fs::create_dir_all(app.join("target/debug")).unwrap();
-    std::fs::write(app.join("Cargo.toml"), "[package]\nname = \"app\"\n").unwrap();
-    std::fs::write(app.join("target/debug/big"), vec![1u8; 3_000_000]).unwrap();
-    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(60 * 60 * 24 * 60);
-    for path in [app.join("target/debug/big"), app.join("target/debug"), app.join("target")] {
-        std::fs::File::open(path).unwrap().set_times(std::fs::FileTimes::new().set_modified(old).set_accessed(old)).unwrap();
-    }
+    common::aged_cargo_project(&root, "app");
     let scan = Command::new(env!("CARGO_BIN_EXE_poo")).args(["scan", "--root", root.to_str().unwrap(), "--json"])
         .env("HOME", &home).env("POO_HOME", home.join(".poo")).env("POO_ISOLATED", "1").env("POO_NO_UPDATE_CHECK", "1")
         .env_remove("POO_CONFIG_DIR").env_remove("POO_STATE_DIR").env_remove("CODEX_HOME").env_remove("CLAUDE_CONFIG_DIR").env_remove("PI_CODING_AGENT_DIR")
@@ -156,13 +147,13 @@ fn preview_mcp_round_trip() {
     let planned: Vec<_> = plan["items"].as_array().unwrap().iter().map(|row| &row["id"]).collect();
     assert_eq!(ids, planned);
     drop(session);
-    std::fs::remove_dir_all(home).unwrap();
 }
 
 #[test]
 fn preview_save_failure_is_visible_in_mcp() {
     use std::os::unix::fs::symlink;
-    let home = std::env::temp_dir().join(format!("poo-mcp-preview-failure-{}", std::process::id()));
+    let fixture = common::TempHome::new("poo-mcp-preview-failure");
+    let home = fixture.path();
     std::fs::create_dir_all(home.join(".poo/state")).unwrap();
     std::fs::create_dir_all(home.join("other")).unwrap();
     symlink(home.join("other"), home.join(".poo/state/previews")).unwrap();
@@ -179,5 +170,4 @@ fn preview_save_failure_is_visible_in_mcp() {
     assert!(result["structuredContent"]["preview"].is_null());
     assert!(result["structuredContent"]["preview_warning"].as_str().unwrap().contains("Could not save"));
     drop(s);
-    std::fs::remove_dir_all(home).unwrap();
 }

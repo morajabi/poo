@@ -1,6 +1,8 @@
 //! The `poo` binary as people and scripts meet it: help, errors and exit codes.
 //! Nothing here scans past a throwaway HOME (`POO_ISOLATED`).
 
+mod common;
+
 use std::process::Command;
 
 fn poo(args: &[&str], cols: &str) -> std::process::Output {
@@ -183,23 +185,11 @@ fn rules_explain_and_show_have_a_text_view() {
 
 #[test]
 fn saved_preview_pins_items_and_reports_text() {
-    let home = std::env::temp_dir().join(format!("poo-preview-cli-{}", std::process::id()));
+    let fixture = common::TempHome::new("poo-preview-cli");
+    let home = fixture.path();
     let root = home.join("sandbox");
-    let app = root.join("app");
-    std::fs::create_dir_all(app.join("target/debug")).unwrap();
-    std::fs::write(app.join("Cargo.toml"), "[package]\nname = \"app\"\n").unwrap();
-    std::fs::write(app.join("target/debug/big"), vec![1u8; 3_000_000]).unwrap();
-    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(60 * 60 * 24 * 60);
-    for path in [app.join("target/debug/big"), app.join("target/debug"), app.join("target")] {
-        std::fs::File::open(path).unwrap().set_times(std::fs::FileTimes::new().set_modified(old).set_accessed(old)).unwrap();
-    }
-    let sibling = root.join("sibling");
-    std::fs::create_dir_all(sibling.join("target/debug")).unwrap();
-    std::fs::write(sibling.join("Cargo.toml"), "[package]\nname = \"sibling\"\n").unwrap();
-    std::fs::write(sibling.join("target/debug/big"), vec![1u8; 3_000_000]).unwrap();
-    for path in [sibling.join("target/debug/big"), sibling.join("target/debug"), sibling.join("target")] {
-        std::fs::File::open(path).unwrap().set_times(std::fs::FileTimes::new().set_modified(old).set_accessed(old)).unwrap();
-    }
+    let app = common::aged_cargo_project(&root, "app");
+    common::aged_cargo_project(&root, "sibling");
     let scan = |home: &std::path::Path| poo_in(home, &["scan", "--root", root.to_str().unwrap(), "--json"]);
     assert!(scan(&home).status.success());
     let out = poo_in(&home, &["plan", "deep", "--dangerously-include-protected", "--json"]);
@@ -232,21 +222,22 @@ fn saved_preview_pins_items_and_reports_text() {
     assert!(!result.to_string().contains("new/target"));
     std::fs::rename(app.join("target"), app.join("old-target")).unwrap();
     std::fs::create_dir_all(app.join("target/debug")).unwrap();
-    std::fs::rename(app.join("Cargo.toml"), app.join("Cargo.toml.saved")).unwrap();
     let replaced = poo_in(&home, &["clean", "--preview", id, "--dry-run", "--dangerously-include-protected", "--json"]);
     let replaced: serde_json::Value = serde_json::from_slice(&replaced.stdout).unwrap();
     let rows = replaced["results"].as_array().unwrap();
-    assert!(rows.iter().any(|r| r["reason"].as_str().is_some_and(|v| v.contains("replaced since the preview"))), "{replaced}");
+    let replaced_row = rows.iter().find(|r| r["path"].as_str().is_some_and(|p| p.ends_with("app/target"))).unwrap();
+    assert!(replaced_row["reason"].as_str().unwrap().contains("replaced since the preview"), "{replaced}");
     assert!(rows.iter().any(|r| r["path"].as_str().is_some_and(|p| p.ends_with("sibling/target")) && r["status"] == "would-clean"), "{replaced}");
     assert!(!replaced.to_string().contains("new/target"));
+    std::fs::rename(app.join("Cargo.toml"), app.join("Cargo.toml.saved")).unwrap();
     assert!(scan(&home).status.success());
-    let missing = poo_in(&home, &["clean", "--preview", id, "--dry-run", "--dangerously-include-protected", "--json"]);
-    let missing: serde_json::Value = serde_json::from_slice(&missing.stdout).unwrap();
-    let replaced_row = missing["results"].as_array().unwrap().iter().find(|r| r["path"].as_str().is_some_and(|p| p.ends_with("app/target"))).unwrap();
-    assert!(replaced_row["reason"].as_str().unwrap().contains("replaced since the preview"), "{missing}");
+    let replaced_after_scan = poo_in(&home, &["clean", "--preview", id, "--dry-run", "--dangerously-include-protected", "--json"]);
+    let replaced_after_scan: serde_json::Value = serde_json::from_slice(&replaced_after_scan.stdout).unwrap();
+    let replaced_row = replaced_after_scan["results"].as_array().unwrap().iter().find(|r| r["path"].as_str().is_some_and(|p| p.ends_with("app/target"))).unwrap();
+    assert!(replaced_row["reason"].as_str().unwrap().contains("replaced since the preview"), "{replaced_after_scan}");
     let file = home.join(".poo/state/previews").join(format!("{id}.json"));
     let original: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-    for (field, value) in [("made_at", serde_json::json!(0)), ("machine", serde_json::json!("another-boot")), ("version", serde_json::json!(999))] {
+    for (field, value, expected) in [("made_at", serde_json::json!(0), "expired"), ("machine", serde_json::json!("another-boot"), "before a restart"), ("version", serde_json::json!(999), "unsupported version")] {
         let mut altered = original.clone();
         altered[field] = value;
         let bytes = serde_json::to_vec(&altered).unwrap();
@@ -256,8 +247,7 @@ fn saved_preview_pins_items_and_reports_text() {
         assert_eq!(out.status.code(), Some(3));
         let error = String::from_utf8_lossy(&out.stderr);
         assert!(error.contains("poo plan"));
-        if field == "machine" { assert!(error.contains("before a restart"), "{error}"); }
-        if field == "version" { assert!(error.contains("unsupported version"), "{error}"); }
+        assert!(error.contains(expected), "{error}");
     }
     let mut unavailable = original.clone();
     let saved = unavailable["items"].as_array_mut().unwrap().iter_mut()
@@ -268,13 +258,13 @@ fn saved_preview_pins_items_and_reports_text() {
     std::fs::write(file.parent().unwrap().join(format!("{unavailable_id}.json")), bytes).unwrap();
     let result = poo_in(&home, &["clean", "--preview", &unavailable_id, "--dry-run", "--dangerously-include-protected", "--json"]);
     assert!(String::from_utf8_lossy(&result.stdout).contains("creation time was unavailable at preview"));
-    for bytes in [br#"{"version":999,"new_shape":true}"#.as_slice(), br#"{"version":2}"#.as_slice()] {
+    for (bytes, expected) in [(br#"{"version":999,"new_shape":true}"#.as_slice(), "unsupported version"), (br#"{"version":2}"#.as_slice(), "invalid data")] {
         let malformed_id = poo::util::sha256_hex(bytes)[..12].to_string();
         std::fs::write(file.parent().unwrap().join(format!("{malformed_id}.json")), bytes).unwrap();
         let out = poo_in(&home, &["clean", "--preview", &malformed_id, "--dry-run", "--json"]);
         let error = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(3));
-        assert!(error.contains(if bytes.windows(3).any(|w| w == b"999") { "unsupported version" } else { "invalid data" }), "{error}");
+        assert!(error.contains(expected), "{error}");
         assert!(!error.contains("expired"), "{error}");
     }
     std::fs::write(file, "{}").unwrap();
@@ -285,13 +275,13 @@ fn saved_preview_pins_items_and_reports_text() {
     assert_eq!(bad.status.code(), Some(3));
     let conflict = poo_in(&home, &["clean", "--preview", id, "--plan", "deep", "--dry-run"]);
     assert_eq!(conflict.status.code(), Some(2));
-    std::fs::remove_dir_all(&home).unwrap();
 }
 
 #[test]
 fn preview_save_failure_is_visible_in_cli() {
     use std::os::unix::fs::symlink;
-    let home = std::env::temp_dir().join(format!("poo-preview-failure-{}", std::process::id()));
+    let fixture = common::TempHome::new("poo-preview-failure");
+    let home = fixture.path();
     std::fs::create_dir_all(home.join(".poo/state")).unwrap();
     std::fs::create_dir_all(home.join("other")).unwrap();
     symlink(home.join("other"), home.join(".poo/state/previews")).unwrap();
@@ -306,5 +296,4 @@ fn preview_save_failure_is_visible_in_cli() {
     assert!(plan["preview_warning"].as_str().unwrap().contains("Could not save"));
     let text = poo_in(&home, &["plan", "stale", "--text"]);
     assert!(String::from_utf8_lossy(&text.stdout).contains("Could not save"));
-    std::fs::remove_dir_all(home).unwrap();
 }

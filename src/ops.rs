@@ -874,7 +874,7 @@ mod preview_command_tests {
     use super::*;
     fn command(path: &str, argv: &[&str]) -> Item {
         serde_json::from_value(serde_json::json!({
-            "id": "x", "path": path, "name": "fixture", "rule": "fixture", "bucket": "caches", "group": "g",
+            "id": crate::util::short_hash(path), "path": path, "name": "fixture", "rule": "fixture", "bucket": "caches", "group": "g",
             "bytes": 1, "total_bytes": 1, "files": 1, "tier": "cold", "cost": "redownload", "reasons": [],
             "action": {"kind": "command", "command": argv}
         }))
@@ -908,7 +908,7 @@ mod preview_command_tests {
         assert!(action_changed(&saved, &scoped));
     }
     #[test]
-    fn preview_skips_all_command_items_and_warns_about_plan_totals() {
+    fn preview_skips_all_command_items() {
         let items = vec![
             command("brew://cleanup", &["brew", "cleanup", "--prune=all"]),
             command("docker://images", &["docker", "image", "prune", "-f"]),
@@ -949,19 +949,6 @@ mod preview_command_tests {
             .as_deref()
             .unwrap()
             .contains("id can be reused"));
-        let plan = crate::plan::PlanResult {
-            plan: "fixture".into(),
-            preview: None,
-            preview_warning: None,
-            name: "fixture".into(),
-            description: String::new(),
-            bytes: 3,
-            count: 3,
-            target_bytes: None,
-            items: report.items,
-        };
-        let warning = crate::preview::warning(&plan, &Some("fixture".into())).unwrap();
-        assert!(warning.contains("totals include"), "{warning}");
-        assert!(warning.contains("command items"), "{warning}");
+
     }
 }
