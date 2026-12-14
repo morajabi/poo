@@ -347,8 +347,7 @@ order = 200
 Schedules live in `config.toml` and are managed with `poo schedule` (presets: nightly,
 quick, guard, weekly) or the MCP `schedules` tool. A launchd agent on macOS or a
 systemd user timer on Linux wakes poo every 15 minutes; due schedules rescan, evaluate
-their plan with their filters, and clean in standard mode. Schedule notifications use macOS
-notification support.
+their plan with their filters, and clean in standard mode.
 
 If no systemd user service manager is available, run `poo schedule tick` every 15 minutes
 with your own scheduler, using the same `POO_HOME`, `POO_CONFIG_DIR`, `POO_STATE_DIR`,

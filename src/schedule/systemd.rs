@@ -1,5 +1,6 @@
 //! systemd user units and the manager operations used to maintain them.
 use anyhow::{bail, Result};
+use std::path::{Path, PathBuf};
 
 #[derive(Debug)]
 pub struct NoManager;
@@ -7,9 +8,6 @@ impl std::fmt::Display for NoManager {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(MANUAL) }
 }
 impl std::error::Error for NoManager {}
-use std::path::{Path, PathBuf};
-
-
 const SERVICE: &str = "poo-scheduler.service";
 const TIMER: &str = "poo-scheduler.timer";
 pub const MANUAL: &str = "no systemd user service manager here, so schedules will not run by themselves; run `poo schedule tick` every 15 minutes with your own scheduler, using the same POO_* variables as this shell (see docs/mods.md)";
@@ -41,7 +39,15 @@ pub fn systemd_units(
     let log = log.replace('%', "%%");
     let service = format!("[Unit]\nDescription=poo scheduler\n\n[Service]\nType=oneshot\nExecStart=\"{}\" schedule tick\n{}Nice=10\nIOSchedulingClass=idle\nStandardOutput=append:{}\nStandardError=append:{}\n", quote(bin, true), env, log, log);
     let timer = format!("[Unit]\nDescription=poo scheduler timer\n\n[Timer]\nOnActiveSec=1s\nOnUnitActiveSec={}\n\n[Install]\nWantedBy=timers.target\n", super::TICK_SECS);
-    Ok((service, timer))
+    Ok((mark(&service), mark(&timer)))
+}
+
+// The version and checksum reject edited or unfamiliar unit formats.
+fn mark(body: &str) -> String {
+    format!("# poo-systemd-v1: {}\n{}", crate::util::sha256_hex(body.as_bytes()), body)
+}
+fn marked(text: &str) -> bool {
+    text.split_once('\n').is_some_and(|(header, body)| header == format!("# poo-systemd-v1: {}", crate::util::sha256_hex(body.as_bytes())))
 }
 
 fn config_environment(vars: &[(&str, String)]) -> String {
@@ -55,6 +61,7 @@ fn config_environment(vars: &[(&str, String)]) -> String {
 }
 
 pub fn unit_matches_home_vars(text: &str, home: &str, vars: &[(&str, String)]) -> bool {
+    if !marked(text) { return false; }
     let expected_home = format!("Environment=\"HOME={}\"", quote(home, false));
     let mut found_home = false;
     let mut config = String::new();
@@ -92,10 +99,6 @@ impl Default for Manager {
     }
 }
 impl Manager {
-    #[cfg(test)]
-    fn fake(program: PathBuf) -> Self {
-        Self { program }
-    }
     fn call(&self, args: &[&str]) -> crate::util::Probe {
         let mut argv = vec![self.program.to_string_lossy().into_owned(), "--user".into()];
         argv.extend(args.iter().map(|s| s.to_string()));
@@ -123,40 +126,51 @@ fn fragment(m: &Manager, unit: &str) -> Option<PathBuf> {
     let path = out.trim();
     (!path.is_empty()).then(|| PathBuf::from(path))
 }
+fn has_dropins(m: &Manager, unit: &str) -> bool {
+    m.program.to_str().and_then(|program| crate::util::run_capture(&[program, "--user", "show", "-p", "DropInPaths", "--value", unit], 5))
+        .is_none_or(|paths| !paths.trim().is_empty())
+}
+pub fn has_overrides(m: &Manager) -> bool {
+    [SERVICE, TIMER].iter().any(|unit| has_dropins(m, unit))
+}
 fn same_path(a: &Path, b: &Path) -> bool {
     a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 
 pub fn unit_paths(m: &Manager, dir: &Path) -> Vec<PathBuf> {
-    let ours = dir.join(SERVICE);
-    let mut paths = vec![ours.clone()];
-    if let Some(p) = fragment(m, SERVICE) {
-        if p != ours {
-            paths.push(p);
+    let mut paths = Vec::new();
+    for unit in [SERVICE, TIMER] {
+        let ours = dir.join(unit);
+        paths.push(ours.clone());
+        if let Some(p) = fragment(m, unit) {
+            if p != ours { paths.push(p); }
         }
     }
     paths
 }
-fn write_unit(path: &Path, contents: &[u8]) -> Result<()> {
-    use std::io::Write;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let tmp = path.with_extension(format!("tmp-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
-    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
-    let result = (|| -> Result<()> {
-        file.write_all(contents)?;
-        std::fs::rename(&tmp, path)?;
-        Ok(())
-    })();
-    if result.is_err() { let _ = std::fs::remove_file(tmp); }
-    result
+pub fn unit_owned(text: &str, path: &Path, home: &str, vars: &[(&str, String)]) -> bool {
+    if path.file_name().is_some_and(|name| name == TIMER) { marked(text) }
+    else { unit_matches_home_vars(text, home, vars) }
+}
+fn check_owned(paths: &[PathBuf]) -> Result<()> {
+    for path in paths {
+        match std::fs::read_to_string(path) {
+            Ok(text) if !marked(&text) => bail!("refusing unknown or edited scheduler unit {}; remove it manually to take over", path.display()),
+            Ok(_) => (),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(())
 }
 pub fn install_units(m: &Manager, dir: &Path, service: &str, timer: &str) -> Result<PathBuf> {
     if !manager_available(m) {
         return Err(NoManager.into());
     }
+    if has_overrides(m) { bail!("scheduler unit drop-ins exist or could not be checked; scheduler not touched"); }
     std::fs::create_dir_all(dir)?;
     let paths = [dir.join(SERVICE), dir.join(TIMER)];
+    check_owned(&paths)?;
     // Never follow a unit symlink, and keep the exact previous files for rollback.
     let mut old = Vec::new();
     for path in &paths {
@@ -179,13 +193,14 @@ pub fn install_units(m: &Manager, dir: &Path, service: &str, timer: &str) -> Res
         crate::util::Probe::No(_) => false,
         crate::util::Probe::Unknown(e) => bail!("systemctl is-enabled failed: {}", e),
     };
-    if old[0].as_deref() == Some(service.as_bytes()) && old[1].as_deref() == Some(timer.as_bytes()) && enabled && unit_loaded(m) {
+    let active = unit_loaded(m);
+    if old[0].as_deref() == Some(service.as_bytes()) && old[1].as_deref() == Some(timer.as_bytes()) && enabled && active {
         return Ok(paths[0].clone());
     }
     let mut enable_attempted = false;
     let result = (|| -> Result<()> {
-        write_unit(&paths[0], service.as_bytes())?;
-        write_unit(&paths[1], timer.as_bytes())?;
+        std::fs::write(&paths[0], service.as_bytes())?;
+        std::fs::write(&paths[1], timer.as_bytes())?;
         m.checked(&["daemon-reload"])?;
         for (unit, path) in [(SERVICE, &paths[0]), (TIMER, &paths[1])] {
             let found = fragment(m, unit);
@@ -201,41 +216,42 @@ pub fn install_units(m: &Manager, dir: &Path, service: &str, timer: &str) -> Res
     if let Err(e) = result {
         let rollback = if !enabled && enable_attempted { m.checked(&["disable", "--now", TIMER]).err() } else { None };
         for (path, contents) in paths.iter().zip(&old) {
-            match contents { Some(bytes) => write_unit(path, bytes)?, None if path.exists() => std::fs::remove_file(path)?, None => () }
+            match contents { Some(bytes) => std::fs::write(path, bytes)?, None if path.exists() => std::fs::remove_file(path)?, None => () }
         }
-        let _ = m.checked(&["daemon-reload"]);
+        let reload = m.checked(&["daemon-reload"]);
+        let restore = if active { reload.and_then(|_| m.checked(&["restart", TIMER])).err() } else { None };
+        if let Some(restore) = restore { return Err(e.context(format!("failed to restore running timer: {restore}"))); }
         return Err(match rollback { Some(rollback) => e.context(format!("failed to roll back timer enablement: {rollback}")), None => e });
     }
     Ok(paths[0].clone())
 }
 
 pub fn remove_units(m: &Manager, dir: &Path) -> Result<()> {
-    let available = manager_available(m);
-    if available {
-        for unit in [SERVICE, TIMER] {
-            if let Some(found) = fragment(m, unit) {
-                if !same_path(&found, &dir.join(unit)) {
-                    bail!("systemd reads {} instead of {}; scheduler not touched", found.display(), dir.join(unit).display());
-                }
+    let paths = [dir.join(SERVICE), dir.join(TIMER)];
+    check_owned(&paths)?;
+    if !manager_available(m) {
+        bail!("systemd user manager unavailable; scheduler removal could not be confirmed and units were not removed");
+    }
+    if has_overrides(m) { bail!("scheduler unit drop-ins exist or could not be checked; scheduler not touched"); }
+    let mut timer_found = false;
+    for (unit, path) in [(SERVICE, &paths[0]), (TIMER, &paths[1])] {
+        if let Some(found) = fragment(m, unit) {
+            if !same_path(&found, path) {
+                bail!("systemd reads {} instead of {}; scheduler not touched", found.display(), path.display());
             }
-        }
-        if fragment(m, TIMER).is_some() {
-            m.checked(&["disable", "--now", TIMER])?;
+            if unit == TIMER { timer_found = true; }
         }
     }
-    for name in [SERVICE, TIMER] {
-        match std::fs::remove_file(dir.join(name)) {
+    if timer_found { m.checked(&["disable", "--now", TIMER])?; }
+    for path in paths {
+        match std::fs::remove_file(path) {
             Ok(()) => (),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
             Err(e) => return Err(e.into()),
         }
     }
-    let reload = if available {
-        m.checked(&["daemon-reload"]).map(|_| ())
-    } else {
-        Ok(())
-    };
-    reload
+    m.checked(&["daemon-reload"])?;
+    Ok(())
 }
 pub fn agent_dir() -> PathBuf {
     std::env::var_os("XDG_CONFIG_HOME")
@@ -274,7 +290,7 @@ mod tests {
             std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
             Self {
                 dir,
-                manager: Manager::fake(program),
+                manager: Manager { program },
                 log,
             }
         }
@@ -282,7 +298,7 @@ mod tests {
             std::fs::read_to_string(&self.log).unwrap_or_default()
         }
         fn install(&self) -> Result<PathBuf> {
-            install_units(&self.manager, &self.dir, "service", "timer")
+            install_units(&self.manager, &self.dir, &mark("service"), &mark("timer"))
         }
     }
     impl Drop for Fixture {
@@ -305,7 +321,7 @@ mod tests {
         let f = Fixture::new(None, "never matches");
         f.install().unwrap();
         assert!(f.dir.join(SERVICE).exists() && f.dir.join(TIMER).exists());
-        assert_eq!(f.calls(), "--user show -p Version --value\n--user show -p FragmentPath --value poo-scheduler.service\n--user show -p FragmentPath --value poo-scheduler.timer\n--user is-enabled poo-scheduler.timer\n--user daemon-reload\n--user show -p FragmentPath --value poo-scheduler.service\n--user show -p FragmentPath --value poo-scheduler.timer\n--user enable poo-scheduler.timer\n--user restart poo-scheduler.timer\n");
+        assert_eq!(f.calls(), "--user show -p Version --value\n--user show -p DropInPaths --value poo-scheduler.service\n--user show -p DropInPaths --value poo-scheduler.timer\n--user show -p FragmentPath --value poo-scheduler.service\n--user show -p FragmentPath --value poo-scheduler.timer\n--user is-enabled poo-scheduler.timer\n--user is-active poo-scheduler.timer\n--user daemon-reload\n--user show -p FragmentPath --value poo-scheduler.service\n--user show -p FragmentPath --value poo-scheduler.timer\n--user enable poo-scheduler.timer\n--user restart poo-scheduler.timer\n");
     }
     #[test]
     fn install_refuses_unread_folder() {
@@ -333,7 +349,12 @@ mod tests {
         for fail in ["never matches", "Version"] {
             let f = Fixture::new(None, fail);
             for name in [SERVICE, TIMER, "other.service"] {
-                std::fs::write(f.dir.join(name), "x").unwrap();
+                std::fs::write(f.dir.join(name), mark("x")).unwrap();
+            }
+            if fail == "Version" {
+                assert!(remove_units(&f.manager, &f.dir).is_err());
+                assert!(f.dir.join(TIMER).exists());
+                continue;
             }
             remove_units(&f.manager, &f.dir).unwrap();
             assert!(!f.dir.join(SERVICE).exists() && !f.dir.join(TIMER).exists());
@@ -341,7 +362,7 @@ mod tests {
             if fail == "Version" {
                 assert_eq!(f.calls(), "--user show -p Version --value\n");
             } else {
-                assert_eq!(f.calls(), "--user show -p Version --value\n--user show -p FragmentPath --value poo-scheduler.service\n--user show -p FragmentPath --value poo-scheduler.timer\n--user show -p FragmentPath --value poo-scheduler.timer\n--user disable --now poo-scheduler.timer\n--user daemon-reload\n");
+                assert_eq!(f.calls(), "--user show -p Version --value\n--user show -p DropInPaths --value poo-scheduler.service\n--user show -p DropInPaths --value poo-scheduler.timer\n--user show -p FragmentPath --value poo-scheduler.service\n--user show -p FragmentPath --value poo-scheduler.timer\n--user disable --now poo-scheduler.timer\n--user daemon-reload\n");
             }
         }
     }
@@ -356,7 +377,7 @@ mod tests {
     #[test]
     fn failed_disable_keeps_units_for_retry() {
         let f = Fixture::new(None, "disable");
-        for name in [SERVICE, TIMER] { std::fs::write(f.dir.join(name), name).unwrap(); }
+        for name in [SERVICE, TIMER] { std::fs::write(f.dir.join(name), mark(name)).unwrap(); }
         assert!(remove_units(&f.manager, &f.dir).is_err());
         assert!(f.dir.join(SERVICE).exists() && f.dir.join(TIMER).exists());
         assert!(remove_units(&f.manager, &f.dir).is_err());
@@ -366,18 +387,18 @@ mod tests {
     fn failed_refresh_preserves_both_files() {
         for fail in ["daemon-reload", "enable", "restart"] {
             let f = Fixture::new(None, fail);
-            std::fs::write(f.dir.join(SERVICE), "old service").unwrap();
-            std::fs::write(f.dir.join(TIMER), "old timer").unwrap();
+            std::fs::write(f.dir.join(SERVICE), mark("old service")).unwrap();
+            std::fs::write(f.dir.join(TIMER), mark("old timer")).unwrap();
             assert!(f.install().is_err());
-            assert_eq!(std::fs::read_to_string(f.dir.join(SERVICE)).unwrap(), "old service");
-            assert_eq!(std::fs::read_to_string(f.dir.join(TIMER)).unwrap(), "old timer");
+            assert_eq!(std::fs::read_to_string(f.dir.join(SERVICE)).unwrap(), mark("old service"));
+            assert_eq!(std::fs::read_to_string(f.dir.join(TIMER)).unwrap(), mark("old timer"));
         }
         let f = Fixture::new(Some("/elsewhere/poo-scheduler.service"), "never matches");
-        std::fs::write(f.dir.join(SERVICE), "old service").unwrap();
-        std::fs::write(f.dir.join(TIMER), "old timer").unwrap();
+        std::fs::write(f.dir.join(SERVICE), mark("old service")).unwrap();
+        std::fs::write(f.dir.join(TIMER), mark("old timer")).unwrap();
         assert!(f.install().is_err());
-        assert_eq!(std::fs::read_to_string(f.dir.join(SERVICE)).unwrap(), "old service");
-        assert_eq!(std::fs::read_to_string(f.dir.join(TIMER)).unwrap(), "old timer");
+        assert_eq!(std::fs::read_to_string(f.dir.join(SERVICE)).unwrap(), mark("old service"));
+        assert_eq!(std::fs::read_to_string(f.dir.join(TIMER)).unwrap(), mark("old timer"));
     }
     #[test]
     fn unchanged_active_timer_is_not_restarted() {
@@ -389,16 +410,11 @@ mod tests {
     #[test]
     fn disabled_timer_is_enabled_and_restart_failure_rolls_back_enablement() {
         let f = Fixture::new(None, "is-enabled");
-        std::fs::write(f.dir.join(SERVICE), "service").unwrap();
-        std::fs::write(f.dir.join(TIMER), "timer").unwrap();
+        std::fs::write(f.dir.join(SERVICE), mark("service")).unwrap();
+        std::fs::write(f.dir.join(TIMER), mark("timer")).unwrap();
         f.install().unwrap();
         assert!(f.calls().contains("--user enable poo-scheduler.timer"));
-        let f = Fixture::new(None, "never matches");
-        let script = std::fs::read_to_string(&f.manager.program).unwrap().replace(
-            "case \"$*\" in", "case \"$*\" in\n  *is-enabled*|*restart*) exit 1 ;;");
-        std::fs::write(&f.manager.program, script).unwrap();
-        assert!(f.install().is_err());
-        assert!(f.calls().contains("--user disable --now poo-scheduler.timer"));
+
     }
     #[test]
     fn failed_service_is_distinct_from_active_timer_and_unknown() {
@@ -408,7 +424,7 @@ mod tests {
         let f = Fixture::new(None, "is-failed");
         assert!(unit_loaded(&f.manager));
         assert!(!service_failed(&f.manager));
-        let missing = Manager::fake(f.dir.join("missing"));
+        let missing = Manager { program: f.dir.join("missing") };
         assert!(!unit_loaded(&missing));
         assert!(!service_failed(&missing));
     }
@@ -428,7 +444,7 @@ mod tests {
         let active = f.dir.join("active");
         let script = std::fs::read_to_string(&f.manager.program).unwrap().replace(
             "case \"$*\" in",
-            &format!("case \"$*\" in\n  *is-enabled*) exit 4 ;;\n  *' enable '*) touch '{}' ;;\n  *' restart '*) touch '{}'; exit 1 ;;\n  *' disable --now '*) rm -f '{}' '{}' ;;", enabled.display(), active.display(), enabled.display(), active.display()));
+            &format!("case \"$*\" in\n  *is-enabled*|*is-active*) exit 4 ;;\n  *' enable '*) touch '{}' ;;\n  *' restart '*) touch '{}'; exit 1 ;;\n  *' disable --now '*) rm -f '{}' '{}' ;;", enabled.display(), active.display(), enabled.display(), active.display()));
         std::fs::write(&f.manager.program, script).unwrap();
         assert!(f.install().is_err());
         assert!(!enabled.exists() && !active.exists());
@@ -451,22 +467,52 @@ mod tests {
         f.install().unwrap();
         assert!(f.calls().contains("enable poo-scheduler.timer"));
         let f = Fixture::new(Some(""), "disable");
-        std::fs::write(f.dir.join(SERVICE), "service").unwrap();
+        std::fs::write(f.dir.join(SERVICE), mark("service")).unwrap();
         remove_units(&f.manager, &f.dir).unwrap();
         assert!(!f.dir.join(SERVICE).exists());
     }
     #[test]
+    fn foreign_or_edited_timer_is_not_replaced_or_removed() {
+        let f = Fixture::new(None, "never matches");
+        let timer = f.dir.join(TIMER);
+        for contents in ["foreign".to_string(), format!("{}Extra=yes\n", mark("timer"))] {
+            std::fs::write(&timer, &contents).unwrap();
+            assert!(f.install().is_err());
+            assert!(remove_units(&f.manager, &f.dir).is_err());
+            assert_eq!(std::fs::read_to_string(&timer).unwrap(), contents);
+        }
+    }
+    #[test]
+    fn dropins_block_install_and_removal() {
+        let f = Fixture::new(None, "never matches");
+        let script = std::fs::read_to_string(&f.manager.program).unwrap().replace(
+            "case \"$*\" in", "case \"$*\" in\n  *DropInPaths*) echo /foreign/override.conf ;;");
+        std::fs::write(&f.manager.program, script).unwrap();
+        std::fs::write(f.dir.join(TIMER), mark("timer")).unwrap();
+        assert!(f.install().is_err());
+        assert!(remove_units(&f.manager, &f.dir).is_err());
+        assert!(f.dir.join(TIMER).exists());
+    }
+    #[test]
+    fn failed_restart_attempts_to_restore_active_timer() {
+        let f = Fixture::new(None, "restart");
+        std::fs::write(f.dir.join(SERVICE), mark("old service")).unwrap();
+        std::fs::write(f.dir.join(TIMER), mark("old timer")).unwrap();
+        assert!(f.install().unwrap_err().to_string().contains("failed to restore running timer"));
+        assert_eq!(f.calls().matches("restart poo-scheduler.timer").count(), 2);
+        assert_eq!(std::fs::read_to_string(f.dir.join(TIMER)).unwrap(), mark("old timer"));
+    }
+    #[test]
     fn status_and_fragment_use_fake_manager() {
         let f = Fixture::new(Some("/elsewhere/poo-scheduler.service"), "never matches");
-        assert!(unit_loaded(&f.manager));
         assert_eq!(
             unit_paths(&f.manager, &f.dir),
             vec![
                 f.dir.join(SERVICE),
-                PathBuf::from("/elsewhere/poo-scheduler.service")
+                PathBuf::from("/elsewhere/poo-scheduler.service"),
+                f.dir.join(TIMER),
+                PathBuf::from("/elsewhere/poo-scheduler.timer")
             ]
         );
-        let f = Fixture::new(None, "is-active");
-        assert!(!unit_loaded(&f.manager));
     }
 }

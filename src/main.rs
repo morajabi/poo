@@ -759,7 +759,7 @@ enum ScheduleCmd {
     /// Called by the scheduler every 15 minutes.
     #[command(hide = true)]
     Tick,
-    /// Reinstall the launchd agent (macOS) or systemd user timer (Linux, even with no enabled schedules).
+    /// Reinstall the launchd agent (macOS) or systemd user timer (Linux).
     Install,
     /// Remove the launchd agent (macOS) or systemd user timer (Linux); schedules stay in config.
     Uninstall,
@@ -2328,7 +2328,7 @@ fn print_doctor(ctx: &Ctx, roots: &[std::path::PathBuf], detected: bool, integra
         } else {
             line(
                 Some(false),
-                format!("{} schedule{} on, but the scheduler is not {}", enabled, if enabled == 1 { "" } else { "s" }, if poo::schedule::agent_installed() { if cfg!(target_os = "linux") { "running" } else { "loaded" } } else { "installed" }),
+                format!("{} schedule{} on, but the scheduler is not {}", enabled, if enabled == 1 { "" } else { "s" }, if poo::schedule::agent_installed() { "loaded" } else { "installed" }),
                 Some(note.unwrap_or("run `poo schedule install`").into()),
             );
         }
@@ -2380,15 +2380,16 @@ fn schedule_cmd(ctx: &mut Ctx, out: &Out, cmd: ScheduleCmd) -> R {
                     json!({"schedule": s, "last_run": last, "next_run": s.enabled.then(|| sch::next_run(s, &state))})
                 })
                 .collect();
+            let (loaded, note) = sch::agent_status();
             if out.json {
-                emit(out, &json!({"schedules": list, "agent_installed": sch::agent_installed(), "agent_loaded": sch::agent_loaded(), "last_tick": state.last_tick, "agent_note": sch::manager_note()}));
+                emit(out, &json!({"schedules": list, "agent_installed": sch::agent_installed(), "agent_loaded": loaded, "last_tick": state.last_tick, "agent_note": note}));
             } else if ctx.cfg.schedule.is_empty() {
                 println!("No schedules. Try `poo schedule add nightly` (see `poo schedule presets`).");
-                if let Some(note) = sch::manager_note() { println!("{}", note); }
+                if let Some(note) = note { println!("{}", note); }
             } else {
-                let agent = if sch::agent_loaded() { "running" } else if sch::agent_installed() { if cfg!(target_os = "linux") { "installed, not running" } else { "installed, not loaded" } } else { "not installed" };
+                let agent = if loaded { "running" } else if sch::agent_installed() { "installed, not loaded" } else { "not installed" };
                 render::schedules(&ctx.cfg.schedule, &state, agent);
-                if let Some(note) = sch::manager_note() { println!("{}", note); }
+                if let Some(note) = note { println!("{}", note); }
             }
             Ok(())
         }
@@ -2488,14 +2489,7 @@ fn schedule_cmd(ctx: &mut Ctx, out: &Out, cmd: ScheduleCmd) -> R {
         }
         ScheduleCmd::Install => {
             let p = sch::install_agent()?;
-            #[cfg(not(target_os = "linux"))]
-            { save_sync(&ctx.cfg, format!("installed {}", tilde(&p))) }
-            #[cfg(target_os = "linux")]
-            {
-                let what = format!("installed {}", tilde(&p));
-                if out.json { emit(out, &json!({"ok": true, "changed": what, "agent": null})); } else { println!("{}", what); }
-                Ok(())
-            }
+            save_sync(&ctx.cfg, format!("installed {}", tilde(&p)))
         }
         ScheduleCmd::Uninstall => {
             sch::uninstall_agent()?;
