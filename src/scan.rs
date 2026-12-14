@@ -570,7 +570,38 @@ pub fn isolated() -> bool {
     std::env::var_os("POO_ISOLATED").is_some()
 }
 
+/// Threads a scan uses: RAYON_NUM_THREADS when set, else `scan.threads`, else half the logical
+/// cores. A walk over thousands of worktrees on every core starves the rest of the machine.
+pub fn scan_threads(cfg: &Config) -> usize {
+    let env = std::env::var("RAYON_NUM_THREADS").ok().and_then(|v| v.parse::<usize>().ok()).filter(|n| *n > 0);
+    env.unwrap_or_else(|| threads_for(cfg.scan.threads, std::thread::available_parallelism().map_or(2, |n| n.get())))
+}
+
+fn threads_for(configured: usize, cores: usize) -> usize {
+    if configured > 0 {
+        configured
+    } else {
+        (cores / 2).max(1)
+    }
+}
+
+/// Runs `f` in a pool of `scan_threads` threads instead of the global one. A scan that runs
+/// inside another one (a full walk after an incremental try) keeps the pool it is in.
+fn in_scan_pool<T: Send>(cfg: &Config, f: impl FnOnce() -> T + Send) -> T {
+    if rayon::current_thread_index().is_some() {
+        return f();
+    }
+    match rayon::ThreadPoolBuilder::new().num_threads(scan_threads(cfg)).thread_name(|i| format!("poo-scan-{i}")).build() {
+        Ok(pool) => pool.install(f),
+        Err(_) => f(),
+    }
+}
+
 pub fn scan(cfg: &Config, cat: &Catalog, opts: &ScanOptions) -> Report {
+    in_scan_pool(cfg, || scan_walk(cfg, cat, opts))
+}
+
+fn scan_walk(cfg: &Config, cat: &Catalog, opts: &ScanOptions) -> Report {
     let started = Instant::now();
     let ctx = SizeCtx::recording(HashMap::new());
     let phase = Mutex::new(String::from("starting"));
@@ -2542,6 +2573,10 @@ pub fn nearest_known(p: &Path, known: &HashSet<PathBuf>) -> Option<PathBuf> {
 
 /// Rescans using the index and the FSEvents journal. None when a full scan is needed.
 pub fn scan_incremental(cfg: &Config, cat: &Catalog, opts: &ScanOptions) -> Option<Report> {
+    in_scan_pool(cfg, || scan_incremental_in(cfg, cat, opts))
+}
+
+fn scan_incremental_in(cfg: &Config, cat: &Catalog, opts: &ScanOptions) -> Option<Report> {
     let started = Instant::now();
     if opts.roots.is_some() || opts.no_providers || opts.roots_only {
         return full_walk_because(&started, "partial scan (roots or providers chosen)".into());
@@ -3051,6 +3086,19 @@ fn blocked_warnings() -> Vec<String> {
         ));
     }
     out
+}
+
+#[cfg(test)]
+mod threads_tests {
+    use super::threads_for;
+
+    #[test]
+    fn half_the_cores_unless_set() {
+        assert_eq!(threads_for(0, 14), 7);
+        assert_eq!(threads_for(0, 1), 1);
+        assert_eq!(threads_for(0, 3), 1);
+        assert_eq!(threads_for(5, 14), 5);
+    }
 }
 
 #[cfg(test)]
