@@ -150,7 +150,7 @@ nothing is using every night; `poo schedule add guard` frees space automatically
 the disk runs low. Scheduled runs rescan first and only clean items without risks.
 Before adding or enabling one, show `poo schedule presets` for it and `poo plan <plan>`
 (what it would clean today), and ask. Tune with `--bucket`, `--exclude-bucket`, `--tag`,
-`--exclude-tag`, `--max`, `--when-free-below`, `--target-free`.
+`--exclude-tag`, `--max`, `--max-items`, `--max-seconds`, `--when-free-below`, `--target-free`.
 
 ## Typical flows
 

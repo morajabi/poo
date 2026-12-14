@@ -726,6 +726,12 @@ enum ScheduleCmd {
         /// Clean at most this much per run.
         #[arg(long)]
         max: Option<String>,
+        /// Maximum items per run.
+        #[arg(long, value_parser = |s: &str| s.parse::<std::num::NonZeroU64>())]
+        max_items: Option<std::num::NonZeroU64>,
+        /// Maximum elapsed seconds per run.
+        #[arg(long, value_parser = |s: &str| s.parse::<std::num::NonZeroU64>())]
+        max_seconds: Option<std::num::NonZeroU64>,
         #[arg(long)]
         bucket: Vec<String>,
         #[arg(long)]
@@ -2337,12 +2343,16 @@ fn print_doctor(ctx: &Ctx, roots: &[std::path::PathBuf], detected: bool, integra
 
 /// What a schedule does and would clean right now, for the user to approve.
 fn schedule_summary(ctx: &mut Ctx, s: &poo::config::Schedule) -> String {
-    let when = format!("every {}{}{}", s.every, s.at.as_ref().map(|a| format!(" at {}", a)).unwrap_or_default(), s.when_free_below.as_ref().map(|b| format!(" when free space is below {}", b)).unwrap_or_default());
+    let mut when = format!("every {}{}{}", s.every, s.at.as_ref().map(|a| format!(" at {}", a)).unwrap_or_default(), s.when_free_below.as_ref().map(|b| format!(" when free space is below {}", b)).unwrap_or_default());
+    if let Some(n) = &s.max_bytes { when.push_str(&format!(", max {}", n)); }
+    if let Some(n) = s.max_items { when.push_str(&format!(", max {} items", n)); }
+    if let Some(n) = s.max_seconds { when.push_str(&format!(", max {} seconds", n)); }
+    let before_limits = if s.max_bytes.is_some() || s.max_items.is_some() || s.max_seconds.is_some() { ", before its limits," } else { "" };
     match poo::mcp::schedule_preview(ctx, s) {
         Ok(v) => {
             let w = &v["would_clean_now"];
             let names: Vec<&str> = w["items"].as_array().map(|a| a.iter().take(8).filter_map(|i| i["name"].as_str()).collect()).unwrap_or_default();
-            format!("schedule `{}` runs plan `{}` {}; right now it would clean {} in {} ({}). Scheduled runs skip items with risks", s.id, s.plan, when, bytes(w["bytes"].as_u64().unwrap_or(0)), plural(w["count"].as_u64().unwrap_or(0), "item"), names.join(", "))
+            format!("schedule `{}` runs plan `{}` {}; right now{} it would clean {} in {} ({}). Scheduled runs skip items with risks", s.id, s.plan, when, before_limits, bytes(w["bytes"].as_u64().unwrap_or(0)), plural(w["count"].as_u64().unwrap_or(0), "item"), names.join(", "))
         }
         Err(_) => format!("schedule `{}` runs plan `{}` {}", s.id, s.plan, when),
     }
@@ -2396,7 +2406,7 @@ fn schedule_cmd(ctx: &mut Ctx, out: &Out, cmd: ScheduleCmd) -> R {
             }
             Ok(())
         }
-        ScheduleCmd::Add { id, preset, plan, every, at, when_free_below, target_free, max, bucket, exclude_bucket, tag, exclude_tag, no_notify, yes } => {
+        ScheduleCmd::Add { id, preset, plan, every, at, when_free_below, target_free, max, max_items, max_seconds, bucket, exclude_bucket, tag, exclude_tag, no_notify, yes } => {
             let base = preset
                 .as_deref()
                 .or(if plan.is_none() && every.is_none() { Some(id.as_str()) } else { None })
@@ -2409,6 +2419,8 @@ fn schedule_cmd(ctx: &mut Ctx, out: &Out, cmd: ScheduleCmd) -> R {
                 when_free_below: None,
                 target_free: None,
                 max_bytes: None,
+                max_items: None,
+                max_seconds: None,
                 buckets: vec![],
                 exclude_buckets: vec![],
                 tags: vec![],
@@ -2423,6 +2435,8 @@ fn schedule_cmd(ctx: &mut Ctx, out: &Out, cmd: ScheduleCmd) -> R {
             if when_free_below.is_some() { s.when_free_below = when_free_below; }
             if target_free.is_some() { s.target_free = target_free; }
             if max.is_some() { s.max_bytes = max; }
+            if max_items.is_some() { s.max_items = max_items; }
+            if max_seconds.is_some() { s.max_seconds = max_seconds; }
             if !bucket.is_empty() { s.buckets = bucket; }
             if !exclude_bucket.is_empty() { s.exclude_buckets = exclude_bucket; }
             if !tag.is_empty() { s.tags = tag; }

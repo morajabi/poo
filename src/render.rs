@@ -707,7 +707,7 @@ pub fn schedules(list: &[crate::config::Schedule], state: &crate::schedule::Sche
             when.push_str(&format!(", to {} free", a));
         }
         let last = last
-            .map(|l| format!("{} {} {}", age(l.at), l.status, if l.freed_bytes > 0 { format!("· freed {}", bytes(l.freed_bytes)) } else { String::new() }))
+            .map(|l| format!("{} {} {}{}", age(l.at), l.status, if l.freed_bytes > 0 { format!("· freed {}", bytes(l.freed_bytes)) } else { String::new() }, if l.deferred.is_empty() { String::new() } else { format!(" · {} deferred ({})", l.deferred.len(), l.deferred_reason) }))
             .unwrap_or_else(|| "never ran".into());
         println!(
             "{}  {}  {}  {}  {}",

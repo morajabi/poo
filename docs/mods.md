@@ -358,6 +358,8 @@ at = "03:30"
 exclude_buckets = ["ai"]
 exclude_tags = ["browsers"]
 max_bytes = "200G"
+max_items = 20
+max_seconds = 300
 
 [[schedule]]
 id = "guard"
@@ -366,6 +368,8 @@ every = "30m"
 when_free_below = "10%"
 target_free = "20%"
 ```
+
+A run finishes the current item when a limit is reached and re-evaluates deferred items on the next run.
 
 ## Exec providers
 

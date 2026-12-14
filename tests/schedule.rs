@@ -64,3 +64,18 @@ fn which_runs_replace_the_last_record() {
     assert!(records(Some(&rec("ran")), &rec("ran")));
     assert!(records(Some(&rec("ran")), &rec("error")));
 }
+
+#[test]
+fn limits_are_positive_and_old_records_remain_compatible() {
+    let schedule = preset("nightly");
+    let encoded = toml::to_string(&schedule).unwrap();
+    assert!(!encoded.contains("max_items"));
+    assert!(!encoded.contains("max_seconds"));
+    for key in ["max_items", "max_seconds"] {
+        assert!(toml::from_str::<Schedule>(&format!("{}\n{} = 0\n", encoded, key)).is_err());
+    }
+    let old = r#"{ "at": 1, "status": "ran", "freed_bytes": 0, "cleaned": 0, "skipped": 0, "failed": 0, "free_after": 0 }"#;
+    let record: RunRecord = serde_json::from_str(old).unwrap();
+    assert!(record.deferred.is_empty());
+    assert!(record.deferred_reason.is_empty());
+}

@@ -83,6 +83,7 @@ fn tools() -> Value {
             "id": {"type": "string"}, "preset": {"type": "string"}, "plan": {"type": "string"},
             "every": {"type": "string"}, "at": {"type": "string"}, "when_free_below": {"type": "string"},
             "target_free": {"type": "string"}, "max_bytes": {"type": "string"},
+            "max_items": {"type": "integer", "minimum": 1}, "max_seconds": {"type": "integer", "minimum": 1},
             "buckets": {"type": "array", "items": {"type": "string"}}, "exclude_buckets": {"type": "array", "items": {"type": "string"}},
             "tags": {"type": "array", "items": {"type": "string"}}, "exclude_tags": {"type": "array", "items": {"type": "string"}},
             "dry_run": {"type": "boolean", "default": true},
@@ -551,7 +552,7 @@ fn schedules_tool(ctx: &mut Ctx, a: &Value) -> Result<Value> {
             let preset = s(a, "preset").unwrap_or_else(|| id.clone());
             let mut x = sch::presets().into_iter().find(|(p, _, _)| *p == preset).map(|(_, _, x)| x).unwrap_or(crate::config::Schedule {
                 id: id.clone(), plan: "stale".into(), every: "1d".into(), at: None, when_free_below: None, target_free: None,
-                max_bytes: None, buckets: vec![], exclude_buckets: vec![], tags: vec![], exclude_tags: vec![], enabled: true, notify: true,
+                max_bytes: None, max_items: None, max_seconds: None, buckets: vec![], exclude_buckets: vec![], tags: vec![], exclude_tags: vec![], enabled: true, notify: true,
             });
             x.id = id;
             if let Some(v) = s(a, "plan") { x.plan = v; }
@@ -560,6 +561,11 @@ fn schedules_tool(ctx: &mut Ctx, a: &Value) -> Result<Value> {
             if let Some(v) = s(a, "when_free_below") { x.when_free_below = Some(v); }
             if let Some(v) = s(a, "target_free") { x.target_free = Some(v); }
             if let Some(v) = s(a, "max_bytes") { x.max_bytes = Some(v); }
+            for (key, field) in [("max_items", &mut x.max_items), ("max_seconds", &mut x.max_seconds)] {
+                if let Some(v) = a.get(key).filter(|v| !v.is_null()) {
+                    *field = Some(v.as_u64().and_then(std::num::NonZeroU64::new).ok_or_else(|| anyhow!("pass {} as a positive integer", key))?);
+                }
+            }
             for (k, f) in [("buckets", &mut x.buckets), ("exclude_buckets", &mut x.exclude_buckets), ("tags", &mut x.tags), ("exclude_tags", &mut x.exclude_tags)] {
                 let v = list_of(k);
                 if !v.is_empty() { *f = v; }
@@ -615,9 +621,10 @@ pub fn schedule_preview(ctx: &mut Ctx, x: &crate::config::Schedule) -> Result<Va
         ..Default::default()
     };
     let p = ops::make_plan(ctx, &r, &x.plan, None, &filter, Admission::default())?;
+    let before_limits = if x.max_bytes.is_some() || x.max_items.is_some() || x.max_seconds.is_some() { " before its limits" } else { "" };
     Ok(json!({
         "status": "needs_approval",
-        "message": format!("Not saved. Show the user this schedule and what it would clean right now ({} in {}; scheduled runs skip items with risks), then call again with approved_by_user: true after they say yes.", crate::util::bytes(p.bytes), crate::util::plural(p.count as u64, "item")),
+        "message": format!("Not saved. Show the user this schedule and what it would clean right now{} ({} in {}; scheduled runs skip items with risks), then call again with approved_by_user: true after they say yes.", before_limits, crate::util::bytes(p.bytes), crate::util::plural(p.count as u64, "item")),
         "schedule": x,
         "would_clean_now": {"plan": p.plan, "bytes": p.bytes, "count": p.count, "items": lean(p.items.iter().take(15))},
     }))

@@ -32,6 +32,10 @@ pub struct RunRecord {
     pub free_after: u64,
     #[serde(default)]
     pub message: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deferred: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub deferred_reason: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -202,6 +206,8 @@ pub fn presets() -> Vec<(&'static str, &'static str, Schedule)> {
         when_free_below: below.map(String::from),
         target_free: target.map(String::from),
         max_bytes: None,
+        max_items: None,
+        max_seconds: None,
         buckets: vec![],
         exclude_buckets: vec![],
         tags: vec![],
@@ -497,8 +503,34 @@ pub fn busy_message() -> String {
     Busy { holder: holder().unwrap_or_default(), waited: 0, cancelled: false }.message()
 }
 
+// A time limit takes precedence when it stops before the retained plan is exhausted.
+fn deferral_reason(cut: bool, unreached: bool) -> &'static str {
+    if unreached { "time limit" } else if cut { "item limit" } else { "" }
+}
+
+fn deferred_items(cut: &[crate::model::Item], planned: &[crate::model::Item], res: &clean::CleanResult, timed: bool) -> (Vec<String>, &'static str, u64) {
+    let unreached: Vec<_> = if timed && !res.cancelled {
+        let reached: std::collections::HashSet<&str> = res.results.iter().map(|r| r.id.as_str()).collect();
+        planned.iter().filter(|i| !reached.contains(i.id.as_str())).collect()
+    } else { vec![] };
+    let reason = deferral_reason(!cut.is_empty(), !unreached.is_empty());
+    let items: Vec<_> = cut.iter().chain(unreached).collect();
+    (items.iter().map(|i| i.id.clone()).collect(), reason, items.iter().map(|i| i.total_bytes).sum())
+}
+
+#[cfg(test)]
+mod limit_tests {
+    #[test]
+    fn time_limit_takes_precedence_when_both_limits_are_configured() {
+        assert_eq!(super::deferral_reason(true, true), "time limit");
+        assert_eq!(super::deferral_reason(true, false), "item limit");
+        assert_eq!(super::deferral_reason(false, false), "");
+    }
+}
+
 /// Runs one schedule now. `dry_run` previews without deleting.
 pub fn run(ctx: &Ctx, s: &Schedule, dry_run: bool) -> Result<RunRecord> {
+    let started = std::time::Instant::now();
     let dry_run = dry_run || crate::clean::read_only();
     let disk = crate::fsutil::disk_info(&crate::util::home());
     if let Some(b) = &s.when_free_below {
@@ -561,13 +593,16 @@ pub fn run(ctx: &Ctx, s: &Schedule, dry_run: bool) -> Result<RunRecord> {
             true
         });
     }
+    let cut = s.max_items.map(|n| usize::try_from(n.get()).unwrap_or(usize::MAX)).filter(|&n| n < plan.items.len()).map(|n| plan.items.split_off(n)).unwrap_or_default();
     let mut opts = CleanOptions::from_config(&ctx.cfg, RiskLevel::Standard, dry_run, &format!("schedule:{}", s.id));
     opts.max_tier = Some(cap);
+    opts.time_limit = s.max_seconds.map(|n| (started, std::time::Duration::from_secs(n.get())));
     let res = clean::clean(&plan.items, &ctx.cat, &opts);
     let mut report = report;
     if !dry_run {
         crate::ops::forget_cleaned(ctx, &mut report, &res);
     }
+    let (deferred, reason, deferred_bytes) = deferred_items(&cut, &plan.items, &res, s.max_seconds.is_some());
     let rec = RunRecord {
         at: now(),
         status: if dry_run { "dry-run".into() } else { "ran".into() },
@@ -576,13 +611,22 @@ pub fn run(ctx: &Ctx, s: &Schedule, dry_run: bool) -> Result<RunRecord> {
         skipped: res.skipped,
         failed: res.failed,
         free_after: res.disk_free_after,
-        message: res.read_only.clone().or_else(|| res.snapshot_note.clone()).unwrap_or_else(|| {
-            if escalated {
-                format!("still below {} after cleaning what nothing uses, so it also cleaned items in use", s.when_free_below.as_deref().unwrap_or_default())
-            } else {
-                String::new()
+        deferred: deferred.clone(),
+        deferred_reason: reason.into(),
+        message: {
+            let mut message = res.read_only.clone().or_else(|| res.snapshot_note.clone()).unwrap_or_else(|| {
+                if escalated {
+                    format!("still below {} after cleaning what nothing uses, so it also cleaned items in use", s.when_free_below.as_deref().unwrap_or_default())
+                } else {
+                    String::new()
+                }
+            });
+            if !deferred.is_empty() {
+                if !message.is_empty() { message.push(' '); }
+                message.push_str(&format!("Stopped at the {}; {} ({}) left for the next run.", reason, crate::util::plural(deferred.len() as u64, "item"), bytes(deferred_bytes)));
             }
-        }),
+            message
+        },
     };
     Ok(rec)
 }
@@ -610,7 +654,7 @@ pub fn tick() -> Result<Vec<(String, RunRecord)>> {
                 done.push((s.id.clone(), rec));
             }
             Ok(rec) => {
-                log_line(&format!("{}: {} freed {} ({} cleaned, {} skipped, {} failed)", s.id, rec.status, bytes(rec.freed_bytes), rec.cleaned, rec.skipped, rec.failed));
+                log_line(&format!("{}: {} freed {} ({} cleaned, {} skipped, {} failed{})", s.id, rec.status, bytes(rec.freed_bytes), rec.cleaned, rec.skipped, rec.failed, if rec.deferred.is_empty() { String::new() } else { format!(", {} deferred ({}): {}", rec.deferred.len(), rec.deferred_reason, rec.deferred.join(", ")) }));
                 if s.notify && ctx.cfg.app.notify_cleans && rec.status == "ran" && rec.freed_bytes > 0 {
                     notify("poo", &format!("{} freed {}. {} free now.", s.id, bytes(rec.freed_bytes), bytes(rec.free_after)));
                 }

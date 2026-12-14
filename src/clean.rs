@@ -39,6 +39,8 @@ pub struct CleanOptions {
     pub hot_minutes: u64,
     /// The user's configured roots on external volumes (`safe_configured_roots`).
     pub allowed_roots: Vec<PathBuf>,
+    /// Stop starting items when this elapsed-time budget is spent.
+    pub time_limit: Option<(std::time::Instant, std::time::Duration)>,
 }
 
 impl Default for CleanOptions {
@@ -55,6 +57,7 @@ impl Default for CleanOptions {
             unattended: false,
             hot_minutes: 60,
             allowed_roots: vec![],
+            time_limit: None,
         }
     }
 }
@@ -74,6 +77,7 @@ impl CleanOptions {
             unattended: false,
             hot_minutes: cfg.scan.hot_minutes as u64,
             allowed_roots: safe_configured_roots(&cfg.roots),
+            time_limit: None,
         }
     }
 }
@@ -1485,6 +1489,9 @@ pub fn clean_with(items: &[Item], cat: &Catalog, opts: &CleanOptions, progress: 
     for item in ordered {
         if CANCEL.load(std::sync::atomic::Ordering::SeqCst) {
             cancelled = true;
+            break;
+        }
+        if opts.time_limit.is_some_and(|(t, d)| t.elapsed() >= d) {
             break;
         }
         if let Some(cb) = progress {

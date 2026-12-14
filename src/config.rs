@@ -288,6 +288,12 @@ pub struct Schedule {
     /// Never clean more than this per run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_bytes: Option<String>,
+    /// Maximum planned items per run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_items: Option<std::num::NonZeroU64>,
+    /// Maximum elapsed seconds per run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_seconds: Option<std::num::NonZeroU64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub buckets: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
