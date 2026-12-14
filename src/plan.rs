@@ -75,6 +75,8 @@ pub struct PlanResult {
     pub plan: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preview: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview_warning: Option<String>,
     pub name: String,
     pub description: String,
     pub bytes: u64,
@@ -174,6 +176,7 @@ pub fn evaluate(plan: &Plan, report: &Report, filter: &Filter, target: Option<u6
     PlanResult {
         plan: plan.id.clone(),
         preview: None,
+        preview_warning: None,
         name: plan.name.clone(),
         description: plan.description.clone(),
         bytes: items.iter().map(|i| i.total_bytes).sum(),

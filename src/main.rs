@@ -1142,12 +1142,12 @@ fn save(cfg: &poo::config::Config, out: &Out, what: &str) -> R {
 
 #[allow(clippy::too_many_arguments)]
 fn run_clean(ctx: &Ctx, out: &Out, mut report: poo::model::Report, items: Vec<poo::model::Item>, dry: bool, yes: bool, trash: bool, mode: RiskLevel, max_tier: Option<Tier>) -> R {
-    run_clean_p(ctx, out, &mut report, items, dry, yes, trash, mode, max_tier, false, false, Default::default(), vec![])
+    run_clean_p(ctx, out, &mut report, items, dry, yes, trash, mode, max_tier, false, false, Default::default(), vec![], None)
 }
 
 /// `unattended`: an agent cleaning on its own (`--max-tier auto`): check-first items are refused.
 #[allow(clippy::too_many_arguments)]
-fn run_clean_p(ctx: &Ctx, out: &Out, report: &mut poo::model::Report, items: Vec<poo::model::Item>, dry: bool, yes: bool, trash: bool, mode: RiskLevel, max_tier: Option<Tier>, progress: bool, unattended: bool, expect: std::collections::HashMap<String, poo::fsutil::FileId>, skipped: Vec<clean::ItemResult>) -> R {
+fn run_clean_p(ctx: &Ctx, out: &Out, report: &mut poo::model::Report, items: Vec<poo::model::Item>, dry: bool, yes: bool, trash: bool, mode: RiskLevel, max_tier: Option<Tier>, progress: bool, unattended: bool, expect: std::collections::HashMap<String, poo::fsutil::FileId>, skipped: Vec<clean::ItemResult>, preview_id: Option<&str>) -> R {
     if items.is_empty() && skipped.is_empty() {
         if out.json {
             emit(out, &json!({"freed_bytes": 0, "results": []}));
@@ -1247,6 +1247,9 @@ fn run_clean_p(ctx: &Ctx, out: &Out, report: &mut poo::model::Report, items: Vec
             }
         }
     };
+    if !not_started {
+        if let Some(id) = preview_id { poo::preview::load(id).map_err(|e| CliError::new("not_found", 3, e.to_string()))?; }
+    }
     let res = clean::with_skipped(if not_started { clean::not_started(&opts) } else if items.is_empty() { clean::empty_result(&opts) } else { clean::clean_with(&items, &ctx.cat, &opts, Some(&cb)) }, skipped);
     if human_progress {
         eprint!("\r\x1b[2K");
@@ -1446,6 +1449,7 @@ fn real_main(cli: Cli) -> R {
                     .hint(format!("pick how much to free: `poo free 20G` or `poo plan {} --free 20G`", p.plan)));
             }
             p.preview = poo::preview::save(&p);
+            p.preview_warning = poo::preview::warning(&p, &p.preview);
             if out.json {
                 emit(&out, &serde_json::to_value(&p).unwrap_or_default());
             } else {
@@ -1510,7 +1514,7 @@ fn real_main(cli: Cli) -> R {
             };
             let mut r = r;
             let unattended = max_tier.as_deref() == Some("auto");
-            run_clean_p(&ctx, &out, &mut r, items, dry_run, yes, trash, mode, mt, progress, unattended, expect, skipped)?;
+            run_clean_p(&ctx, &out, &mut r, items, dry_run, yes, trash, mode, mt, progress, unattended, expect, skipped, preview.as_deref())?;
         }
         Cmd::Free { size, dry_run, yes, force } => {
             let target = self::size(&size)?;

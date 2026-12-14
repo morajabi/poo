@@ -285,4 +285,4 @@ tier and clean:
 Prefer config overrides (`poo config add safety.check_first <folder>`, `poo rules set <id> warm_days=7`, `poo rules disable <id>`,
 `poo buckets set <id> --name ...`) for small changes and a mod for new knowledge.
 
-Use `poo clean --preview <id>` or MCP `clean {preview}` to clean exactly the pinnable items from a plan the user approved. Docker prune and Homebrew cleanup items are skipped because their effects can expand.
+Use `poo clean --preview <id>` or MCP `clean {preview}` for the pinnable items from an approved plan. Docker prune, Homebrew cleanup and other unpinnable commands are skipped. Identity is recorded at plan time; classification may come from the cached report. A preview expires after an hour or a restart.

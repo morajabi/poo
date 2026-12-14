@@ -569,7 +569,8 @@ pub fn plan(p: &PlanResult) {
     if let Some(t) = p.target_bytes {
         println!("{}", st.dim(&format!("target: free {}", bytes(t))));
     }
-    if let Some(id) = &p.preview { println!("{}", st.dim(&format!("clean exactly these: poo clean --preview {}  (valid for an hour)", id))); }
+    if let Some(id) = &p.preview { println!("{}", st.dim(&format!("clean pinnable items: poo clean --preview {}  (valid for an hour)", id))); }
+    if let Some(warning) = &p.preview_warning { println!("{}", warning); }
     println!();
     let refs: Vec<&Item> = p.items.iter().collect();
     items(&refs, true);

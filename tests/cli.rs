@@ -193,6 +193,13 @@ fn saved_preview_pins_items_and_reports_text() {
     for path in [app.join("target/debug/big"), app.join("target/debug"), app.join("target")] {
         std::fs::File::open(path).unwrap().set_times(std::fs::FileTimes::new().set_modified(old).set_accessed(old)).unwrap();
     }
+    let sibling = root.join("sibling");
+    std::fs::create_dir_all(sibling.join("target/debug")).unwrap();
+    std::fs::write(sibling.join("Cargo.toml"), "[package]\nname = \"sibling\"\n").unwrap();
+    std::fs::write(sibling.join("target/debug/big"), vec![1u8; 3_000_000]).unwrap();
+    for path in [sibling.join("target/debug/big"), sibling.join("target/debug"), sibling.join("target")] {
+        std::fs::File::open(path).unwrap().set_times(std::fs::FileTimes::new().set_modified(old).set_accessed(old)).unwrap();
+    }
     let scan = |home: &std::path::Path| poo_in(home, &["scan", "--root", root.to_str().unwrap(), "--json"]);
     assert!(scan(&home).status.success());
     let out = poo_in(&home, &["plan", "deep", "--dangerously-include-protected", "--json"]);
@@ -215,10 +222,14 @@ fn saved_preview_pins_items_and_reports_text() {
     std::fs::rename(app.join("target"), app.join("old-target")).unwrap();
     std::fs::create_dir_all(app.join("target/debug")).unwrap();
     let replaced = poo_in(&home, &["clean", "--preview", id, "--dry-run", "--dangerously-include-protected", "--json"]);
-    assert!(String::from_utf8_lossy(&replaced.stdout).contains("replaced since the preview"), "{}", String::from_utf8_lossy(&replaced.stdout));
+    let replaced: serde_json::Value = serde_json::from_slice(&replaced.stdout).unwrap();
+    let rows = replaced["results"].as_array().unwrap();
+    assert!(rows.iter().any(|r| r["reason"].as_str().is_some_and(|v| v.contains("replaced since the preview"))), "{replaced}");
+    assert!(rows.iter().any(|r| r["path"].as_str().is_some_and(|p| p.ends_with("sibling/target")) && r["status"] == "would-clean"), "{replaced}");
+    assert!(!replaced.to_string().contains("new/target"));
     let file = home.join(".poo/state/previews").join(format!("{id}.json"));
     let original: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-    for (field, value) in [("made_at", serde_json::json!(0)), ("machine", serde_json::json!("another-machine"))] {
+    for (field, value) in [("made_at", serde_json::json!(0)), ("machine", serde_json::json!("another-boot")), ("version", serde_json::json!(999))] {
         let mut altered = original.clone();
         altered[field] = value;
         let bytes = serde_json::to_vec(&altered).unwrap();
@@ -226,7 +237,10 @@ fn saved_preview_pins_items_and_reports_text() {
         std::fs::write(file.parent().unwrap().join(format!("{other_id}.json")), bytes).unwrap();
         let out = poo_in(&home, &["clean", "--preview", &other_id, "--dry-run", "--json"]);
         assert_eq!(out.status.code(), Some(3));
-        assert!(String::from_utf8_lossy(&out.stderr).contains("poo plan"));
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(error.contains("poo plan"));
+        if field == "machine" { assert!(error.contains("before a restart"), "{error}"); }
+        if field == "version" { assert!(error.contains("unsupported version"), "{error}"); }
     }
     std::fs::write(file, "{}").unwrap();
     let altered = poo_in(&home, &["clean", "--preview", id, "--dry-run", "--json"]);
@@ -237,4 +251,25 @@ fn saved_preview_pins_items_and_reports_text() {
     let conflict = poo_in(&home, &["clean", "--preview", id, "--plan", "deep", "--dry-run"]);
     assert_eq!(conflict.status.code(), Some(2));
     std::fs::remove_dir_all(&home).unwrap();
+}
+
+#[test]
+fn preview_save_failure_is_visible_in_cli() {
+    use std::os::unix::fs::symlink;
+    let home = std::env::temp_dir().join(format!("poo-preview-failure-{}", std::process::id()));
+    std::fs::create_dir_all(home.join(".poo/state")).unwrap();
+    std::fs::create_dir_all(home.join("other")).unwrap();
+    symlink(home.join("other"), home.join(".poo/state/previews")).unwrap();
+    let root = home.join("sandbox");
+    std::fs::create_dir_all(&root).unwrap();
+    let scan = poo_in(&home, &["scan", "--root", root.to_str().unwrap(), "--json"]);
+    assert!(scan.status.success());
+    let json = poo_in(&home, &["plan", "stale", "--json"]);
+    assert!(json.status.success());
+    let plan: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert!(plan["preview"].is_null());
+    assert!(plan["preview_warning"].as_str().unwrap().contains("Could not save"));
+    let text = poo_in(&home, &["plan", "stale", "--text"]);
+    assert!(String::from_utf8_lossy(&text.stdout).contains("Could not save"));
+    std::fs::remove_dir_all(home).unwrap();
 }

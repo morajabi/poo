@@ -4,9 +4,10 @@ use serde::{Deserialize, Serialize};
 use std::{fs, path::PathBuf};
 
 const LIFETIME: i64 = 3600;
+const VERSION: u32 = 1;
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Preview {
-    pub host: String,
+    pub version: u32,
     pub machine: String,
     pub plan: String,
     pub made_at: i64,
@@ -26,7 +27,7 @@ fn dir() -> PathBuf {
 }
 pub fn save(plan: &PlanResult) -> Option<String> {
     let preview = Preview {
-        host: util::hostname(),
+        version: VERSION,
         machine: util::machine_id()?,
         plan: plan.plan.clone(),
         made_at: util::now(),
@@ -44,6 +45,18 @@ pub fn save(plan: &PlanResult) -> Option<String> {
             .collect(),
     };
     save_preview(&preview)
+}
+/// Explain when the saved preview cannot cover the entire plan.
+pub fn warning(plan: &PlanResult, id: &Option<String>) -> Option<String> {
+    if id.is_none() {
+        Some("Could not save a preview; clean by id or try planning again.".into())
+    } else if plan.items.iter().any(|i| {
+        i.action.kind == crate::model::ActionKind::Command && !crate::ops::pinnable_command(i)
+    }) {
+        Some("Some command items cannot be pinned and will be skipped by clean --preview; clean them by id.".into())
+    } else {
+        None
+    }
 }
 fn save_preview(preview: &Preview) -> Option<String> {
     let dir = dir();
@@ -118,13 +131,15 @@ pub fn load(id: &str) -> anyhow::Result<Preview> {
         anyhow::bail!("preview `{id}` was changed after it was saved; run `poo plan` again");
     }
     let preview: Preview = serde_json::from_slice(&bytes).map_err(|_| missing())?;
+    if preview.version != VERSION {
+        anyhow::bail!("preview `{id}` uses an unsupported version; run `poo plan` again");
+    }
     if util::now() - preview.made_at > LIFETIME || preview.made_at > util::now() {
         return Err(missing());
     }
     if Some(preview.machine.as_str()) != util::machine_id().as_deref() {
         anyhow::bail!(
-            "preview `{id}` was made on {}; run `poo plan` again",
-            preview.host
+            "preview `{id}` was made on another machine or before a restart; run `poo plan` again"
         );
     }
     Ok(preview)

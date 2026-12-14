@@ -111,7 +111,7 @@ fn annotate(mut tools: Value) -> Value {
             "overview" => ("Disk overview", true),
             "list_items" => ("List items", true),
             "inspect" => ("Inspect an item", true),
-            "plan" => ("Preview a cleaning plan", true),
+            "plan" => ("Preview a cleaning plan", false),
             "projects" => ("Projects and worktrees", true),
             "catalog" => ("Rules and buckets", true),
             "explain_path" => ("Explain a path", true),
@@ -125,7 +125,10 @@ fn annotate(mut tools: Value) -> Value {
             _ => ("", true),
         };
         let mut a = json!({"title": title, "readOnlyHint": read_only, "openWorldHint": false});
-        if !read_only {
+        if t["name"] == "plan" {
+            a["destructiveHint"] = json!(false);
+            a["idempotentHint"] = json!(false);
+        } else if !read_only {
             a["destructiveHint"] = json!(true);
             a["idempotentHint"] = json!(false);
         }
@@ -298,7 +301,8 @@ fn call(ctx: &mut Ctx, name: &str, a: &Value) -> Result<Value> {
             let mode = mode_from(a);
             let p = ops::make_plan(ctx, &r, &id, target, &filter, Admission::mode(mode))?;
             let preview = crate::preview::save(&p);
-            let mut v = json!({"preview": preview, "plan": p.plan, "name": p.name, "bytes": p.bytes, "count": p.count, "target_bytes": p.target_bytes,
+            let warning = crate::preview::warning(&p, &preview);
+            let mut v = json!({"preview": preview, "preview_warning": warning, "plan": p.plan, "name": p.name, "bytes": p.bytes, "count": p.count, "target_bytes": p.target_bytes,
                       "items": lean(&p.items)});
             approval_summary(ctx, &mut v, &p.items);
             if let Some(t) = target.filter(|t| p.bytes < *t) {
@@ -319,17 +323,9 @@ fn call(ctx: &mut Ctx, name: &str, a: &Value) -> Result<Value> {
             Ok(v)
         }
         "clean" => {
-            // Validate presence and types before scanning: malformed selectors cannot fall back to another selection.
-            let selectors = ["ids", "plan", "preview"];
-            let count = selectors.iter().filter(|key| a.get(**key).is_some()).count();
-            if count != 1 { return Err(anyhow!("pass ids, plan or preview, not several")); }
-            if a.get("plan").is_none() && ["free", "bucket", "group", "project", "tier", "min_size", "query"].iter().any(|key| a.get(*key).is_some()) {
+            // Only preview changes selector rules; existing ids/plan calls retain their behavior.
+            if a.get("preview").is_some() && ["ids", "plan", "free", "bucket", "group", "project", "tier", "min_size", "query"].iter().any(|key| a.get(*key).is_some()) {
                 return Err(anyhow!("pass ids, plan or preview, not several"));
-            }
-            if a.get("ids").is_some_and(|v| !v.as_array().is_some_and(|xs| !xs.is_empty() && xs.iter().all(|x| x.as_str().is_some_and(|s| !s.is_empty()))))
-                || a.get("plan").is_some_and(|v| !v.as_str().is_some_and(|s| !s.is_empty()))
-                || a.get("preview").is_some_and(|v| !v.as_str().is_some_and(|s| !s.is_empty())) {
-                return Err(anyhow!("pass valid ids, plan or preview"));
             }
             let saved = if a.get("preview").is_some() {
                 Some(crate::preview::load(&s(a, "preview").ok_or_else(|| anyhow!("preview is required as a string"))?)?)
@@ -392,6 +388,7 @@ fn call(ctx: &mut Ctx, name: &str, a: &Value) -> Result<Value> {
                     }
                 }
             };
+            if let Some(id) = s(a, "preview") { crate::preview::load(&id)?; }
             let res = clean::with_skipped(if items.is_empty() { clean::empty_result(&opts) } else { clean::clean(&items, &ctx.cat, &opts) }, skipped);
             if !dry {
                 ops::forget_cleaned(ctx, &mut r, &res);

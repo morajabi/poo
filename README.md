@@ -86,8 +86,13 @@ Other builds are on the [releases page](https://github.com/morajabi/poo/releases
 
   ```sh
   poo plan stale              # preview what nothing is using
-  poo clean --plan stale      # clean it, after you confirm
+  poo clean --preview <id>    # clean the pinnable items from that preview
   ```
+
+A preview lasts one hour or until restart. It records folder identity at plan time; the
+report may use cached classifications. Unsupported command items (including Docker prune
+and Homebrew cleanup) are skipped by preview cleaning and can be cleaned by id. As with
+other live checks, a folder can still change between the final check and removal.
 
 - **Agent:** `poo integration install all`, then ask your agent to
   *"set up poo for me with `poo setup --agent`"*.
@@ -153,7 +158,7 @@ poo scan [--full]           update the report
 poo ls [bucket] [--tier unused] [--min 1G]
 poo show <id|path>          why it is there and what it costs to rebuild
 poo plan stale              preview a plan (quick, stale, deep, emergency)
-poo clean <id>... | --plan stale [--dry-run] [--trash]
+poo clean <id>... | --plan stale | --preview <id> [--dry-run] [--trash]
 poo free 30G                least-regret items until 30 GB are free
 poo growth                  what grew, and when the disk fills
 poo rules explain <path>    which rule matches and why

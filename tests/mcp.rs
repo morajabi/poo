@@ -9,12 +9,15 @@ struct Session {
     child: std::process::Child,
     out: BufReader<std::process::ChildStdout>,
     next: u64,
+    cleanup: Option<std::path::PathBuf>,
 }
 
 impl Session {
     fn start() -> Session {
         let home = std::env::temp_dir().join(format!("poo-mcp-test-{}", std::process::id()));
-        Self::start_at(&home)
+        let mut session = Self::start_at(&home);
+        session.cleanup = Some(home);
+        session
     }
 
     fn start_at(home: &std::path::Path) -> Session {
@@ -36,7 +39,7 @@ impl Session {
             .spawn()
             .unwrap();
         let out = BufReader::new(child.stdout.take().unwrap());
-        Session { child, out, next: 0 }
+        Session { child, out, next: 0, cleanup: None }
     }
 
     fn send(&mut self, method: &str, params: Value) -> Value {
@@ -63,6 +66,7 @@ impl Drop for Session {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        if let Some(home) = &self.cleanup { let _ = std::fs::remove_dir_all(home); }
     }
 }
 
@@ -84,7 +88,7 @@ fn handshake_tools_and_cheap_calls() {
         assert!(desc.len() >= 30 && desc.len() <= 600, "{}: description of {} chars", name, desc.len());
         assert_eq!(t["inputSchema"]["type"], "object", "{}", name);
         let ann = &t["annotations"];
-        assert!(ann["readOnlyHint"].as_bool().unwrap_or(false) || ann["destructiveHint"].as_bool().unwrap_or(false), "{} says neither read-only nor destructive", name);
+        assert!(name == "plan" || ann["readOnlyHint"].as_bool().unwrap_or(false) || ann["destructiveHint"].as_bool().unwrap_or(false), "{} says neither read-only nor destructive", name);
     }
 
     let h = s.call("history", json!({}));
@@ -115,9 +119,10 @@ fn preview_rejects_mixed_selectors_before_scan() {
         assert_eq!(response["isError"], true, "{response}");
         assert!(response["structuredContent"]["error"]["message"].as_str().unwrap().contains("not several"), "{response}");
     }
-    let invalid = s.call("clean", json!({"ids": null, "plan": "stale"}));
-    assert_eq!(invalid["isError"], true);
-    assert!(invalid["structuredContent"]["error"]["message"].as_str().unwrap().contains("not several"));
+    let old_plan = s.call("clean", json!({"ids": null, "plan": "stale"}));
+    assert_eq!(old_plan["isError"], false, "{old_plan}");
+    let old_ids = s.call("clean", json!({"ids": ["missing"], "bucket": "build"}));
+    assert_eq!(old_ids["structuredContent"]["error"]["kind"], "not_found", "{old_ids}");
     drop(s);
     std::fs::remove_dir_all(home).unwrap();
 }
@@ -151,5 +156,28 @@ fn preview_mcp_round_trip() {
     let planned: Vec<_> = plan["items"].as_array().unwrap().iter().map(|row| &row["id"]).collect();
     assert_eq!(ids, planned);
     drop(session);
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn preview_save_failure_is_visible_in_mcp() {
+    use std::os::unix::fs::symlink;
+    let home = std::env::temp_dir().join(format!("poo-mcp-preview-failure-{}", std::process::id()));
+    std::fs::create_dir_all(home.join(".poo/state")).unwrap();
+    std::fs::create_dir_all(home.join("other")).unwrap();
+    symlink(home.join("other"), home.join(".poo/state/previews")).unwrap();
+    let root = home.join("sandbox");
+    std::fs::create_dir_all(&root).unwrap();
+    let scan = Command::new(env!("CARGO_BIN_EXE_poo")).args(["scan", "--root", root.to_str().unwrap(), "--json"])
+        .env("HOME", &home).env("POO_HOME", home.join(".poo")).env("POO_ISOLATED", "1").env("POO_NO_UPDATE_CHECK", "1")
+        .env_remove("POO_CONFIG_DIR").env_remove("POO_STATE_DIR").env_remove("CODEX_HOME").env_remove("CLAUDE_CONFIG_DIR").env_remove("PI_CODING_AGENT_DIR")
+        .output().unwrap();
+    assert!(scan.status.success());
+    let mut s = Session::start_at(&home);
+    let result = s.call("plan", json!({"plan": "stale"}));
+    assert_eq!(result["isError"], false, "{result}");
+    assert!(result["structuredContent"]["preview"].is_null());
+    assert!(result["structuredContent"]["preview_warning"].as_str().unwrap().contains("Could not save"));
+    drop(s);
     std::fs::remove_dir_all(home).unwrap();
 }
