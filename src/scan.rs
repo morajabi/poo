@@ -1050,6 +1050,13 @@ fn worktree_items_with(rule: &Rule, cat: &Catalog, projects: &[FoundProject], ra
                 raw.reasons.push("detached commits are not on any branch".into());
                 raw.risks.push(Risk::new("unreachable-commits", RiskLevel::Danger, "detached commits on no branch would be lost (dangling until git gc); poo saves them on a poo/<name> branch first when backup.rescue_branches is on"));
             }
+            if let Err(reason) = git::check_no_operation(&p.path) {
+                raw.tier = Some(Tier::Protected);
+                raw.report_only = true;
+                raw.meta.insert("recommend".into(), Value::String(reason.clone()));
+                raw.reasons.insert(0, reason.clone());
+                raw.risks.push(Risk::new("git-operation", RiskLevel::Danger, reason));
+            }
             Some(raw)
         })
         .collect()

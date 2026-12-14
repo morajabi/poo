@@ -75,6 +75,40 @@ pub fn git_dir(checkout: &Path) -> Option<PathBuf> {
     Some(if p.is_absolute() { p } else { checkout.join(p) })
 }
 
+/// A clean checkout can still hold a paused operation. Its state is private to this
+/// worktree, even when HEAD and all its files are identical to another checkout's.
+pub fn check_no_operation(checkout: &Path) -> Result<(), String> {
+    let gd = git_dir(checkout).filter(|d| d.is_dir()).ok_or("could not find this worktree's git directory")?;
+    for (marker, operation) in [
+        ("BISECT_START", "bisect"),
+        ("rebase-merge", "rebase"),
+        ("rebase-apply/applying", "am"),
+        ("rebase-apply", "rebase"),
+        ("MERGE_HEAD", "merge"),
+        ("CHERRY_PICK_HEAD", "cherry-pick"),
+        ("REVERT_HEAD", "revert"),
+        ("sequencer", "cherry-pick or revert"),
+    ] {
+        if gd.join(marker).try_exists().map_err(|e| format!("could not check git {}: {}", operation, e))? {
+            // Between commits in a sequence there may be no CHERRY_PICK_HEAD or REVERT_HEAD.
+            let operation = if marker == "sequencer" {
+                use std::io::Read;
+                let mut prefix = [0; 7];
+                let _ = std::fs::File::open(gd.join("sequencer/todo")).and_then(|mut f| f.read_exact(&mut prefix));
+                match &prefix {
+                    b"revert " => "revert",
+                    _ if prefix.starts_with(b"pick ") => "cherry-pick",
+                    _ => operation,
+                }
+            } else {
+                operation
+            };
+            return Err(format!("git {} in progress; finish or abort it before removing this worktree", operation));
+        }
+    }
+    Ok(())
+}
+
 /// Last commit, checkout, merge or rebase in the checkout. The index is not used: any tool
 /// running `git status` rewrites it, so it says nothing about real work.
 pub fn last_activity(checkout: &Path) -> Option<i64> {

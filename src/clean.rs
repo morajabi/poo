@@ -828,6 +828,7 @@ fn worktree_admit(item: &Item, cat: &Catalog, opts: &CleanOptions, procs_list: &
     // In use since the scan: an agent, editor or shell opened in it, or a commit, checkout
     // or rebase in the last scan.hot_minutes. Same level as the scan's risks.
     let wt = Path::new(&item.path);
+    git::check_no_operation(wt)?;
     let present = procs::presence_inside(procs_list, wt);
     if !present.is_empty() {
         let e = format!("{} is open here; cleaning costs it a rebuild", present.join(", "));
@@ -1032,6 +1033,7 @@ fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes:
             ];
             args.extend(dirty.modified.iter().cloned());
             args.extend(dirty.untracked.iter().cloned());
+            git::check_no_operation(wt)?;
             git_out(&item.path, &args)?;
             let again = git::dirty_state(wt, &artifacts).ok_or("could not read git status after stashing")?;
             if again.is_dirty() {
@@ -1063,6 +1065,7 @@ fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes:
     if let Some(head) = unreachable_head(item)? {
         if cfgb.rescue_branches {
             let branch = format!("poo/{}-{}", label, now());
+            git::check_no_operation(wt)?;
             git_out(&repo, &["branch", &branch, &head])?;
             let b = crate::backup::record(crate::backup::Backup {
                 id: String::new(),
@@ -1089,6 +1092,7 @@ fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes:
         }
     }
     if has("locked") {
+        git::check_no_operation(wt)?;
         let _ = git_out(&repo, &["worktree", "unlock", &registered]);
     }
     // 4. Move ignored folders (node_modules, target, DerivedData) aside first, so git only
@@ -1096,7 +1100,8 @@ fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes:
     let staged = stage_ignored(wt, ignored.as_deref());
     // 5. Remove. What is left is committed, stashed, ignored or known build output, so
     // --force only skips git's refusal over untracked build folders.
-    if let Err(e) = git_out(&repo, &["worktree", "remove", "--force", &registered]) {
+    let removed = git::check_no_operation(wt).and_then(|_| git_out(&repo, &["worktree", "remove", "--force", &registered]));
+    if let Err(e) = removed {
         return match staged.map(|s| s.undo()) {
             Some(Err(stuck)) => Err(format!("{}; {}", e, stuck)),
             _ => Err(e),
@@ -1146,6 +1151,10 @@ fn stage_ignored(wt: &Path, listing: Option<&[u8]>) -> Option<crate::delete::Sta
     }
     let mut staging = crate::delete::Staging::new(wt).ok()?;
     for d in &dirs {
+        // Stop moving files. The final check before removal rolls back any already moved.
+        if git::check_no_operation(wt).is_err() {
+            break;
+        }
         let _ = staging.take(d);
     }
     if staging.is_empty() {
