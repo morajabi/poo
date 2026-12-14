@@ -586,3 +586,22 @@ mod tests {
         assert_eq!(iso8601(1_700_000_000), "2023-11-14T22:13:20Z");
     }
 }
+
+pub fn hostname() -> String {
+    let mut buf = [0u8; 256];
+    if unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } != 0 { return "unknown".into(); }
+    String::from_utf8_lossy(&buf[..buf.iter().position(|&b| b == 0).unwrap_or(buf.len())]).into_owned()
+}
+pub fn machine_id() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut buf = [0u8; 128];
+        let mut len = buf.len();
+        if unsafe { libc::sysctlbyname(c"kern.bootsessionuuid".as_ptr(), buf.as_mut_ptr().cast(), &mut len, std::ptr::null_mut(), 0) } == 0 {
+            return Some(String::from_utf8_lossy(&buf[..len.saturating_sub(1)]).into_owned());
+        }
+    }
+    #[cfg(target_os = "linux")]
+    if let Ok(id) = std::fs::read_to_string("/proc/sys/kernel/random/boot_id") { return Some(id.trim().into()); }
+    None
+}

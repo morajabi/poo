@@ -676,3 +676,31 @@ mod prompt_tests {
         assert!(prompts(Path::new("/Volumes/External")));
     }
 }
+
+/// Identity of a filesystem entry at preview time.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct FileId { pub dev: u64, pub ino: u64, pub created_ns: Option<u64> }
+impl FileId {
+    pub fn matches(&self, other: &Self) -> bool {
+        self.dev == other.dev && self.ino == other.ino && match (self.created_ns, other.created_ns) { (Some(a), Some(b)) => a == b, _ => true }
+    }
+}
+pub fn file_id(path: &str) -> Option<FileId> {
+    use std::os::unix::fs::MetadataExt;
+    if path.contains("://") { return None; }
+    let m = std::fs::symlink_metadata(path).ok()?;
+    let created_ns = m.created().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).and_then(|d| u64::try_from(d.as_nanos()).ok());
+    Some(FileId { dev: m.dev(), ino: m.ino(), created_ns })
+}
+
+#[cfg(test)]
+mod preview_identity_tests {
+    use super::FileId;
+    #[test]
+    fn creation_time_strengthens_inode_identity() {
+        let original = FileId { dev: 1, ino: 2, created_ns: Some(3) };
+        assert!(!original.matches(&FileId { dev: 1, ino: 2, created_ns: Some(4) }));
+        assert!(original.matches(&FileId { dev: 1, ino: 2, created_ns: None }));
+        assert!(!original.matches(&FileId { dev: 2, ino: 2, created_ns: None }));
+    }
+}

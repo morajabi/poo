@@ -145,6 +145,9 @@ enum Cmd {
         /// Clean what this plan lists (quick, stale, deep, emergency); see `poo plan <PLAN>`.
         #[arg(long)]
         plan: Option<String>,
+        /// Clean exactly the pinnable items from a saved plan preview.
+        #[arg(long, conflicts_with_all = ["ids", "plan", "free", "bucket", "tag"])]
+        preview: Option<String>,
         /// With --plan: pick least-regret items until this much is freed (e.g. 30G).
         #[arg(long)]
         free: Option<String>,
@@ -1139,13 +1142,13 @@ fn save(cfg: &poo::config::Config, out: &Out, what: &str) -> R {
 
 #[allow(clippy::too_many_arguments)]
 fn run_clean(ctx: &Ctx, out: &Out, mut report: poo::model::Report, items: Vec<poo::model::Item>, dry: bool, yes: bool, trash: bool, mode: RiskLevel, max_tier: Option<Tier>) -> R {
-    run_clean_p(ctx, out, &mut report, items, dry, yes, trash, mode, max_tier, false, false)
+    run_clean_p(ctx, out, &mut report, items, dry, yes, trash, mode, max_tier, false, false, Default::default(), vec![])
 }
 
 /// `unattended`: an agent cleaning on its own (`--max-tier auto`): check-first items are refused.
 #[allow(clippy::too_many_arguments)]
-fn run_clean_p(ctx: &Ctx, out: &Out, report: &mut poo::model::Report, items: Vec<poo::model::Item>, dry: bool, yes: bool, trash: bool, mode: RiskLevel, max_tier: Option<Tier>, progress: bool, unattended: bool) -> R {
-    if items.is_empty() {
+fn run_clean_p(ctx: &Ctx, out: &Out, report: &mut poo::model::Report, items: Vec<poo::model::Item>, dry: bool, yes: bool, trash: bool, mode: RiskLevel, max_tier: Option<Tier>, progress: bool, unattended: bool, expect: std::collections::HashMap<String, poo::fsutil::FileId>, skipped: Vec<clean::ItemResult>) -> R {
+    if items.is_empty() && skipped.is_empty() {
         if out.json {
             emit(out, &json!({"freed_bytes": 0, "results": []}));
         } else {
@@ -1155,10 +1158,11 @@ fn run_clean_p(ctx: &Ctx, out: &Out, report: &mut poo::model::Report, items: Vec
     }
     let total: u64 = items.iter().map(|i| i.total_bytes).sum();
     let mut opts = CleanOptions::from_config(&ctx.cfg, mode, dry, poo::telemetry::client());
+    opts.expect = expect;
     opts.trash = trash || ctx.cfg.backup.use_trash;
     opts.max_tier = Some(max_tier.unwrap_or(Tier::Warm));
     opts.unattended = unattended;
-    if !dry && !yes {
+    if !items.is_empty() && !dry && !yes {
         if !is_tty(0) || out.json {
             return Err(CliError::new("needs_approval", 5, format!("cleaning {} ({}) needs confirmation", plural(items.len() as u64, "item"), bytes(total)))
                 .hint("show the items to the user, then pass --yes (or use --dry-run to preview)"));
@@ -1243,7 +1247,7 @@ fn run_clean_p(ctx: &Ctx, out: &Out, report: &mut poo::model::Report, items: Vec
             }
         }
     };
-    let res = if not_started { clean::not_started(&opts) } else { clean::clean_with(&items, &ctx.cat, &opts, Some(&cb)) };
+    let res = clean::with_skipped(if not_started { clean::not_started(&opts) } else if items.is_empty() { clean::empty_result(&opts) } else { clean::clean_with(&items, &ctx.cat, &opts, Some(&cb)) }, skipped);
     if human_progress {
         eprint!("\r\x1b[2K");
     }
@@ -1435,19 +1439,20 @@ fn real_main(cli: Cli) -> R {
             let r = ops::report(&ctx, false, scan_opts(&out, false))?;
             clear_progress(&out);
             let mode = if danger { RiskLevel::Danger } else if force { RiskLevel::Force } else { RiskLevel::Standard };
-            let p = ops::make_plan(&ctx, &r, &plan, target, &flt, Admission::mode(mode)).map_err(|e| CliError::new("not_found", 3, e.to_string()))?;
+            let mut p = ops::make_plan(&ctx, &r, &plan, target, &flt, Admission::mode(mode)).map_err(|e| CliError::new("not_found", 3, e.to_string()))?;
             // A greedy plan without a target (free space is above its goal) has nothing to aim for.
             if target.is_none() && p.target_bytes == Some(0) {
                 return Err(CliError::new("usage", 2, format!("the {} plan needs a target: free space is already above its goal", p.plan))
                     .hint(format!("pick how much to free: `poo free 20G` or `poo plan {} --free 20G`", p.plan)));
             }
+            p.preview = poo::preview::save(&p);
             if out.json {
                 emit(&out, &serde_json::to_value(&p).unwrap_or_default());
             } else {
                 render::plan(&p);
             }
         }
-        Cmd::Clean { ids, plan, free, dry_run, yes, trash, force, danger, max_tier, progress, bucket, tag } => {
+        Cmd::Clean { ids, plan, preview, free, dry_run, yes, trash, force, danger, max_tier, progress, bucket, tag } => {
             // Typos fail before any scan.
             let target = free.as_deref().map(size).transpose()?;
             let mut sopts = scan_opts(&out, false);
@@ -1468,7 +1473,9 @@ fn real_main(cli: Cli) -> R {
                     eprintln!("{}", serde_json::to_string(&p).unwrap_or_default());
                 }));
             }
-            let r = if ids.is_empty() { ops::report(&ctx, false, sopts)? } else { ops::report_for_ids(&ctx, &ids, sopts)? };
+            let saved = preview.as_deref().map(poo::preview::load).transpose().map_err(|e| CliError::new("not_found", 3, e.to_string()))?;
+            let keys = saved.as_ref().map(|p| p.items.iter().map(|i| i.id.clone()).collect::<Vec<_>>()).unwrap_or_else(|| ids.clone());
+            let r = if keys.is_empty() && saved.is_none() { ops::report(&ctx, false, sopts)? } else { ops::report_for_ids(&ctx, &keys, sopts)? };
             clear_progress(&out);
             // `auto` is the agent autonomy tier: what an agent may clean without asking.
             let mt = match max_tier.as_deref() {
@@ -1479,7 +1486,14 @@ fn real_main(cli: Cli) -> R {
                 })?),
             };
             let mode = if danger { RiskLevel::Danger } else if force { RiskLevel::Force } else { RiskLevel::Standard };
-            let items = if !ids.is_empty() {
+            let mut expect = Default::default();
+            let mut skipped = vec![];
+            let items = if let Some(saved) = &saved {
+                let (items, expected, rows) = ops::preview_items(&r, saved);
+                expect = expected;
+                skipped = rows;
+                items
+            } else if !ids.is_empty() {
                 ops::resolve_ids(&r, &ids).map_err(|e| match e.downcast_ref::<ops::ReportOnlyError>() {
                     Some(ro) => CliError::new("report_only", 2, ro.0.clone()).hint("poo never cleans report-only items; manage them where the message says"),
                     None => CliError::new("not_found", 3, e.to_string()),
@@ -1496,7 +1510,7 @@ fn real_main(cli: Cli) -> R {
             };
             let mut r = r;
             let unattended = max_tier.as_deref() == Some("auto");
-            run_clean_p(&ctx, &out, &mut r, items, dry_run, yes, trash, mode, mt, progress, unattended)?;
+            run_clean_p(&ctx, &out, &mut r, items, dry_run, yes, trash, mode, mt, progress, unattended, expect, skipped)?;
         }
         Cmd::Free { size, dry_run, yes, force } => {
             let target = self::size(&size)?;

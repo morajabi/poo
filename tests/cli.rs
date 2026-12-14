@@ -66,6 +66,11 @@ fn poo_in(home: &std::path::Path, args: &[&str]) -> std::process::Output {
         .env("POO_ISOLATED", "1")
         .env("POO_NO_UPDATE_CHECK", "1")
         .env("POO_AGENT", "0")
+        .env_remove("POO_CONFIG_DIR")
+        .env_remove("POO_STATE_DIR")
+        .env_remove("CODEX_HOME")
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .env_remove("PI_CODING_AGENT_DIR")
         .env("COLUMNS", "80")
         .output()
         .unwrap()
@@ -174,4 +179,62 @@ fn rules_explain_and_show_have_a_text_view() {
     assert!(out.starts_with("rust.target  "), "{}", out);
     assert!(out.contains("comes back with cargo build"), "{}", out);
     assert!(!out.contains('{'), "still JSON: {}", out);
+}
+
+#[test]
+fn saved_preview_pins_items_and_reports_text() {
+    let home = std::env::temp_dir().join(format!("poo-preview-cli-{}", std::process::id()));
+    let root = home.join("sandbox");
+    let app = root.join("app");
+    std::fs::create_dir_all(app.join("target/debug")).unwrap();
+    std::fs::write(app.join("Cargo.toml"), "[package]\nname = \"app\"\n").unwrap();
+    std::fs::write(app.join("target/debug/big"), vec![1u8; 3_000_000]).unwrap();
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(60 * 60 * 24 * 60);
+    for path in [app.join("target/debug/big"), app.join("target/debug"), app.join("target")] {
+        std::fs::File::open(path).unwrap().set_times(std::fs::FileTimes::new().set_modified(old).set_accessed(old)).unwrap();
+    }
+    let scan = |home: &std::path::Path| poo_in(home, &["scan", "--root", root.to_str().unwrap(), "--json"]);
+    assert!(scan(&home).status.success());
+    let out = poo_in(&home, &["plan", "deep", "--dangerously-include-protected", "--json"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let plan: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let id = plan["preview"].as_str().unwrap();
+    assert!(!plan["items"].as_array().unwrap().is_empty(), "{plan}");
+    let text = poo_in(&home, &["plan", "deep", "--dangerously-include-protected", "--text"]);
+    assert!(String::from_utf8_lossy(&text.stdout).contains("poo clean --preview"));
+    let new_app = root.join("new");
+    std::fs::create_dir_all(new_app.join("target/debug")).unwrap();
+    std::fs::write(new_app.join("Cargo.toml"), "[package]\nname = \"new\"\n").unwrap();
+    std::fs::write(new_app.join("target/debug/big"), vec![1u8; 3_000_000]).unwrap();
+    assert!(scan(&home).status.success());
+    let result = poo_in(&home, &["clean", "--preview", id, "--dry-run", "--dangerously-include-protected", "--json"]);
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    let result: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(result["results"].as_array().unwrap().len(), plan["items"].as_array().unwrap().len());
+    assert!(!result.to_string().contains("new/target"));
+    std::fs::rename(app.join("target"), app.join("old-target")).unwrap();
+    std::fs::create_dir_all(app.join("target/debug")).unwrap();
+    let replaced = poo_in(&home, &["clean", "--preview", id, "--dry-run", "--dangerously-include-protected", "--json"]);
+    assert!(String::from_utf8_lossy(&replaced.stdout).contains("replaced since the preview"), "{}", String::from_utf8_lossy(&replaced.stdout));
+    let file = home.join(".poo/state/previews").join(format!("{id}.json"));
+    let original: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    for (field, value) in [("made_at", serde_json::json!(0)), ("machine", serde_json::json!("another-machine"))] {
+        let mut altered = original.clone();
+        altered[field] = value;
+        let bytes = serde_json::to_vec(&altered).unwrap();
+        let other_id = poo::util::sha256_hex(&bytes)[..12].to_string();
+        std::fs::write(file.parent().unwrap().join(format!("{other_id}.json")), bytes).unwrap();
+        let out = poo_in(&home, &["clean", "--preview", &other_id, "--dry-run", "--json"]);
+        assert_eq!(out.status.code(), Some(3));
+        assert!(String::from_utf8_lossy(&out.stderr).contains("poo plan"));
+    }
+    std::fs::write(file, "{}").unwrap();
+    let altered = poo_in(&home, &["clean", "--preview", id, "--dry-run", "--json"]);
+    assert_eq!(altered.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&altered.stderr).contains("changed after"));
+    let bad = poo_in(&home, &["clean", "--preview", "../x", "--dry-run", "--json"]);
+    assert_eq!(bad.status.code(), Some(3));
+    let conflict = poo_in(&home, &["clean", "--preview", id, "--plan", "deep", "--dry-run"]);
+    assert_eq!(conflict.status.code(), Some(2));
+    std::fs::remove_dir_all(&home).unwrap();
 }

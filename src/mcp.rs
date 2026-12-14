@@ -41,8 +41,9 @@ fn tools() -> Value {
          "inputSchema": {"type": "object", "properties": {"id": {"type": "string", "description": "Item id or absolute path"}}, "required": ["id"]}},
         {"name": "plan", "description": "Preview a cleaning plan: which items it would clean and how much it frees.",
          "inputSchema": {"type": "object", "properties": plan_props, "required": ["plan"]}},
-        {"name": "clean", "description": "Clean items by id, or a plan. Dry run unless dry_run is false. Items above the user's autonomy tier need approved_by_user after the user approved them.",
+        {"name": "clean", "description": "Clean items by id, a plan, or a saved preview. Dry run unless dry_run is false. Items above the user's autonomy tier need approved_by_user after the user approved them.",
          "inputSchema": {"type": "object", "properties": {
+            "preview": {"type": "string", "description": "Saved preview id returned by plan"},
             "ids": {"type": "array", "items": {"type": "string"}, "description": "Item ids, or exact item paths"},
             "plan": {"type": "string", "description": "Instead of ids: a plan; takes the same filters as the plan tool"},
             "free": {"type": "string", "description": "With plan: target size, decimal (20G = 20,000,000,000 bytes)"},
@@ -296,7 +297,8 @@ fn call(ctx: &mut Ctx, name: &str, a: &Value) -> Result<Value> {
             let filter = filter_from(ctx, a)?;
             let mode = mode_from(a);
             let p = ops::make_plan(ctx, &r, &id, target, &filter, Admission::mode(mode))?;
-            let mut v = json!({"plan": p.plan, "name": p.name, "bytes": p.bytes, "count": p.count, "target_bytes": p.target_bytes,
+            let preview = crate::preview::save(&p);
+            let mut v = json!({"preview": preview, "plan": p.plan, "name": p.name, "bytes": p.bytes, "count": p.count, "target_bytes": p.target_bytes,
                       "items": lean(&p.items)});
             approval_summary(ctx, &mut v, &p.items);
             if let Some(t) = target.filter(|t| p.bytes < *t) {
@@ -317,9 +319,25 @@ fn call(ctx: &mut Ctx, name: &str, a: &Value) -> Result<Value> {
             Ok(v)
         }
         "clean" => {
+            // Validate presence and types before scanning: malformed selectors cannot fall back to another selection.
+            let selectors = ["ids", "plan", "preview"];
+            let count = selectors.iter().filter(|key| a.get(**key).is_some()).count();
+            if count != 1 { return Err(anyhow!("pass ids, plan or preview, not several")); }
+            if a.get("plan").is_none() && ["free", "bucket", "group", "project", "tier", "min_size", "query"].iter().any(|key| a.get(*key).is_some()) {
+                return Err(anyhow!("pass ids, plan or preview, not several"));
+            }
+            if a.get("ids").is_some_and(|v| !v.as_array().is_some_and(|xs| !xs.is_empty() && xs.iter().all(|x| x.as_str().is_some_and(|s| !s.is_empty()))))
+                || a.get("plan").is_some_and(|v| !v.as_str().is_some_and(|s| !s.is_empty()))
+                || a.get("preview").is_some_and(|v| !v.as_str().is_some_and(|s| !s.is_empty())) {
+                return Err(anyhow!("pass valid ids, plan or preview"));
+            }
+            let saved = if a.get("preview").is_some() {
+                Some(crate::preview::load(&s(a, "preview").ok_or_else(|| anyhow!("preview is required as a string"))?)?)
+            } else { None };
             let id_keys: Option<Vec<String>> =
                 a.get("ids").and_then(|v| v.as_array()).map(|ids| ids.iter().filter_map(|x| x.as_str().map(String::from)).collect());
-            let mut r = match &id_keys {
+            let saved_keys = saved.as_ref().map(|p| p.items.iter().map(|i| i.id.clone()).collect::<Vec<_>>());
+            let mut r = match saved_keys.as_ref().or(id_keys.as_ref()) {
                 Some(keys) => ops::report_for_ids(ctx, keys, ScanOptions::default())?,
                 None => ops::report(ctx, false, ScanOptions::default())?,
             };
@@ -329,7 +347,14 @@ fn call(ctx: &mut Ctx, name: &str, a: &Value) -> Result<Value> {
             if mode > RiskLevel::Standard && !approved && !dry {
                 return Ok(json!({"status": "needs_approval", "message": format!("mode `{}` needs approved_by_user: true after the user explicitly agreed to it", mode.as_str())}));
             }
-            let items = if let Some(keys) = &id_keys {
+            let mut expect = Default::default();
+            let mut skipped = vec![];
+            let items = if let Some(saved) = &saved {
+                let (items, expected, rows) = ops::preview_items(&r, saved);
+                expect = expected;
+                skipped = rows;
+                items
+            } else if let Some(keys) = &id_keys {
                 ops::resolve_ids(&r, keys)?
             } else if let Some(p) = s(a, "plan") {
                 let target = size_arg(a, "free")?;
@@ -352,6 +377,7 @@ fn call(ctx: &mut Ctx, name: &str, a: &Value) -> Result<Value> {
             // mode the items don't need; which items need approval is listed separately.
             let as_approved = approved || dry;
             let mut opts = CleanOptions::from_config(&ctx.cfg, mode, dry, "mcp");
+            opts.expect = expect;
             opts.max_tier = Some(if as_approved { Tier::Warm } else { limit });
             opts.unattended = !as_approved;
             // Waits a minute for another clean (the low-disk guard, the app) before giving up.
@@ -366,7 +392,7 @@ fn call(ctx: &mut Ctx, name: &str, a: &Value) -> Result<Value> {
                     }
                 }
             };
-            let res = clean::clean(&items, &ctx.cat, &opts);
+            let res = clean::with_skipped(if items.is_empty() { clean::empty_result(&opts) } else { clean::clean(&items, &ctx.cat, &opts) }, skipped);
             if !dry {
                 ops::forget_cleaned(ctx, &mut r, &res);
             }
@@ -625,7 +651,9 @@ pub fn schedule_preview(ctx: &mut Ctx, x: &crate::config::Schedule) -> Result<Va
 
 /// Hints for common tool errors, like the CLI's `{error:{kind,message,hint}}`.
 fn error_json(msg: &str) -> Value {
-    let (kind, hint) = if msg.starts_with("no item") || msg.starts_with("no items") {
+    let (kind, hint) = if msg.starts_with("no preview") || msg.starts_with("preview `") {
+        ("not_found", "call plan again")
+    } else if msg.starts_with("no item") || msg.starts_with("no items") {
         ("not_found", "ids come from overview, list_items or plan; inspect also takes an absolute path. Rescan with overview {rescan: true} if the disk changed.")
     } else if msg.starts_with("no schedule") {
         ("not_found", "schedules {action: list} shows the ids")

@@ -14,12 +14,22 @@ struct Session {
 impl Session {
     fn start() -> Session {
         let home = std::env::temp_dir().join(format!("poo-mcp-test-{}", std::process::id()));
-        std::fs::create_dir_all(&home).unwrap();
+        Self::start_at(&home)
+    }
+
+    fn start_at(home: &std::path::Path) -> Session {
+        std::fs::create_dir_all(home).unwrap();
         let mut child = Command::new(env!("CARGO_BIN_EXE_poo"))
             .arg("mcp")
             .env("HOME", &home)
             .env("POO_HOME", home.join(".poo"))
             .env("POO_NO_UPDATE_CHECK", "1")
+            .env("POO_ISOLATED", "1")
+            .env_remove("POO_CONFIG_DIR")
+            .env_remove("POO_STATE_DIR")
+            .env_remove("CODEX_HOME")
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .env_remove("PI_CODING_AGENT_DIR")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -92,4 +102,54 @@ fn handshake_tools_and_cheap_calls() {
     assert!(msg.contains("list_items"), "unknown tool error should list the tools: {}", msg);
 
     assert_eq!(s.send("ping", json!({}))["result"], json!({}));
+}
+
+#[test]
+fn preview_rejects_mixed_selectors_before_scan() {
+    let home = std::env::temp_dir().join(format!("poo-mcp-preview-invalid-{}", std::process::id()));
+    let mut s = Session::start_at(&home);
+    for (key, value) in [("ids", json!(null)), ("plan", json!(42)), ("bucket", json!(null)), ("min_size", json!("1G"))] {
+        let mut args = json!({"preview": "not-an-id"});
+        args[key] = value;
+        let response = s.call("clean", args);
+        assert_eq!(response["isError"], true, "{response}");
+        assert!(response["structuredContent"]["error"]["message"].as_str().unwrap().contains("not several"), "{response}");
+    }
+    let invalid = s.call("clean", json!({"ids": null, "plan": "stale"}));
+    assert_eq!(invalid["isError"], true);
+    assert!(invalid["structuredContent"]["error"]["message"].as_str().unwrap().contains("not several"));
+    drop(s);
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn preview_mcp_round_trip() {
+    let home = std::env::temp_dir().join(format!("poo-mcp-preview-{}", std::process::id()));
+    let root = home.join("sandbox");
+    let app = root.join("app");
+    std::fs::create_dir_all(app.join("target/debug")).unwrap();
+    std::fs::write(app.join("Cargo.toml"), "[package]\nname = \"app\"\n").unwrap();
+    std::fs::write(app.join("target/debug/big"), vec![1u8; 3_000_000]).unwrap();
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(60 * 60 * 24 * 60);
+    for path in [app.join("target/debug/big"), app.join("target/debug"), app.join("target")] {
+        std::fs::File::open(path).unwrap().set_times(std::fs::FileTimes::new().set_modified(old).set_accessed(old)).unwrap();
+    }
+    let scan = Command::new(env!("CARGO_BIN_EXE_poo")).args(["scan", "--root", root.to_str().unwrap(), "--json"])
+        .env("HOME", &home).env("POO_HOME", home.join(".poo")).env("POO_ISOLATED", "1").env("POO_NO_UPDATE_CHECK", "1")
+        .env_remove("POO_CONFIG_DIR").env_remove("POO_STATE_DIR").env_remove("CODEX_HOME").env_remove("CLAUDE_CONFIG_DIR").env_remove("PI_CODING_AGENT_DIR")
+        .output().unwrap();
+    assert!(scan.status.success(), "{}", String::from_utf8_lossy(&scan.stderr));
+    let mut session = Session::start_at(&home);
+    let plan = session.call("plan", json!({"plan": "deep", "mode": "dangerous"}));
+    assert_eq!(plan["isError"], false, "{plan}");
+    let plan = &plan["structuredContent"];
+    assert!(!plan["items"].as_array().unwrap().is_empty(), "{plan}");
+    let result = session.call("clean", json!({"preview": plan["preview"], "mode": "dangerous", "dry_run": true}));
+    assert_eq!(result["isError"], false, "{result}");
+    let rows = result["structuredContent"]["results"].as_array().unwrap();
+    let ids: Vec<_> = rows.iter().map(|row| &row["id"]).collect();
+    let planned: Vec<_> = plan["items"].as_array().unwrap().iter().map(|row| &row["id"]).collect();
+    assert_eq!(ids, planned);
+    drop(session);
+    std::fs::remove_dir_all(home).unwrap();
 }

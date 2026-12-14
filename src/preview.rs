@@ -1,0 +1,131 @@
+//! Saved, content-addressed plan selections. Nothing in this file is executed.
+use crate::{fsutil, plan::PlanResult, util};
+use serde::{Deserialize, Serialize};
+use std::{fs, path::PathBuf};
+
+const LIFETIME: i64 = 3600;
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Preview {
+    pub host: String,
+    pub machine: String,
+    pub plan: String,
+    pub made_at: i64,
+    pub items: Vec<Saved>,
+}
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Saved {
+    pub id: String,
+    pub path: String,
+    pub name: String,
+    pub bytes: u64,
+    pub file: Option<fsutil::FileId>,
+    pub action_hash: String,
+}
+fn dir() -> PathBuf {
+    crate::config::state_dir().join("previews")
+}
+pub fn save(plan: &PlanResult) -> Option<String> {
+    let preview = Preview {
+        host: util::hostname(),
+        machine: util::machine_id()?,
+        plan: plan.plan.clone(),
+        made_at: util::now(),
+        items: plan
+            .items
+            .iter()
+            .map(|i| Saved {
+                id: i.id.clone(),
+                path: i.path.clone(),
+                name: i.name.clone(),
+                bytes: i.total_bytes,
+                file: fsutil::file_id(&i.path),
+                action_hash: util::sha256_hex(&serde_json::to_vec(&i.action).unwrap_or_default()),
+            })
+            .collect(),
+    };
+    save_preview(&preview)
+}
+fn save_preview(preview: &Preview) -> Option<String> {
+    let dir = dir();
+    fs::create_dir_all(&dir).ok()?;
+    if !fs::symlink_metadata(&dir).ok()?.file_type().is_dir() {
+        return None;
+    }
+    if let Ok(entries) = fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let owned = name.strip_suffix(".json").is_some_and(valid_id);
+            if owned
+                && entry.file_type().is_ok_and(|t| t.is_file())
+                && entry
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.elapsed().ok())
+                    .is_some_and(|age| age.as_secs() > LIFETIME as u64)
+            {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+    let bytes = serde_json::to_vec(preview).ok()?;
+    let id = util::sha256_hex(&bytes)[..12].to_string();
+    let dest = dir.join(format!("{id}.json"));
+    if dest.exists() {
+        if !fs::symlink_metadata(&dest).ok()?.file_type().is_file()
+            || fs::read(&dest).ok()? != bytes
+        {
+            return None;
+        }
+    } else {
+        let tmp = dir.join(format!(".{id}.{}.tmp", std::process::id()));
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)
+            .ok()?;
+        if file.write_all(&bytes).is_err() {
+            let _ = fs::remove_file(&tmp);
+            return None;
+        }
+        drop(file);
+        if fs::rename(&tmp, &dest).is_err() {
+            let _ = fs::remove_file(tmp);
+            return None;
+        }
+    }
+    Some(id)
+}
+fn valid_id(id: &str) -> bool {
+    id.len() == 12
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+pub fn load(id: &str) -> anyhow::Result<Preview> {
+    let missing = || {
+        anyhow::anyhow!("no preview `{id}` on this machine; it expired or was made elsewhere; run `poo plan` again")
+    };
+    if !valid_id(id) || !fs::symlink_metadata(dir()).is_ok_and(|m| m.file_type().is_dir()) {
+        return Err(missing());
+    }
+    let bytes = fs::read(dir().join(format!("{id}.json"))).map_err(|_| missing())?;
+    if &util::sha256_hex(&bytes)[..12] != id {
+        anyhow::bail!("preview `{id}` was changed after it was saved; run `poo plan` again");
+    }
+    let preview: Preview = serde_json::from_slice(&bytes).map_err(|_| missing())?;
+    if util::now() - preview.made_at > LIFETIME || preview.made_at > util::now() {
+        return Err(missing());
+    }
+    if Some(preview.machine.as_str()) != util::machine_id().as_deref() {
+        anyhow::bail!(
+            "preview `{id}` was made on {}; run `poo plan` again",
+            preview.host
+        );
+    }
+    Ok(preview)
+}

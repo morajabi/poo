@@ -17,6 +17,7 @@ use std::time::Instant;
 #[derive(Debug, Clone)]
 pub struct CleanOptions {
     pub dry_run: bool,
+    pub expect: std::collections::HashMap<String, crate::fsutil::FileId>,
     /// Move to the Trash instead of deleting (filesystem items only).
     pub trash: bool,
     /// Highest tier allowed (plans and agent autonomy). Risk mode still applies.
@@ -45,6 +46,7 @@ impl Default for CleanOptions {
     fn default() -> Self {
         Self {
             dry_run: false,
+            expect: Default::default(),
             trash: false,
             max_tier: None,
             mode: RiskLevel::Standard,
@@ -64,6 +66,7 @@ impl CleanOptions {
     pub fn from_config(cfg: &crate::config::Config, mode: RiskLevel, dry_run: bool, actor: &str) -> Self {
         Self {
             dry_run,
+            expect: Default::default(),
             trash: cfg.backup.use_trash,
             max_tier: Some(Tier::Warm),
             mode,
@@ -1532,6 +1535,19 @@ pub fn clean_with(items: &[Item], cat: &Catalog, opts: &CleanOptions, progress: 
             results.push(res);
             continue;
         }
+        // As with the other live guards, a swap between this check and removal remains possible.
+        if let Some(expected) = opts.expect.get(&item.id) {
+            let reason = match crate::fsutil::file_id(&item.path) {
+                None => Some(GONE),
+                Some(actual) if !expected.matches(&actual) => Some("replaced since the preview: a different folder is at this path now; preview again to include it"),
+                _ => None,
+            };
+            if let Some(reason) = reason {
+                res.reason = Some(reason.into());
+                results.push(res);
+                continue;
+            }
+        }
         if opts.dry_run {
             res.status = "would-clean".into();
             freed += res.bytes;
@@ -1810,4 +1826,16 @@ pub fn history(limit: usize) -> Vec<serde_json::Value> {
     v.reverse();
     v.truncate(limit);
     v
+}
+
+pub fn empty_result(opts: &CleanOptions) -> CleanResult {
+    let mut result = not_started(opts);
+    result.cancelled = false;
+    result
+}
+
+pub fn with_skipped(mut result: CleanResult, rows: Vec<ItemResult>) -> CleanResult {
+    result.skipped += rows.len();
+    result.results.extend(rows);
+    result
 }
