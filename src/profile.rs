@@ -238,8 +238,7 @@ fn claude_available() -> bool {
 }
 
 fn codex_config() -> Result<Option<String>> {
-    let path = std::env::var_os("CODEX_HOME").map(PathBuf::from)
-        .unwrap_or_else(|| util::home().join(".codex")).join("config.toml");
+    let path = hooks::codex_dir().join("config.toml");
     match std::fs::read_to_string(path) {
         Ok(text) => Ok(Some(text)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -310,10 +309,6 @@ pub fn plan(cfg: &Config, mut profile: Profile, cat: &Catalog) -> Result<Plan> {
             }
             true
         });
-        // A missing root must not remove an existing one.
-        if roots.is_empty() && !missing.is_empty() {
-            profile.config.remove("roots");
-        }
     }
     if cfg.roots.is_empty() && profile.config.get("roots").and_then(Value::as_array).is_some_and(|r| !r.is_empty()) {
         let (roots, _) = cfg.effective_roots();
@@ -574,6 +569,7 @@ pub fn apply(plan: Plan) -> Result<Outcome> {
         let result = match s.kind {
             "skill" => agent::install(&s.id, true, false).map(|_| ()),
             "mcp" => agent::install(&s.id, false, true).map(|_| ()),
+            "hook" if s.id == "codex" && s.existing_hook => hooks::enable_codex_hooks(),
             _ => hooks::install(&s.id).map(|_| ()),
         };
         let present = if s.kind == "hook" {

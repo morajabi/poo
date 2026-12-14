@@ -29,7 +29,7 @@ fn claude_settings() -> PathBuf {
     std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).unwrap_or_else(|| home().join(".claude")).join("settings.json")
 }
 
-fn codex_dir() -> PathBuf {
+pub(crate) fn codex_dir() -> PathBuf {
     std::env::var_os("CODEX_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".codex"))
 }
 
@@ -207,6 +207,22 @@ pub fn status_for(id: Option<&str>) -> Vec<HookTarget> {
     targets
 }
 
+pub(crate) fn enable_codex_hooks() -> Result<()> {
+    // Codex runs hooks only with the feature on.
+    let cfgp = codex_dir().join("config.toml");
+    let text = std::fs::read_to_string(&cfgp).unwrap_or_default();
+    if !text.lines().any(|l| l.trim_start().starts_with("hooks") && l.contains("true")) {
+        let new = if let Some(i) = text.find("[features]") {
+            let insert_at = i + "[features]".len();
+            format!("{}\nhooks = true{}", &text[..insert_at], &text[insert_at..])
+        } else {
+            format!("{}{}[features]\nhooks = true\n", text, if text.is_empty() || text.ends_with('\n') { "" } else { "\n" })
+        };
+        write_atomic(&cfgp, &new)?;
+    }
+    Ok(())
+}
+
 pub fn install(id: &str) -> Result<String> {
     if crate::clean::read_only() {
         return Ok(format!("POO_READ_ONLY set: would install the {} hook; nothing was written", id));
@@ -222,22 +238,9 @@ pub fn install(id: &str) -> Result<String> {
         "codex" => {
             let p = codex_dir().join("hooks.json");
             let mut v = read_json(&p)?;
-            if !has_ours(&v, "Stop") {
-                add_ours(&mut v, "Stop", command("codex"));
-                write_atomic(&p, &(serde_json::to_string_pretty(&v)? + "\n"))?;
-            }
-            // Codex runs hooks only with the feature on.
-            let cfgp = codex_dir().join("config.toml");
-            let text = std::fs::read_to_string(&cfgp).unwrap_or_default();
-            if !text.lines().any(|l| l.trim_start().starts_with("hooks") && l.contains("true")) {
-                let new = if let Some(i) = text.find("[features]") {
-                    let insert_at = i + "[features]".len();
-                    format!("{}\nhooks = true{}", &text[..insert_at], &text[insert_at..])
-                } else {
-                    format!("{}{}[features]\nhooks = true\n", text, if text.is_empty() || text.ends_with('\n') { "" } else { "\n" })
-                };
-                write_atomic(&cfgp, &new)?;
-            }
+            add_ours(&mut v, "Stop", command("codex"));
+            write_atomic(&p, &(serde_json::to_string_pretty(&v)? + "\n"))?;
+            enable_codex_hooks()?;
             Ok(format!("Codex: Stop hook in {} (features.hooks on in config.toml)", tilde(&p)))
         }
         "antigravity" => {

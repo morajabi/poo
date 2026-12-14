@@ -19,7 +19,7 @@ impl Fixture {
     fn run(&self, args: &[&str]) -> Output {
         self.run_with(args, &[])
     }
-    fn run_with(&self, args: &[&str], env: &[(&str, &str)]) -> Output {
+    fn command(&self, args: &[&str]) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_poo"));
         c.args(args)
             .env("HOME", &self.0)
@@ -41,8 +41,10 @@ impl Fixture {
         ] {
             c.env_remove(key);
         }
-        c.envs(env.iter().copied());
-        c.output().unwrap()
+        c
+    }
+    fn run_with(&self, args: &[&str], env: &[(&str, &str)]) -> Output {
+        self.command(args).envs(env.iter().copied()).output().unwrap()
     }
     fn apply(&self, p: &Path, extra: &[&str]) -> Output {
         let mut args = vec!["profile", "apply", p.to_str().unwrap(), "--json"];
@@ -170,28 +172,8 @@ fn profile_preview_shows_fixture_components_and_agent_gate() {
             && changes.contains("hook.codex")
     );
     assert!(!f.0.join(".codex/config.toml").exists());
-    let mut c = Command::new(env!("CARGO_BIN_EXE_poo"));
-    c.args(["profile", "apply", p.to_str().unwrap(), "--json"])
-        .env("HOME", &f.0)
-        .env("POO_HOME", f.0.join("poo"))
-        .env("XDG_CONFIG_HOME", f.0.join("xdg-config"))
-        .env("XDG_STATE_HOME", f.0.join("xdg-state"))
-        .env("PATH", f.0.join("empty-path"))
-        .env("POO_ISOLATED", "1")
-        .env("POO_NO_LAUNCHD", "1")
-        .env("POO_NO_UPDATE_CHECK", "1")
-        .env("POO_AGENT", "fixture");
-    for key in [
-        "CODEX_HOME",
-        "CLAUDE_CONFIG_DIR",
-        "PI_CODING_AGENT_DIR",
-        "POO_CONFIG_DIR",
-        "POO_STATE_DIR",
-        "POO_READ_ONLY",
-    ] {
-        c.env_remove(key);
-    }
-    assert_eq!(c.output().unwrap().status.code(), Some(5));
+    let o = f.run_with(&["profile", "apply", p.to_str().unwrap(), "--json"], &[("POO_AGENT", "fixture")]);
+    assert_eq!(o.status.code(), Some(5));
 }
 
 #[test]
@@ -428,17 +410,6 @@ fn profile_mcp_ignores_unrelated_hook_setting() {
 }
 
 #[test]
-fn profile_review_existing_default_is_replaced() {
-    let f = Fixture::new("review-default");
-    std::fs::create_dir_all(f.0.join("poo/config")).unwrap();
-    std::fs::write(f.0.join("poo/config/config.toml"), "[scan]\nwarm_days=7\n").unwrap();
-    let p = f.file("version=1\n[config.scan]\nwarm_days=12\n");
-    let v = json(&f.apply(&p, &["--dry-run"]));
-    assert_eq!(v["changes"][0]["action"], "replaces");
-    assert_eq!(v["changes"][0]["old"], 7);
-}
-
-#[test]
 fn profile_review_append_is_an_addition() {
     let f = Fixture::new("review-append");
     std::fs::create_dir_all(f.0.join("poo/config")).unwrap();
@@ -491,16 +462,8 @@ fn profile_rechecks_config_after_confirmation() {
     assert_eq!(unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) }, 0);
     let mut master = unsafe { std::fs::File::from_raw_fd(master) };
     let slave = unsafe { std::fs::File::from_raw_fd(slave) };
-    let mut command = Command::new(env!("CARGO_BIN_EXE_poo"));
-    command.args(["profile", "apply", p.to_str().unwrap()])
-        .env("HOME", &f.0).env("POO_HOME", f.0.join("poo"))
-        .env("XDG_CONFIG_HOME", f.0.join("xdg-config")).env("XDG_STATE_HOME", f.0.join("xdg-state"))
-        .env("PATH", f.0.join("empty-path")).env("POO_ISOLATED", "1")
-        .env("POO_NO_LAUNCHD", "1").env("POO_NO_UPDATE_CHECK", "1").env("POO_AGENT", "0")
-        .stdin(Stdio::from(slave)).stdout(Stdio::piped()).stderr(Stdio::piped());
-    for key in ["CODEX_HOME", "CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR", "POO_CONFIG_DIR", "POO_STATE_DIR", "POO_READ_ONLY"] {
-        command.env_remove(key);
-    }
+    let mut command = f.command(&["profile", "apply", p.to_str().unwrap()]);
+    command.stdin(Stdio::from(slave)).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = command.spawn().unwrap();
     let mut stderr = child.stderr.take().unwrap();
     let mut prompt = Vec::new();

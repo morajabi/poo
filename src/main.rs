@@ -874,7 +874,7 @@ fn profile_cmd(ctx: &Ctx, out: &Out, cmd: ProfileCmd) -> R {
         for s in &result.errors {
             eprintln!("failed: {}", s);
         }
-        if result.plan.scheduler == "not installed" {
+        if result.plan.scheduler == "not installed" && result.plan.changes.iter().any(|c| c.key == "schedule" || c.key.starts_with("schedule.")) {
             println!("To start the scheduler separately: poo schedule install");
         }
         for s in &result.undo {
@@ -1473,8 +1473,7 @@ fn real_main(cli: Cli) -> R {
         return poo::mcp::serve().map_err(Into::into);
     }
     let mut ctx = Ctx::load().map_err(config_error)?;
-    if let Cmd::Profile { cmd } = cmd { return profile_cmd(&ctx, &out, cmd); }
-    if ctx.cfg.updates.check && !matches!(cmd, Cmd::Update { .. } | Cmd::Watch { .. }) && poo::update::background_allowed() {
+    if ctx.cfg.updates.check && !matches!(cmd, Cmd::Update { .. } | Cmd::Watch { .. } | Cmd::Profile { .. }) && poo::update::background_allowed() {
         if let Some(n) = poo::update::background(ctx.cfg.updates.auto) {
             if !out.json && is_tty(2) {
                 eprintln!("{}", n);
@@ -1482,7 +1481,7 @@ fn real_main(cli: Cli) -> R {
         }
     }
     match cmd {
-        Cmd::Profile { .. } => unreachable!(),
+        Cmd::Profile { cmd } => return profile_cmd(&ctx, &out, cmd),
         Cmd::Overview { rescan } => {
             let r = ops::report(&ctx, rescan, scan_opts(&out, false))?;
             clear_progress(&out);
