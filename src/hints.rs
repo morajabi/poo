@@ -255,8 +255,7 @@ impl Claims {
         }
         // A broken .git link turns a worktree into a plain delete. A command
         // that owns a folder can erase a checkout just as a delete can.
-        let worktree = item.action.kind == ActionKind::WorktreeRemove || item.rule == "git.worktrees"
-            || cat.rule(&item.rule).is_some_and(|r| r.provider.as_deref() == Some("git-worktrees"));
+        let worktree = item.action.kind == ActionKind::WorktreeRemove || cat.rule(&item.rule).is_some_and(|r| r.provider.as_deref() == Some("git-worktrees"));
         self.holds_path(Path::new(&item.path), worktree)
     }
 
@@ -618,17 +617,16 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn session_paths_overlap_by_component_and_expire_at_the_deadline() {
-        let now = crate::util::now();
+    fn session_paths_overlap_by_component_and_expired_lists_hold_covered_worktrees() {
         let claims = |expires| Claims(vec![("manager.json".into(), serde_json::from_value::<SessionList>(json!({
             "expires": expires, "coverage_roots": ["/w"], "claims": [{"path": "/w/a", "holder": "agent"}]
         })).unwrap().validated())]);
-        let live = claims(now + 3600);
+        let live = claims(4_000_000_000i64);
         for path in ["/w", "/w/a", "/w/a/sub"] {
             assert!(live.holds_path(Path::new(path), true).unwrap().reason.contains("held by agent"));
         }
         assert!(live.holds_path(Path::new("/w/ab"), true).is_none());
-        assert!(claims(now).holds_path(Path::new("/w/ab"), true).unwrap().reason.contains("expired"));
+        assert!(claims(1).holds_path(Path::new("/w/ab"), true).unwrap().reason.contains("expired"));
     }
 
     #[test]

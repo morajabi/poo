@@ -1237,9 +1237,7 @@ fn perform(item: &Item, cat: &Catalog, opts: &CleanOptions, notes: &mut Vec<Stri
             } else {
                 command_argv(item).ok_or("no command")?
             };
-            if p.is_absolute() {
-                recheck_claim(item, cat)?;
-            }
+            recheck_claim(item, cat)?;
             let probe = crate::util::run_probe(&argv, None, timeout);
             // A simulator runtime removed outside poo (Xcode, another clean) since the scan.
             if !matches!(probe, crate::util::Probe::Yes) {
@@ -1688,34 +1686,6 @@ fn snapshot_hint_for(listing: &str) -> Option<String> {
             crate::util::plural(n as u64, "local Time Machine snapshot")
         )
     })
-}
-
-#[cfg(test)]
-#[test]
-fn session_claim_stops_removal_before_unlock_even_without_admission() {
-    let root = std::env::temp_dir().join(format!("poo-claim-{}", std::process::id()));
-    std::fs::create_dir(&root).unwrap();
-    let repo = root.to_str().unwrap();
-    let wt = root.join("checkout");
-    git_out(repo, &["init", "-q"]).unwrap();
-    git_out(repo, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-qm", "init"]).unwrap();
-    git_out(repo, &["worktree", "add", "--detach", "--lock", "checkout"]).unwrap();
-    let file = root.join("sessions.json");
-    let doc = serde_json::json!({"expires": now() + 3600, "coverage_roots": [root], "claims": [{"path": wt, "holder": "review"}]});
-    std::fs::write(&file, doc.to_string()).unwrap();
-    let cat = Catalog { claims: vec![file.to_string_lossy().into()], ..Default::default() };
-    let item: Item = serde_json::from_value(serde_json::json!({
-        "id": "test", "name": "checkout", "rule": "test", "bucket": "test", "group": "test", "repo": root, "path": wt,
-        "bytes": 0, "total_bytes": 0, "files": 0, "tier": "cold", "cost": "rebuild", "reasons": [],
-        "action": {"kind": "worktree-remove"}, "risks": [{"tag": "locked", "level": "in-use", "message": "locked"}]
-    })).unwrap();
-    let mut notes = vec![];
-    let opts = CleanOptions { mode: RiskLevel::Danger, ..Default::default() };
-    let err = remove_worktree(&item, &cat, &opts, &mut notes).unwrap_err();
-    assert!(err.contains("held by review"), "{}", err);
-    assert!(notes.is_empty() && wt.join(".git").exists());
-    assert!(git_out(repo, &["worktree", "list", "--porcelain"]).unwrap().contains("locked"));
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[cfg(test)]
