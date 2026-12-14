@@ -819,46 +819,112 @@ enum ProfileCmd {
 }
 
 fn profile_cmd(ctx: &Ctx, out: &Out, cmd: ProfileCmd) -> R {
-    let ProfileCmd::Apply { file, var, dry_run, yes } = cmd;
-    let profile = poo::profile::load(&file, &var).map_err(|e| CliError::new("usage", 2, e.to_string()))?;
-    let plan = poo::profile::plan(&ctx.cfg, profile, &ctx.cat).map_err(|e| CliError::new("usage", 2, e.to_string()))?;
+    let ProfileCmd::Apply {
+        file,
+        var,
+        dry_run,
+        yes,
+    } = cmd;
+    let profile =
+        poo::profile::load(&file, &var).map_err(|e| CliError::new("usage", 2, e.to_string()))?;
+    let plan = poo::profile::plan(&ctx.cfg, profile, &ctx.cat)
+        .map_err(|e| CliError::new("usage", 2, e.to_string()))?;
     if dry_run {
-        if out.json { emit(out, &serde_json::to_value(&plan).unwrap_or_default()); }
-        else { print_profile(&plan); }
+        if out.json {
+            emit(out, &serde_json::to_value(&plan).unwrap_or_default());
+        } else {
+            print_profile(&plan);
+        }
+        return Ok(());
+    }
+    if plan.changes.is_empty() {
+        if out.json {
+            emit(out, &serde_json::to_value(&plan).unwrap_or_default());
+        } else {
+            print_profile(&plan);
+        }
         return Ok(());
     }
     let loosened = poo::safety::loosens_with(&ctx.cfg, &plan.config, &ctx.cat);
-    agent_gate(yes, if loosened.is_empty() { "this profile installs persistent changes".into() } else { format!("this profile {} and lets poo clean more without asking", loosened.join(", ")) })?;
-    if plan.changes.is_empty() {
-        if out.json { emit(out, &serde_json::to_value(&plan).unwrap_or_default()); } else { print_profile(&plan); }
-        return Ok(());
-    }
+    agent_gate(
+        yes,
+        if loosened.is_empty() {
+            "this profile installs persistent changes".into()
+        } else {
+            format!(
+                "this profile {} and lets poo clean more without asking",
+                loosened.join(", ")
+            )
+        },
+    )?;
     if !yes {
-        print_profile(&plan);
-        if !confirm("Apply this profile?") { return Err(CliError::new("needs_approval", 5, "profile was not applied").hint("review the preview and pass --yes to apply")); }
+        if !out.json {
+            print_profile(&plan);
+        }
+        if !confirm("Apply this profile?") {
+            return Err(
+                CliError::new("needs_approval", 5, "profile was not applied")
+                    .hint("review the preview and pass --yes to apply"),
+            );
+        }
     }
     let result = poo::profile::apply(plan)?;
-    if out.json { emit(out, &serde_json::to_value(&result).unwrap_or_default()); }
-    else {
-        if yes { print_profile(&result.plan); }
-        for s in &result.completed { println!("completed: {}", s); }
-        for s in &result.errors { eprintln!("failed: {}", s); }
-        println!("scheduler: {}; to start it: poo schedule install", result.plan.scheduler);
-        for s in &result.undo { println!("undo: {}", s); }
+    if out.json {
+        emit(out, &serde_json::to_value(&result).unwrap_or_default());
+    } else {
+        if yes {
+            print_profile(&result.plan);
+        }
+        for s in &result.completed {
+            println!("completed: {}", s);
+        }
+        for s in &result.errors {
+            eprintln!("failed: {}", s);
+        }
+        if result.plan.scheduler == "not installed" {
+            println!("To start the scheduler separately: poo schedule install");
+        }
+        for s in &result.undo {
+            println!("undo: {}", s);
+        }
     }
-    if !result.errors.is_empty() { return Err(CliError::new("partial", 6, "some profile steps failed; see completed steps and undo instructions")); }
+    if !result.errors.is_empty() {
+        return Err(CliError::new(
+            "partial",
+            6,
+            "some profile steps failed; see completed steps and undo instructions",
+        ));
+    }
     Ok(())
 }
 
 fn print_profile(plan: &poo::profile::Plan) {
-    if plan.changes.is_empty() { println!("nothing to change"); }
-    for c in &plan.changes {
-        if c.action == "replaces" { println!("{}: replaces {} with {}", c.key, c.old.as_ref().map(ToString::to_string).unwrap_or_default(), c.new); }
-        else { println!("{}: {} {}", c.key, c.action, c.new); }
+    if plan.changes.is_empty() {
+        println!("nothing to change");
     }
-    for s in &plan.missing { println!("missing: {}", s); }
-    for s in &plan.left_alone { println!("{}", s); }
+    for c in &plan.changes {
+        if c.action == "replaces" {
+            println!(
+                "{}: replaces {} with {}",
+                c.key,
+                c.old.as_ref().map(ToString::to_string).unwrap_or_default(),
+                c.new
+            );
+        } else {
+            println!("{}: {} {}", c.key, c.action, c.new);
+        }
+    }
+    for s in &plan.missing {
+        println!("missing: {}", s);
+    }
+    for s in &plan.left_alone {
+        println!("{}", s);
+    }
     println!("scheduler: {}", plan.scheduler);
+    if let Some(note) = &plan.note { println!("{}", note); }
+    for s in &plan.undo {
+        println!("undo: {}", s);
+    }
 }
 
 struct Out {

@@ -92,6 +92,8 @@ Other builds are on the [releases page](https://github.com/morajabi/poo/releases
 - **Agent:** `poo integration install all`, then ask your agent to
   *"set up poo for me with `poo setup --agent`"*.
 
+Use [machine profiles](docs/profiles.md) to preview and apply configuration across machines.
+
 ## What it finds
 
 Every worktree (yours, Claude Code's, Codex's, Conductor's) gets its own `target`, `.build`,
@@ -187,7 +189,6 @@ cargo build --release          # CLI
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) and [docs/releasing.md](docs/releasing.md).
 
-Use [machine profiles](docs/profiles.md) to preview and apply configuration across machines.
 
 ## License
 

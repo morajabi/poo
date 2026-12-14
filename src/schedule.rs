@@ -256,7 +256,7 @@ fn plist_home_vars(text: &str) -> Vec<(&'static str, String)> {
 /// There is one scheduler agent per user. A run with another config (a test sandbox under
 /// POO_HOME, say) must not replace or remove the agent the real config installed, nor
 /// install one that would clean the real disk on a throwaway config.
-fn agent_conflict() -> Option<String> {
+pub(crate) fn agent_conflict() -> Option<String> {
     let ours = home_vars();
     if let Ok(text) = std::fs::read_to_string(plist_path()) {
         if plist_home_vars(&text) != ours {

@@ -17,6 +17,9 @@ impl Fixture {
         p
     }
     fn run(&self, args: &[&str]) -> Output {
+        self.run_with(args, &[])
+    }
+    fn run_with(&self, args: &[&str], env: &[(&str, &str)]) -> Output {
         let mut c = Command::new(env!("CARGO_BIN_EXE_poo"));
         c.args(args)
             .env("HOME", &self.0)
@@ -38,6 +41,7 @@ impl Fixture {
         ] {
             c.env_remove(key);
         }
+        c.envs(env.iter().copied());
         c.output().unwrap()
     }
     fn apply(&self, p: &Path, extra: &[&str]) -> Output {
@@ -52,7 +56,7 @@ impl Drop for Fixture {
     }
 }
 fn json(o: &Output) -> serde_json::Value {
-    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(o.status.success(), "stdout: {} stderr: {}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
     serde_json::from_slice(&o.stdout).unwrap()
 }
 
@@ -211,4 +215,74 @@ fn profile_schedule_merge_preserves_other_ids() {
         .as_array()
         .unwrap()
         .is_empty());
+}
+
+#[test]
+fn profile_preserves_local_paths_and_expands_project_keys() {
+    let f = Fixture::new("local-paths");
+    std::fs::create_dir_all(f.0.join("poo/config")).unwrap();
+    std::fs::create_dir_all(f.0.join("existing")).unwrap();
+    std::fs::create_dir_all(f.0.join("new")).unwrap();
+    let old = f.0.join("existing");
+    std::fs::write(f.0.join("poo/config/config.toml"), format!("roots=['{}']\n[safety]\nkeep=['~/local']\ncheck_first=['~/review']\n", old.display())).unwrap();
+    let p = f.file("version=1\n[config]\nroots=['${dev}', '/missing-profile-root']\n[config.safety]\nkeep=['~/shared']\ncheck_first=['~/shared-review']\n[config.projects.'${dev}/foo.bar']\npolicy='protected'\n");
+    let binding = format!("dev={}", f.0.join("new").display());
+    json(&f.apply(&p, &["--yes", "--var", &binding]));
+    let cfg: toml::Value = std::fs::read_to_string(f.0.join("poo/config/config.toml")).unwrap().parse().unwrap();
+    assert_eq!(cfg["roots"].as_array().unwrap().len(), 2);
+    assert_eq!(cfg["safety"]["keep"].as_array().unwrap().len(), 2);
+    assert_eq!(cfg["safety"]["check_first"].as_array().unwrap().len(), 2);
+    assert!(cfg["projects"].get(format!("{}/foo.bar", f.0.join("new").display())).is_some());
+}
+
+#[test]
+fn profile_agent_noop_and_missing_claude_cli() {
+    let f = Fixture::new("claude-missing");
+    std::fs::create_dir_all(f.0.join(".claude")).unwrap();
+    let p = f.file("version=1\nintegrations=['claude']\n");
+    let first = json(&f.apply(&p, &["--yes"]));
+    assert!(first["plan"]["missing"].to_string().contains("claude CLI"));
+    assert!(!first["completed"].to_string().contains("mcp claude"));
+    let o = f.run_with(&["profile", "apply", p.to_str().unwrap(), "--json"], &[("POO_AGENT", "fixture")]);
+    let second = json(&o);
+    assert!(second["changes"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn profile_read_only_and_conflicting_codex_hook() {
+    let f = Fixture::new("readonly");
+    std::fs::create_dir_all(f.0.join(".codex")).unwrap();
+    std::fs::write(f.0.join(".codex/config.toml"), "[features]\nhooks = false\n").unwrap();
+    let p = f.file("version=1\nagent_hooks=['codex']\n[config.scan]\nwarm_days=12\n");
+    let preview = json(&f.apply(&p, &["--dry-run"]));
+    assert!(preview["left_alone"].to_string().contains("features.hooks"));
+    assert!(!preview["changes"].to_string().contains("hook.codex"));
+    let o = f.run_with(&["profile", "apply", p.to_str().unwrap(), "--json", "--yes"], &[("POO_READ_ONLY", "1")]);
+    assert_eq!(o.status.code(), Some(6));
+    let result: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert!(result["completed"].as_array().unwrap().is_empty());
+    assert!(!f.0.join("poo/config/config.toml").exists());
+    assert!(!f.0.join(".codex/hooks.json").exists());
+}
+
+#[test]
+fn profile_reports_partial_hook_write_and_undo() {
+    let f = Fixture::new("partial-hook");
+    std::fs::create_dir_all(f.0.join(".codex")).unwrap();
+    let config = f.0.join(".codex/config.toml");
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let locked = f.0.join("locked");
+    std::fs::create_dir_all(&locked).unwrap();
+    std::fs::write(locked.join("config.toml"), "# local config\n").unwrap();
+    symlink(locked.join("config.toml"), &config).unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let p = f.file("version=1\nagent_hooks=['codex']\n");
+    let o = f.apply(&p, &["--yes"]);
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(o.status.code(), Some(6));
+    let result: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert!(result["errors"].to_string().contains("hook codex"));
+    assert!(result["undo"].to_string().contains("poo hooks uninstall codex"));
+    assert!(f.0.join(".codex/hooks.json").exists());
+    assert_eq!(std::fs::read_to_string(config).unwrap(), "# local config\n");
 }
