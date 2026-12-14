@@ -1693,11 +1693,12 @@ fn build_report(
         }
     }
 
+    let credential_checks = crate::credentials::checks(&kept, cat, cfg);
     let safety = crate::safety::Safety::new(&cfg.safety);
     let mut items: Vec<Item> = vec![];
     for mut raw in kept {
         let Some(rule) = cat.rule(&raw.rule) else { continue };
-        let (sized, children) = raw.sized.take().unwrap_or((Sized::default(), vec![]));
+        let (sized, mut children) = raw.sized.take().unwrap_or((Sized::default(), vec![]));
         let size_unknown = raw.meta.get("size_unknown").and_then(|v| v.as_bool()) == Some(true);
         if sized.bytes < cfg.scan.min_item_bytes.max(rule.min_bytes) && raw.action != Some(ActionKind::WorktreeRemove) && !size_unknown {
             continue;
@@ -1761,6 +1762,10 @@ fn build_report(
         let (mut tier, mut reasons, mut risks) = (verdict.tier, verdict.reasons, verdict.risks);
         if let Some(k) = tool_kept.get(raw.path.to_string_lossy().as_ref()) {
             tool_keeps(k, sized.bytes, now(), &mut tier, &mut reasons, &mut risks);
+        }
+        if let Some(result) = credential_checks.get(&raw.path) {
+            children.retain(|child| !crate::credentials::credential_name(&child.name));
+            crate::credentials::review(result, &mut tier, &mut reasons, &mut risks);
         }
         // Removing a whole checkout is more disruptive than deleting its build output:
         // only cold (landed or long unused) worktrees go without --force.

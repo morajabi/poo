@@ -1410,6 +1410,9 @@ pub fn admit(item: &Item, cat: &Catalog, opts: &CleanOptions, procs_list: &[Proc
         }
         warnings.push(format!("app-running: {}", e));
     }
+    if let Some(rule) = cat.rule(&item.rule) {
+        warnings.extend(crate::credentials::admit(item, rule, opts)?);
+    }
     if item.action.kind == ActionKind::WorktreeRemove {
         warnings.extend(worktree_admit(item, cat, opts, procs_list)?);
     }

@@ -1,0 +1,41 @@
+use poo::{catalog, clean::{self, CleanOptions}, config::Config, model::RiskLevel};
+
+#[test]
+fn credentials_added_after_scan_are_rechecked() {
+    let base = std::env::temp_dir().join(format!("poo-credential-recheck-{}", std::process::id()));
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+    let _cleanup = Cleanup(base.clone());
+    let home = base.join("home");
+    let target = home.join("project/target");
+    std::fs::create_dir_all(target.join("release/a/b")).unwrap();
+    std::fs::write(home.join("project/Cargo.toml"), "").unwrap();
+    std::env::set_var("HOME", &home);
+    std::env::set_var("POO_HOME", base.join("poo"));
+    std::env::set_var("POO_CLEAN_ONLY_UNDER", &home);
+    let mut cfg = Config::load().unwrap();
+    cfg.scan.min_item_bytes = 1;
+    let cat = catalog::load(&cfg);
+    std::fs::write(target.join("release/blob"), "synthetic build output").unwrap();
+    let options = poo::scan::ScanOptions { roots: Some(vec![home.join("project")]), roots_only: true, no_providers: true, ..Default::default() };
+    let report = poo::scan::scan(&cfg, &cat, &options);
+    let item = report.items.iter().find(|i| i.rule == "rust.target").expect("target in report").clone();
+    assert!(clean::admit(&item, &cat, &CleanOptions { mode: RiskLevel::Force, ..Default::default() }, &[]).is_ok());
+    std::fs::write(target.join("release/a/b/.env"), "synthetic").unwrap();
+    for opts in [CleanOptions::default(), CleanOptions { actor: "schedule:test".into(), mode: RiskLevel::Force, ..Default::default() }, CleanOptions { unattended: true, mode: RiskLevel::Force, ..Default::default() }] {
+        assert!(clean::admit(&item, &cat, &opts, &[]).is_err());
+    }
+    assert!(clean::admit(&item, &cat, &CleanOptions { mode: RiskLevel::Force, ..Default::default() }, &[]).is_ok());
+    std::fs::write(target.join("release/signing.p12"), "synthetic secret").unwrap();
+    std::fs::write(target.join("private.key"), "synthetic secret").unwrap();
+    let report = poo::scan::scan(&cfg, &cat, &options);
+    let found = report.items.iter().find(|i| i.rule == "rust.target").expect("target in report");
+    assert!(found.tier.rank() >= poo::model::Tier::Review.rank());
+    assert!(found.reasons.iter().any(|r| r == "holds a likely credential"));
+    let json = serde_json::to_string(&report).unwrap();
+    assert!(!json.contains("signing.p12") && !json.contains("private.key") && !json.contains("synthetic secret"));
+    let result = clean::clean(&[item], &cat, &CleanOptions { mode: RiskLevel::Force, ..Default::default() });
+    assert_eq!(result.cleaned, 1, "{:?}", result.results);
+    assert!(!target.exists());
+
+}

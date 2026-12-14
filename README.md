@@ -114,7 +114,7 @@ Homebrew.
 | idle | builds of older checkouts, untouched for hours | stale, deep, emergency |
 | warm | in active use | deep, emergency |
 | hot | a build or its app is running | never |
-| review | big downloads, unknown folders, uncommitted worktrees | never |
+| review | big downloads, unknown folders, uncommitted worktrees, build folders holding a likely credential | never |
 | protected | data, Docker volumes, projects you protected | never |
 
 Schedules and the low-disk guard stop at `idle` by default. Nothing automatic ever touches

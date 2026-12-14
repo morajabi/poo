@@ -359,27 +359,33 @@ pub fn is_git_dir(p: &Path) -> bool {
     p.join("HEAD").is_file() && p.join("objects").is_dir() && p.join("refs").is_dir()
 }
 
-/// The first `.git` at or below `dir`, without following links. Err when there are too many
-/// folders to look through: poo cannot say there is none.
-fn git_below(dir: &Path) -> Result<Option<PathBuf>, String> {
+/// Find the first matching entry below `dir`, without following links. An unfinished
+/// walk returns an error because it cannot establish that no match exists.
+pub(crate) fn first_below(dir: &Path, hit: &dyn Fn(&Path, bool) -> bool) -> Result<Option<PathBuf>, String> {
     let mut stack = vec![dir.to_path_buf()];
     let mut seen = 0usize;
     while let Some(d) = stack.pop() {
         seen += 1;
         if seen > WALK_LIMIT {
-            return Err(format!("more than {} folders to look through for a checkout", WALK_LIMIT));
+            return Err(format!("more than {} folders to look through", WALK_LIMIT));
         }
         let rd = std::fs::read_dir(&d).map_err(|e| format!("could not read {}: {}", d.display(), e))?;
-        for e in rd.flatten() {
-            if e.file_name() == ".git" {
+        for e in rd {
+            let e = e.map_err(|e| format!("could not read directory entry: {}", e))?;
+            let is_dir = e.file_type().map_err(|e| format!("could not inspect directory entry: {}", e))?.is_dir();
+            if hit(&e.path(), is_dir) {
                 return Ok(Some(e.path()));
             }
-            if e.file_type().is_ok_and(|t| t.is_dir()) {
+            if is_dir {
                 stack.push(e.path());
             }
         }
     }
     Ok(None)
+}
+
+fn git_below(dir: &Path) -> Result<Option<PathBuf>, String> {
+    first_below(dir, &|path, _| path.file_name().is_some_and(|name| name == ".git"))
 }
 
 /// What anything a hint declares must pass before poo deletes it, whatever the hint says:
