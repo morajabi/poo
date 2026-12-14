@@ -406,8 +406,11 @@ pub fn item_detail(i: &Item, rule: Option<&crate::catalog::Rule>) {
     if let Some(a) = &i.agent {
         kv(&st, "agent", a);
     }
+    let pack_files = i.meta.get("pack_garbage").and_then(|v| v.as_array());
     for (k, v) in &i.meta {
-        kv(&st, k, &v.to_string().trim_matches('"').to_string());
+        if k != "pack_garbage" || pack_files.is_none() {
+            kv(&st, k, &v.to_string().trim_matches('"').to_string());
+        }
     }
     let action = match i.action.kind {
         ActionKind::Command => format!("runs `{}`", i.action.command.clone().unwrap_or_default().join(" ")),
@@ -425,7 +428,15 @@ pub fn item_detail(i: &Item, rule: Option<&crate::catalog::Rule>) {
             kv(&st, "tip", &st.dim(rec));
         }
     }
-    if !i.children.is_empty() {
+    if let Some(files) = pack_files {
+        println!();
+        println!("  {}", st.dim("Git pack files"));
+        for file in files {
+            if let (Some(name), Some(size), Some(days)) = (file["name"].as_str(), file["bytes"].as_u64(), file["age_days"].as_u64()) {
+                println!("  {:>9}  {}  {} ago", bytes(size), name, plural(days, "day"));
+            }
+        }
+    } else if !i.children.is_empty() {
         println!();
         println!("  {}", st.dim("inside"));
         let max = i.children.iter().map(|c| c.bytes).max().unwrap_or(1).max(1);

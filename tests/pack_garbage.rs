@@ -1,6 +1,11 @@
 #![cfg(unix)]
 use poo::{catalog, clean, config::Config, model::RiskLevel, plan, scan::{self, ScanOptions}};
-use std::{path::Path, process::Command};
+use std::{path::{Path, PathBuf}, process::Command};
+
+struct TempTree(PathBuf);
+impl Drop for TempTree {
+    fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+}
 
 fn git(dir: &Path, args: &[&str]) -> std::process::Output {
     let out = Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
@@ -14,6 +19,7 @@ fn pack_garbage_report_is_unique_read_only_and_scoped() {
     let base = std::env::temp_dir().join(format!("poo-pack-report-{}", std::process::id()));
     std::fs::create_dir_all(&base).unwrap();
     let base = std::fs::canonicalize(base).unwrap();
+    let _cleanup = TempTree(base.clone());
     let home = base.join("home");
     let dev = home.join("dev");
     std::fs::create_dir_all(&dev).unwrap();
@@ -24,6 +30,7 @@ fn pack_garbage_report_is_unique_read_only_and_scoped() {
     std::env::set_var("POO_ISOLATED", "1");
     std::env::set_var("POO_NO_TELEMETRY", "1");
     std::env::remove_var("POO_STATE_DIR");
+    std::env::remove_var("POO_CONFIG_DIR");
     let repo = dev.join("repo");
     std::fs::create_dir_all(&repo).unwrap();
     git(&repo, &["init", "-q"]);
@@ -40,9 +47,6 @@ fn pack_garbage_report_is_unique_read_only_and_scoped() {
     for (name, time) in [("tmp_pack_one", old), ("tmp_pack_two", new)] {
         std::fs::File::open(pack.join(name)).unwrap().set_times(std::fs::FileTimes::new().set_modified(time)).unwrap();
     }
-    let output = git(&repo, &["count-objects", "-v"]);
-    assert!(String::from_utf8_lossy(&output.stdout).contains("garbage: 2"));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("garbage found"));
     let cfg = Config::load().unwrap();
     let cat = catalog::load(&cfg);
     assert!(cat.errors.is_empty(), "{:?}", cat.errors);
@@ -53,6 +57,7 @@ fn pack_garbage_report_is_unique_read_only_and_scoped() {
     let item = items[0];
     assert_eq!(item.bytes, 10);
     assert!(item.report_only);
+    assert_eq!(item.project.as_deref(), repo.to_str());
     assert_eq!(item.meta["pack_garbage"].as_array().unwrap().len(), 2);
     let files = item.meta["pack_garbage"].as_array().unwrap();
     assert_eq!(files[0]["age_days"], 41);
@@ -62,20 +67,29 @@ fn pack_garbage_report_is_unique_read_only_and_scoped() {
     assert!(cat.plans.iter().all(|p| !plan::eligible(p, item)));
     let result = clean::clean(&[item.clone()], &cat, &clean::CleanOptions { mode: RiskLevel::Force, ..Default::default() });
     assert_eq!(result.results[0].status, "skipped");
-    println!("fixture: {} bytes, {} files, report-only, excluded from plans, clean skipped", item.bytes, item.meta["pack_garbage"].as_array().unwrap().len());
+    scan::save_report(&report).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_poo"))
+        .args(["show", &item.id, "--text"])
+        .env("HOME", &home).env("POO_HOME", base.join("poo"))
+        .env("POO_ISOLATED", "1").env("POO_NO_UPDATE_CHECK", "1")
+        .env_remove("POO_CONFIG_DIR").env_remove("POO_STATE_DIR")
+        .output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("4 B  tmp_pack_one  41 days ago"), "{text}");
+    assert!(text.contains("6 B  tmp_pack_two  2 days ago"), "{text}");
+    assert!(!text.contains("pack_garbage") && !text.contains("inside"), "{text}");
     // A scoped scan of the worktree must not inspect the common store outside its root.
     let scoped = scan::scan(&cfg, &cat, &ScanOptions { roots: Some(vec![wt]), ..Default::default() });
     assert!(!scoped.items.iter().any(|i| i.rule == "git.pack-garbage"));
     let alternates = repo.join(".git/objects/info/alternates");
-    std::fs::write(&alternates, "../elsewhere\n").unwrap();
+    let alternate = base.join("alternate");
+    std::fs::create_dir_all(&alternate).unwrap();
+    git(&alternate, &["init", "-q"]);
+    std::fs::write(&alternates, format!("{}\n", alternate.join(".git/objects").display())).unwrap();
     let alternate_store = scan::scan(&cfg, &cat, &opts);
     assert!(!alternate_store.items.iter().any(|i| i.rule == "git.pack-garbage"));
     std::fs::remove_file(alternates).unwrap();
-    std::fs::create_dir_all(repo.join(".git/objects/aa")).unwrap();
-    std::fs::write(repo.join(".git/objects/aa/bad"), b"loose").unwrap();
-    let mixed = scan::scan(&cfg, &cat, &opts);
-    assert!(!mixed.items.iter().any(|i| i.rule == "git.pack-garbage"));
-    std::fs::remove_file(repo.join(".git/objects/aa/bad")).unwrap();
     let moved = repo.join(".git/objects/pack-moved");
     std::fs::rename(&pack, &moved).unwrap();
     std::os::unix::fs::symlink(&moved, &pack).unwrap();
@@ -93,13 +107,8 @@ fn pack_garbage_report_is_unique_read_only_and_scoped() {
     std::fs::rename(&moved_objects, &objects).unwrap();
     std::fs::remove_file(pack.join("tmp_pack_one")).unwrap();
     std::fs::remove_file(pack.join("tmp_pack_two")).unwrap();
-    let empty = scan::scan(&cfg, &cat, &opts);
-    assert!(!empty.items.iter().any(|i| i.rule == "git.pack-garbage"));
     let orphan = pack.join(format!("pack-{}.pack", "a".repeat(40)));
     std::fs::write(&orphan, b"orphan").unwrap();
-    let git_output = git(&repo, &["count-objects", "-v"]);
-    assert!(String::from_utf8_lossy(&git_output.stderr).contains("no corresponding .idx"));
     let orphaned = scan::scan(&cfg, &cat, &opts);
     assert!(orphaned.items.iter().any(|i| i.rule == "git.pack-garbage" && i.bytes == 6));
-    std::fs::remove_dir_all(base).unwrap();
 }

@@ -281,9 +281,17 @@ fn capture(cmd: &[&str], env: &[(&str, &str)], remove_env: &[std::ffi::OsString]
         .stderr(if stderr { Stdio::piped() } else { Stdio::null() })
         .process_group(0).spawn().ok()?;
     let mut stdout = child.stdout.take()?;
+    // Retain bounded diagnostics while continuing to drain excess output, so a noisy child
+    // cannot fill the pipe and stall. An incomplete answer must never be accepted.
+    const MAX_DIAGNOSTIC_BYTES: u64 = 4 * 1024 * 1024;
     let error_reader = child.stderr.take().map(|mut err| std::thread::spawn(move || {
         let mut buf = Vec::new();
-        err.read_to_end(&mut buf).ok().map(|_| buf)
+        (&mut err).take(MAX_DIAGNOSTIC_BYTES + 1).read_to_end(&mut buf).ok()?;
+        if buf.len() as u64 > MAX_DIAGNOSTIC_BYTES {
+            std::io::copy(&mut err, &mut std::io::sink()).ok()?;
+            return None;
+        }
+        Some(buf)
     }));
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -522,6 +530,13 @@ mod tests {
         assert_eq!(bytes(999), "999 B");
         assert_eq!(bytes(1_500_000), "1.50 MB");
         assert_eq!(bytes(25_300_000_000), "25.3 GB");
+    }
+
+    #[test]
+    fn capture_rejects_excessive_diagnostics() {
+        let cmd = ["/bin/sh", "-c", "/usr/bin/head -c 4194305 /dev/zero >&2"];
+        assert!(run_capture_output(&cmd, &[], &[], 10).is_none());
+        assert!(run_capture_bytes(&cmd, 10).is_some());
     }
 
     /// A grandchild that keeps stdout open must not hang the caller past its timeout,

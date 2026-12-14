@@ -592,6 +592,11 @@ mod pack_garbage_tests {
         let base = std::env::temp_dir().join(format!("poo-pack-parser-{}", std::process::id()));
         std::fs::create_dir_all(&base).unwrap();
         let base = std::fs::canonicalize(base).unwrap();
+        struct TempTree(PathBuf);
+        impl Drop for TempTree {
+            fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+        }
+        let _cleanup = TempTree(base.clone());
         let file = base.join("file");
         std::fs::write(&file, b"abc").unwrap();
         let stdout = b"garbage: 1\n";
@@ -615,6 +620,5 @@ mod pack_garbage_tests {
         let link = base.join("link");
         symlink(&file, &link).unwrap();
         assert!(parse_pack_garbage(&base, stdout, format!("warning: garbage found: {}\n", link.display()).as_bytes()).is_none());
-        std::fs::remove_dir_all(base).unwrap();
     }
 }
