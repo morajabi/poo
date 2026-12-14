@@ -362,6 +362,8 @@ pub struct RecoveryPart {
     pub r#ref: Option<String>,
     pub stash_oid: Option<String>,
     #[serde(default)]
+    pub files_digest: Option<String>,
+    #[serde(default)]
     pub available: bool,
 }
 
@@ -372,6 +374,7 @@ impl RecoveryPart {
             kind: b.kind.clone(),
             r#ref: b.r#ref.clone().or_else(|| b.path.clone()),
             stash_oid,
+            files_digest: if b.kind == "files" { b.path.as_deref().and_then(|p| file_digest(Path::new(p)).ok()) } else { None },
             available: true,
         }
     }
@@ -379,6 +382,8 @@ impl RecoveryPart {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Recovery {
+    #[serde(default = "recovery_version")]
+    pub version: u32,
     pub id: String,
     pub at: i64,
     pub label: String,
@@ -389,6 +394,8 @@ pub struct Recovery {
     pub parts: Vec<RecoveryPart>,
     pub omitted: Vec<String>,
 }
+
+fn recovery_version() -> u32 { 1 }
 
 pub fn record_recovery(mut recovery: Recovery) -> Result<Recovery> {
     if recovery.id.is_empty() {
@@ -416,33 +423,62 @@ pub fn remove_recovery(id: &str) -> Result<()> {
     Ok(())
 }
 
-fn recovery_records() -> Vec<Recovery> {
-    let mut records: Vec<Recovery> = std::fs::read_dir(dir().join("recoveries"))
-        .into_iter().flatten().flatten()
-        .filter_map(|entry| std::fs::read(entry.path()).ok())
-        .filter_map(|data| serde_json::from_slice(&data).ok()).collect();
-    records.sort_by(|a, b| a.id.cmp(&b.id));
-    records
+fn parse_recovery(data: &[u8]) -> Result<Recovery> {
+    let value: serde_json::Value = serde_json::from_slice(data)?;
+    let version = value.get("version").map_or(Some(1), |v| v.as_u64());
+    if version != Some(u64::from(recovery_version())) { bail!("unsupported recovery version {:?}", version); }
+    Ok(serde_json::from_value(value)?)
 }
 
-// Count regular files without following links or converting their names to strings.
-fn file_totals(path: &Path) -> std::io::Result<(u64, u64)> {
-    let mut totals = (0, 0);
-    for entry in std::fs::read_dir(path)? {
+fn recovery_records() -> Result<Vec<Recovery>> {
+    let folder = dir().join("recoveries");
+    let entries = match std::fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.into()),
+    };
+    let mut records = Vec::new();
+    for entry in entries {
         let entry = entry?;
-        let metadata = entry.file_type()?;
-        if metadata.is_dir() {
-            let (count, bytes) = file_totals(&entry.path())?;
-            totals.0 += count;
-            totals.1 += bytes;
-        } else if metadata.is_file() {
-            totals.0 += 1;
-            totals.1 += entry.metadata()?.len();
-        } else {
-            return Err(std::io::Error::other("unexpected backup entry"));
+        if entry.path().extension().is_some_and(|ext| ext == "json") {
+            records.push(parse_recovery(&std::fs::read(entry.path())?)?);
         }
     }
-    Ok(totals)
+    records.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(records)
+}
+
+// Hash sorted relative path bytes and sizes without following links.
+fn file_digest(path: &Path) -> std::io::Result<String> {
+    use sha2::{Digest, Sha256};
+    use std::os::unix::ffi::OsStrExt;
+    fn collect(root: &Path, path: &Path, files: &mut Vec<(Vec<u8>, u64)>) -> std::io::Result<()> {
+        for entry in std::fs::read_dir(path)? {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                collect(root, &entry.path(), files)?;
+            } else if kind.is_file() {
+                files.push((entry.path().strip_prefix(root).unwrap().as_os_str().as_bytes().to_vec(), entry.metadata()?.len()));
+            } else {
+                return Err(std::io::Error::other("unexpected backup entry"));
+            }
+        }
+        Ok(())
+    }
+    if !std::fs::symlink_metadata(path)?.file_type().is_dir() {
+        return Err(std::io::Error::other("backup root is not a directory"));
+    }
+    let mut files = Vec::new();
+    collect(path, path, &mut files)?;
+    files.sort();
+    let mut hash = Sha256::new();
+    for (name, size) in files {
+        hash.update((name.len() as u64).to_be_bytes());
+        hash.update(name);
+        hash.update(size.to_be_bytes());
+    }
+    Ok(format!("{:x}", hash.finalize()))
 }
 
 fn check_recovery(r: &mut Recovery, backups: &[Backup]) {
@@ -454,25 +490,32 @@ fn check_recovery(r: &mut Recovery, backups: &[Backup]) {
                         .is_some_and(|list| list.lines().any(|line| line == oid))
                 }),
                 "files" => b.path.as_deref().is_some_and(|p| {
-                    file_totals(Path::new(p)).is_ok_and(|totals| totals == (b.files, b.bytes))
+                    part.files_digest.as_ref().is_some_and(|digest| file_digest(Path::new(p)).is_ok_and(|actual| &actual == digest))
                 }),
                 _ => exists(b),
             });
     }
 }
 
-pub fn recoveries() -> Vec<Recovery> {
+pub fn recoveries() -> Result<Vec<Recovery>> {
     let backups = read_all();
-    let mut records = recovery_records();
+    let mut records = recovery_records()?;
     for r in &mut records { check_recovery(r, &backups); }
     records.sort_by(|a, b| b.at.cmp(&a.at));
-    records
+    Ok(records)
 }
 
-pub fn recovery(id: &str) -> Option<Recovery> {
-    let mut r = recovery_records().into_iter().find(|r| r.id == id)?;
+pub fn recovery(id: &str) -> Result<Option<Recovery>> {
+    if id.len() != 12 || !id.bytes().all(|b| b.is_ascii_hexdigit()) { return Ok(None); }
+    let data = match std::fs::read(dir().join("recoveries").join(format!("{}.json", id))) {
+        Ok(data) => data,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let mut r = parse_recovery(&data)?;
+    if r.id != id { bail!("recovery ID does not match its manifest"); }
     check_recovery(&mut r, &read_all());
-    Some(r)
+    Ok(Some(r))
 }
 
 #[derive(Debug, Serialize)]
@@ -488,17 +531,19 @@ pub struct RecoveryPlan {
 pub fn recover(id: &str, to: &Path, dry_run: bool, skip_missing_files: bool, expected_skipped: Option<&[String]>) -> Result<RecoveryPlan> {
     let to = if to.is_absolute() { to.to_path_buf() } else { std::env::current_dir()?.join(to) };
     let to = to.as_path();
-    let recovery = recovery(id).ok_or_else(|| anyhow!("no recovery `{}`", id))?;
-    let mut plan = preview_recovery(recovery, to, skip_missing_files);
+    let recovery = recovery(id)?.ok_or_else(|| anyhow!("no recovery `{}`", id))?;
+    let mut plan = preview_recovery(recovery, to, skip_missing_files)?;
     if !dry_run && expected_skipped.is_some_and(|expected| expected != plan.skipped_files) {
         plan.missing.push("file backup availability changed; preview again".into());
         plan.ok = false;
     }
     if dry_run || !plan.ok { return Ok(plan); }
-    execute_recovery(plan)
+    execute_recovery(plan, skip_missing_files)
 }
 
-fn preview_recovery(recovery: Recovery, to: &Path, skip_missing_files: bool) -> RecoveryPlan {
+pub fn preview_recovery(recovery: Recovery, to: &Path, skip_missing_files: bool) -> Result<RecoveryPlan> {
+    let to = if to.is_absolute() { to.to_path_buf() } else { std::env::current_dir()?.join(to) };
+    let to = to.as_path();
     let mut missing = Vec::new();
     let mut skipped_files = Vec::new();
     if std::fs::symlink_metadata(to).is_ok() {
@@ -529,17 +574,25 @@ fn preview_recovery(recovery: Recovery, to: &Path, skip_missing_files: bool) -> 
             }
         }
     }
-    RecoveryPlan {
+    Ok(RecoveryPlan {
         recovery,
         to: to.to_path_buf(),
         ok: missing.is_empty(),
         missing,
         skipped_files,
         message: "checkout will be detached at the saved HEAD".into(),
-    }
+    })
 }
 
-fn execute_recovery(mut plan: RecoveryPlan) -> Result<RecoveryPlan> {
+pub fn execute_recovery(mut plan: RecoveryPlan, skip_missing_files: bool) -> Result<RecoveryPlan> {
+    if crate::clean::read_only() { return Ok(plan); }
+    let expected_skipped = plan.skipped_files.clone();
+    check_recovery(&mut plan.recovery, &read_all());
+    plan = preview_recovery(plan.recovery, &plan.to, skip_missing_files)?;
+    if plan.skipped_files != expected_skipped {
+        plan.missing.push("file backup availability changed; preview again".into());
+        plan.ok = false;
+    }
     if !plan.ok { return Ok(plan); }
     let to = plan.to.clone();
     let to = to.as_path();
@@ -562,14 +615,14 @@ fn execute_recovery(mut plan: RecoveryPlan) -> Result<RecoveryPlan> {
         if p.kind == "files" && p.available {
             let (_, copied) = restore(&p.backup_id, Some(to)).map_err(|e| {
                 anyhow!(
-                    "checkout kept at {}; restore failed: {}; backups are unchanged",
+                    "checkout kept at {}; restore failed: {}; backups are unchanged; resolve the problem or remove the checkout with git worktree remove --force",
                     to.display(),
                     e
                 )
             })?;
             let expected = read_all().into_iter().find(|b| b.id == p.backup_id).map(|b| b.files);
             if Some(copied) != expected {
-                bail!("checkout kept at {}; some backup files could not be restored without overwriting or following links; backups are unchanged", to.display());
+                bail!("checkout kept at {}; some backup files could not be restored without overwriting or following links; backups are unchanged; resolve the problem or remove the checkout with git worktree remove --force", to.display());
             }
         }
     }
@@ -585,7 +638,7 @@ fn execute_recovery(mut plan: RecoveryPlan) -> Result<RecoveryPlan> {
                 .args(["stash", "apply", "--index", oid])
                 .output()?;
             if !output.status.success() {
-                bail!("checkout kept at {}; stash apply failed: {} {}; stash and backups are unchanged", to.display(), String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+                bail!("checkout kept at {}; stash apply failed: {} {}; stash and backups are unchanged; resolve the conflict in the checkout or remove it with git worktree remove --force", to.display(), String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
             }
         }
     }

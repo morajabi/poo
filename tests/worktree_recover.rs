@@ -63,6 +63,7 @@ fn recover_saved_worktree_and_refuse_missing_pieces() {
     std::fs::write(wt.join("tracked"), "changed\n").unwrap();
     std::fs::write(wt.join(".env"), "synthetic\n").unwrap();
     std::fs::write(wt.join("local.env"), "another synthetic file\n").unwrap();
+    std::os::unix::fs::symlink("outside", wt.join("bad-link")).unwrap();
     use std::os::unix::ffi::OsStrExt;
     let non_utf = std::ffi::OsStr::from_bytes(b"bad-\xff.env");
     let supports_non_utf = std::fs::write(wt.join(non_utf), "synthetic non utf\n").is_ok();
@@ -92,13 +93,31 @@ fn recover_saved_worktree_and_refuse_missing_pieces() {
         .output()
         .unwrap();
     assert_eq!(cli.status.code(), Some(3));
-    let records = backup::recoveries();
+    let records = backup::recoveries().unwrap();
     assert_eq!(records.len(), 1);
     let r = &records[0];
     assert_eq!(r.head, head);
     assert_eq!(r.branch.as_deref(), Some("feat"));
     assert_eq!(r.parts.len(), 2);
+    assert!(r.omitted.iter().any(|s| s.contains("symbolic links")));
     assert!(r.parts.iter().all(|p| p.available));
+    let manifest = backup::dir().join("recoveries").join(format!("{}.json", r.id));
+    let original = std::fs::read(&manifest).unwrap();
+    let mut future: serde_json::Value = serde_json::from_slice(&original).unwrap();
+    future["version"] = 2.into();
+    std::fs::write(&manifest, serde_json::to_vec(&future).unwrap()).unwrap();
+    assert!(backup::recovery(&r.id).unwrap_err().to_string().contains("unsupported recovery version"));
+    assert!(backup::recoveries().unwrap_err().to_string().contains("unsupported recovery version"));
+    std::fs::write(&manifest, original).unwrap();
+    assert!(backup::recovery("../../escape").unwrap().is_none());
+    let read_only_target = home.join("dev/read-only");
+    let cli = Command::new(env!("CARGO_BIN_EXE_poo"))
+        .args(["backups", "recover", &r.id, "--to", read_only_target.to_str().unwrap(), "--json"])
+        .env("HOME", &home).env("POO_HOME", base.join("poo"))
+        .env("POO_READ_ONLY", "1").env("POO_ISOLATED", "1").env("POO_NO_UPDATE_CHECK", "1").output().unwrap();
+    assert!(cli.status.success(), "{}", String::from_utf8_lossy(&cli.stderr));
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&cli.stdout).unwrap()["ok"], true);
+    assert!(!read_only_target.exists());
     let target = home.join("dev/restored");
     assert!(backup::recover(&r.id, &target, true, false, None).unwrap().ok);
     assert!(!target.exists());
@@ -144,7 +163,7 @@ fn recover_saved_worktree_and_refuse_missing_pieces() {
     git(&repo, &["commit", "-qm", "conflicting change"]);
     let changed_head = git(&repo, &["rev-parse", "HEAD"]);
     let b = backup::record(backup::Backup { id: String::new(), at: 1, kind: "stash".into(), label: "conflict".into(), source: wt.to_string_lossy().into(), item: None, path: None, repo: Some(repo.to_string_lossy().into()), r#ref: Some("same synthetic message".into()), files: 1, bytes: 0, exists: true }).unwrap();
-    let conflict = backup::record_recovery(backup::Recovery { id: String::new(), at: 1, label: "conflict".into(), source: wt.to_string_lossy().into(), repo: repo.to_string_lossy().into(), head: changed_head, branch: None, parts: vec![backup::RecoveryPart::from_backup(&b, Some(oid.clone()))], omitted: vec![] }).unwrap();
+    let conflict = backup::record_recovery(backup::Recovery { version: 1, id: String::new(), at: 1, label: "conflict".into(), source: wt.to_string_lossy().into(), repo: repo.to_string_lossy().into(), head: changed_head, branch: None, parts: vec![backup::RecoveryPart::from_backup(&b, Some(oid.clone()))], omitted: vec![] }).unwrap();
     // A newer stash with the same subject must not replace the recorded object.
     std::fs::write(repo.join("tracked"), "newer change\n").unwrap();
     git(&repo, &["stash", "push", "-qm", "same synthetic message"]);
@@ -155,7 +174,11 @@ fn recover_saved_worktree_and_refuse_missing_pieces() {
     assert!(conflict_to.exists());
     assert!(git(&repo, &["stash", "list", "--format=%H"]).lines().any(|s| s == oid));
     let files = r.parts.iter().find(|p| p.kind == "files").unwrap();
-    std::fs::remove_file(Path::new(files.r#ref.as_ref().unwrap()).join(".env")).unwrap();
+    let files_dir = Path::new(files.r#ref.as_ref().unwrap());
+    std::fs::rename(files_dir.join(".env"), files_dir.join("same-size-replacement")).unwrap();
+    assert!(!backup::recover(&r.id, &home.join("dev/swapped"), true, false, None).unwrap().ok);
+    std::fs::rename(files_dir.join("same-size-replacement"), files_dir.join(".env")).unwrap();
+    std::fs::remove_file(files_dir.join(".env")).unwrap();
     let missing = home.join("dev/missing");
     assert!(!backup::recover(&r.id, &missing, false, false, None).unwrap().ok);
     assert!(!missing.exists());
@@ -198,7 +221,7 @@ fn recover_saved_worktree_and_refuse_missing_pieces() {
     let stash_list = git(&repo, &["stash", "list", "--format=%H"]);
     let position = stash_list.lines().position(|s| Some(s) == stash.stash_oid.as_deref()).unwrap();
     git(&repo, &["stash", "drop", &format!("stash@{{{}}}", position)]);
-    let unavailable = backup::recoveries().into_iter().find(|v| v.id == r.id).unwrap();
+    let unavailable = backup::recoveries().unwrap().into_iter().find(|v| v.id == r.id).unwrap();
     assert!(!unavailable.parts.iter().find(|p| p.kind == "stash").unwrap().available);
     let preview = backup::recover(&r.id, &missing, true, false, None).unwrap();
     assert!(preview.missing.iter().any(|m| m.contains("stash")));
@@ -208,7 +231,7 @@ fn recover_saved_worktree_and_refuse_missing_pieces() {
     let pruned = backup::prune(&ids, None, false, false);
     assert!(pruned.failed.is_empty(), "{:?}", pruned.failed);
     assert_eq!(pruned.pruned.len(), 1);
-    let pruned_record = backup::recoveries().into_iter().find(|v| v.id == r.id).unwrap();
+    let pruned_record = backup::recoveries().unwrap().into_iter().find(|v| v.id == r.id).unwrap();
     assert_eq!(pruned_record.parts.len(), 2);
     assert!(pruned_record.parts.iter().all(|p| !p.available && p.r#ref.is_some()));
     assert!(!backup::recover(&r.id, &missing, false, false, None).unwrap().ok);
@@ -225,7 +248,7 @@ fn recover_saved_worktree_and_refuse_missing_pieces() {
         let result = clean::clean(&[item], &cat, &CleanOptions { mode: RiskLevel::Force, ..Default::default() });
         assert_eq!(result.results[0].status, "cleaned", "{:?}", result.results[0]);
     }
-    let clean_records: Vec<_> = backup::recoveries().into_iter().filter(|r| r.source == clean_wt.to_string_lossy()).collect();
+    let clean_records: Vec<_> = backup::recoveries().unwrap().into_iter().filter(|r| r.source == clean_wt.to_string_lossy()).collect();
     assert_eq!(clean_records.len(), 2);
     assert_ne!(clean_records[0].id, clean_records[1].id);
     assert!(clean_records.iter().all(|r| r.parts.is_empty()));
@@ -255,7 +278,7 @@ fn recover_saved_worktree_and_refuse_missing_pieces() {
     let result = clean::clean(&[item], &cat, &CleanOptions { mode: RiskLevel::Force, ..Default::default() });
     assert_eq!(result.results[0].status, "failed", "{:?}", result.results[0]);
     assert!(locked.join(".env").exists());
-    assert!(!backup::recoveries().iter().any(|r| r.source == locked.to_string_lossy()));
+    assert!(!backup::recoveries().unwrap().iter().any(|r| r.source == locked.to_string_lossy()));
     assert!(!backup::list().iter().any(|b| b.source == locked.to_string_lossy() && b.kind == "files"));
     assert!(!result.results[0].notes.iter().any(|n| n.contains("erased")));
     std::fs::remove_dir_all(base).unwrap();

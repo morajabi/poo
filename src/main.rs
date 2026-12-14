@@ -2518,18 +2518,28 @@ fn schedule_cmd(ctx: &mut Ctx, out: &Out, cmd: ScheduleCmd) -> R {
     }
 }
 
+fn print_recovery_plan(plan: &poo::backup::RecoveryPlan) {
+    println!("{}", plan.message);
+    println!("checkout {} at {} (saved branch: {})", plan.to.display(), plan.recovery.head, plan.recovery.branch.as_deref().unwrap_or("detached"));
+    println!("repository {}", plan.recovery.repo);
+    for part in &plan.recovery.parts { println!("  {} {} ({}) {}", if part.available { "available" } else { "missing" }, part.kind, part.backup_id, part.r#ref.as_deref().unwrap_or("")); }
+    for note in &plan.recovery.omitted { println!("  omitted: {}", note); }
+    for warning in &plan.skipped_files { println!("skipped: {}", warning); }
+    for missing in &plan.missing { println!("missing: {}", missing); }
+}
+
 fn backups_cmd(ctx: &Ctx, out: &Out, cmd: BackupsCmd) -> R {
     use poo::backup;
     match cmd {
         BackupsCmd::Ls => {
             let list = backup::list();
             let total = backup::total_bytes(&list);
-            let recoveries = backup::recoveries();
+            let recoveries = backup::recoveries()?;
             if out.json {
                 emit(out, &json!({"recoveries": recoveries, "backups": list, "total_bytes": total, "dir": backup::dir(), "budget_bytes": ctx.cfg.backup.max_backup_bytes, "auto_prune_days": ctx.cfg.backup.auto_prune_days}));
-            } else if list.is_empty() {
+            } else if list.is_empty() && recoveries.is_empty() {
                 println!("No backups. poo saves ignored config files and data, stashes and rescue branches here before removing worktrees.");
-            } else {
+            } else if !list.is_empty() {
                 render::backups(&list, total, &ctx.cfg.backup);
             }
             if !out.json {
@@ -2587,10 +2597,11 @@ fn backups_cmd(ctx: &Ctx, out: &Out, cmd: BackupsCmd) -> R {
             skip_missing_files,
             yes,
         } => {
-            if backup::recovery(&id).is_none() {
-                return Err(CliError::new("not_found", 3, format!("no recovery `{}`", id)));
-            }
-            let preview = backup::recover(&id, &to, true, skip_missing_files, None)?;
+            let dry_run = dry_run || poo::clean::read_only();
+            let preview = match backup::recovery(&id)? {
+                Some(recovery) => backup::preview_recovery(recovery, &to, skip_missing_files)?,
+                None => return Err(CliError::new("not_found", 3, format!("no recovery `{}`", id))),
+            };
             if !dry_run && !preview.ok {
                 return Err(CliError::new("missing", 2, preview.missing.iter().chain(&preview.skipped_files).cloned().collect::<Vec<_>>().join("; ")));
             }
@@ -2603,6 +2614,7 @@ fn backups_cmd(ctx: &Ctx, out: &Out, cmd: BackupsCmd) -> R {
             if !dry_run {
                 for warning in &preview.skipped_files { eprintln!("warning: {}", warning); }
             }
+            if !dry_run && !yes { print_recovery_plan(&preview); }
             if !dry_run && !yes && !confirm("Create this recovered worktree?") {
                 println!("Cancelled.");
                 return Ok(());
@@ -2610,7 +2622,7 @@ fn backups_cmd(ctx: &Ctx, out: &Out, cmd: BackupsCmd) -> R {
             let plan = if dry_run {
                 preview
             } else {
-                backup::recover(&id, &preview.to, false, skip_missing_files, Some(&preview.skipped_files))?
+                backup::execute_recovery(preview, skip_missing_files)?
             };
             if !dry_run && !plan.ok {
                 return Err(CliError::new("missing", 2, plan.missing.iter().chain(&plan.skipped_files).cloned().collect::<Vec<_>>().join("; ")));
@@ -2618,14 +2630,7 @@ fn backups_cmd(ctx: &Ctx, out: &Out, cmd: BackupsCmd) -> R {
             if out.json {
                 emit(out, &serde_json::to_value(&plan).unwrap_or_default());
             } else {
-                println!("{}", plan.message);
-                println!("checkout {} at {} (saved branch: {})", plan.to.display(), plan.recovery.head, plan.recovery.branch.as_deref().unwrap_or("detached"));
-                for part in &plan.recovery.parts { println!("  {} {} ({})", if part.available { "available" } else { "missing" }, part.kind, part.backup_id); }
-                for note in &plan.recovery.omitted { println!("  omitted: {}", note); }
-                for warning in &plan.skipped_files { println!("skipped: {}", warning); }
-                for m in &plan.missing {
-                    println!("missing: {}", m);
-                }
+                print_recovery_plan(&plan);
             }
             Ok(())
         }
