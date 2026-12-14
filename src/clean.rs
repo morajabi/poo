@@ -828,8 +828,20 @@ fn unreachable_head(item: &Item) -> Result<Option<String>, String> {
 /// A session can start or pause after a scan, and even after admission. No mode
 /// overrides a live hold. The list must release the checkout first.
 fn recheck_claim(item: &Item, cat: &Catalog) -> Result<(), String> {
-    if let Some(reason) = crate::hints::Claims::load(&cat.claims).holds(item, cat) {
-        return Err(reason);
+    if !Path::new(&item.path).is_absolute() || item.action.kind == ActionKind::None {
+        return Ok(());
+    }
+    // Another manager can register even during a batch. Retain the original
+    // sources too, so a config change cannot weaken a clean in progress.
+    let cfg = crate::config::Config::load().map_err(|_| format!("could not refresh session lists from config; {}", SESSION_HOLD))?;
+    let mut files = cfg.hints.claims;
+    for file in &cat.claims {
+        if !files.contains(file) {
+            files.push(file.clone());
+        }
+    }
+    if let Some(hold) = crate::hints::Claims::load(&files).holds(item, cat) {
+        return Err(hold.reason);
     }
     Ok(())
 }
@@ -1499,17 +1511,9 @@ pub fn clean_with(items: &[Item], cat: &Catalog, opts: &CleanOptions, progress: 
     }
     // Hints turned off since this process loaded its catalog (a long-running MCP server or
     // app session) are off for this clean too. Turning them on takes a reload.
-    let current = crate::config::Config::load();
-    if crate::hints::enabled() && !current.as_ref().is_ok_and(|c| c.hints.enabled) {
+    if crate::hints::enabled() && !crate::config::Config::load().is_ok_and(|c| c.hints.enabled) {
         crate::hints::set_enabled(false);
     }
-    // Confirmation or waiting for another clean can outlive the catalog.
-    // Never run with fewer protections than are configured now.
-    let retry = match current {
-        Err(_) => Some("could not refresh session lists from config, check the configuration and retry"),
-        Ok(cfg) if cfg.hints.claims.iter().any(|f| !cat.claims.contains(f)) => Some("a session list was added, refresh the report and retry"),
-        _ => None,
-    };
     let before = crate::fsutil::disk_info(&home()).free;
     // Unknown means skip: without the process list poo cannot tell whether a build or an
     // app is using an item.
@@ -1553,9 +1557,7 @@ pub fn clean_with(items: &[Item], cat: &Catalog, opts: &CleanOptions, progress: 
             procs_list = fresh.unwrap_or_default();
             procs_at = Instant::now();
         }
-        let admitted = if let Some(reason) = retry.filter(|_| Path::new(&item.path).is_absolute()) {
-            Err(format!("{}; {}", reason, SESSION_HOLD))
-        } else if procs_unknown {
+        let admitted = if procs_unknown {
             Err("could not read the list of running processes, so poo cannot tell whether something is using this; skipped to be safe".to_string())
         } else {
             admit(item, cat, opts, &procs_list)

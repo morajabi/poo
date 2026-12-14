@@ -566,6 +566,9 @@ pub fn plan(p: &PlanResult) {
     for l in wrap(&p.description, width(), 0) {
         println!("{}", st.dim(&l));
     }
+    if let Some(warning) = &p.session_warning {
+        println!("{}", warning);
+    }
     if let Some(t) = p.target_bytes {
         println!("{}", st.dim(&format!("target: free {}", bytes(t))));
     }

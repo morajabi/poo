@@ -1855,8 +1855,8 @@ fn build_report(
         };
         // Only describe the hold. Plans and clean read it live, so a released
         // checkout immediately gets its original tier and risks, even from cache.
-        if let Some(why) = claims.holds(&item, cat) {
-            item.reasons.insert(0, why);
+        if let Some(hold) = claims.holds(&item, cat) {
+            item.reasons.insert(0, hold.reason);
         }
         items.push(item);
     }

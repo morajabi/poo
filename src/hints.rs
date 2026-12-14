@@ -153,6 +153,26 @@ fn text(v: &Value, k: &str) -> Option<String> {
     v.get(k).and_then(|x| x.as_str()).map(str::trim).filter(|x| !x.is_empty()).map(|s| s.chars().take(500).collect())
 }
 
+/// Serde also accepts a struct as a positional array. Require an object
+/// without first decoding to Value, which would discard duplicate keys.
+struct Object<T>(T);
+
+impl<'de, T: serde::Deserialize<'de>> serde::Deserialize<'de> for Object<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ObjectVisitor<T>(std::marker::PhantomData<T>);
+        impl<'de, T: serde::Deserialize<'de>> serde::de::Visitor<'de> for ObjectVisitor<T> {
+            type Value = Object<T>;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a JSON object")
+            }
+            fn visit_map<M: serde::de::MapAccess<'de>>(self, map: M) -> Result<Self::Value, M::Error> {
+                T::deserialize(serde::de::value::MapAccessDeserializer::new(map)).map(Object)
+            }
+        }
+        deserializer.deserialize_map(ObjectVisitor(std::marker::PhantomData))
+    }
+}
+
 /// Each configured file is a complete snapshot. A partial list could silently drop
 /// a session, so if any entry is invalid we cannot trust even its coverage roots.
 #[derive(serde::Deserialize)]
@@ -160,7 +180,7 @@ fn text(v: &Value, k: &str) -> Option<String> {
 struct SessionList {
     expires: i64,
     coverage_roots: Vec<PathBuf>,
-    claims: Vec<SessionClaim>,
+    claims: Vec<Object<SessionClaim>>,
 }
 
 #[derive(serde::Deserialize)]
@@ -189,7 +209,7 @@ impl SessionList {
         for root in &mut self.coverage_roots {
             *root = session_path(root)?;
         }
-        for c in &mut self.claims {
+        for Object(c) in &mut self.claims {
             c.path = session_path(&c.path)?;
             c.holder = c.holder.trim().chars().take(500).collect();
             if c.holder.is_empty() {
@@ -204,13 +224,24 @@ pub(crate) const SESSION_HOLD: &str = "kept by its session manager";
 
 pub(crate) struct Claims(Vec<(String, Option<SessionList>)>);
 
+pub(crate) struct SessionHold {
+    pub reason: String,
+    pub stale: bool,
+}
+
+impl SessionHold {
+    fn new(why: String, stale: bool) -> Self {
+        Self { reason: format!("{}; {}", why.replace(char::is_control, " "), SESSION_HOLD), stale }
+    }
+}
+
 impl Claims {
     pub fn load(files: &[String]) -> Self {
         Self(files.iter().map(|file| {
             // Hooks, schedules and interactive commands can all have different working directories.
             let path = crate::util::expand(file);
             let list = if path.is_absolute() {
-                read_json::<SessionList>(&path).and_then(|(list, _)| list.validated())
+                read_json::<Object<SessionList>>(&path).and_then(|(Object(list), _)| list.validated())
             } else {
                 None
             };
@@ -218,7 +249,7 @@ impl Claims {
         }).collect())
     }
 
-    pub fn holds(&self, item: &Item, cat: &crate::catalog::Catalog) -> Option<String> {
+    pub fn holds(&self, item: &Item, cat: &crate::catalog::Catalog) -> Option<SessionHold> {
         if self.0.is_empty() || item.action.kind == ActionKind::None || !Path::new(&item.path).is_absolute() {
             return None;
         }
@@ -226,10 +257,10 @@ impl Claims {
         // that owns a folder can erase a checkout just as a delete can.
         let worktree = item.action.kind == ActionKind::WorktreeRemove || item.rule == "git.worktrees"
             || cat.rule(&item.rule).is_some_and(|r| r.provider.as_deref() == Some("git-worktrees"));
-        self.holds_path(Path::new(&item.path), worktree).map(|why| format!("{}; {}", why, SESSION_HOLD))
+        self.holds_path(Path::new(&item.path), worktree)
     }
 
-    fn holds_path(&self, path: &Path, worktree: bool) -> Option<String> {
+    fn holds_path(&self, path: &Path, worktree: bool) -> Option<SessionHold> {
         let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
         let overlaps = |p: &Path| p.starts_with(&path) || path.starts_with(p);
         let now = crate::util::now();
@@ -239,17 +270,17 @@ impl Claims {
                 uncertain = Some(format!("could not read session list {} (relative path, missing, a symlink, over 64 KiB or invalid format), keeping possible checkouts", file));
                 continue;
             };
-            let claim = list.claims.iter().find(|c| overlaps(&c.path));
+            let claim = list.claims.iter().find(|Object(c)| overlaps(&c.path));
             if list.expires <= now {
                 if claim.is_some() || list.coverage_roots.iter().any(|r| overlaps(r)) {
                     let reason = format!("{} expired {}, keeping worktrees it covers", file, crate::util::age(list.expires.max(0)));
                     if claim.is_some() {
-                        return Some(reason);
+                        return Some(SessionHold::new(reason, true));
                     }
                     uncertain = Some(reason);
                 }
-            } else if let Some(c) = claim {
-                return Some(format!("held by {} ({})", c.holder, file));
+            } else if let Some(Object(c)) = claim {
+                return Some(SessionHold::new(format!("held by {} ({})", c.holder, file), false));
             }
         }
         // Only uncertain coverage needs a walk. A checkout may have appeared
@@ -258,7 +289,7 @@ impl Claims {
         if !worktree && (path.is_file() || matches!(git_below(&path), Ok(None))) {
             return None;
         }
-        Some(reason)
+        Some(SessionHold::new(reason, true))
     }
 }
 
@@ -487,11 +518,12 @@ fn git_below(dir: &Path) -> Result<Option<PathBuf>, String> {
             return Err(format!("more than {} folders to look through for a checkout", WALK_LIMIT));
         }
         let rd = std::fs::read_dir(&d).map_err(|e| format!("could not read {}: {}", d.display(), e))?;
-        for e in rd.flatten() {
-            if e.file_name() == ".git" {
+        for entry in rd {
+            let e = entry.map_err(|err| format!("could not read {}: {}", d.display(), err))?;
+            if e.file_name().to_string_lossy().eq_ignore_ascii_case(".git") {
                 return Ok(Some(e.path()));
             }
-            if e.file_type().is_ok_and(|t| t.is_dir()) {
+            if e.file_type().map_err(|err| format!("could not inspect {}: {}", e.path().display(), err))?.is_dir() {
                 stack.push(e.path());
             }
         }
@@ -593,10 +625,10 @@ mod tests {
         })).unwrap().validated())]);
         let live = claims(now + 3600);
         for path in ["/w", "/w/a", "/w/a/sub"] {
-            assert!(live.holds_path(Path::new(path), true).unwrap().contains("held by agent"));
+            assert!(live.holds_path(Path::new(path), true).unwrap().reason.contains("held by agent"));
         }
         assert!(live.holds_path(Path::new("/w/ab"), true).is_none());
-        assert!(claims(now).holds_path(Path::new("/w/ab"), true).unwrap().contains("expired"));
+        assert!(claims(now).holds_path(Path::new("/w/ab"), true).unwrap().reason.contains("expired"));
     }
 
     #[test]

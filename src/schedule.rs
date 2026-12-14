@@ -568,7 +568,7 @@ pub fn run(ctx: &Ctx, s: &Schedule, dry_run: bool) -> Result<RunRecord> {
     if !dry_run {
         crate::ops::forget_cleaned(ctx, &mut report, &res);
     }
-    let rec = RunRecord {
+    let mut rec = RunRecord {
         at: now(),
         status: if dry_run { "dry-run".into() } else { "ran".into() },
         freed_bytes: res.freed_bytes,
@@ -584,6 +584,9 @@ pub fn run(ctx: &Ctx, s: &Schedule, dry_run: bool) -> Result<RunRecord> {
             }
         }),
     };
+    if let Some(warning) = plan.session_warning {
+        rec.message = if rec.message.is_empty() { warning } else { format!("{}. {}", warning, rec.message) };
+    }
     Ok(rec)
 }
 

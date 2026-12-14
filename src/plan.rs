@@ -80,6 +80,8 @@ pub struct PlanResult {
     pub count: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_warning: Option<String>,
     pub items: Vec<Item>,
 }
 
@@ -106,11 +108,17 @@ impl Admission<'_> {
         Self { mode, ..Default::default() }
     }
     pub fn admits(&self, cat: &Catalog, i: &Item) -> bool {
-        self.admits_with_claims(cat, i, &Claims::load(&cat.claims))
+        self.admits_with_claims(cat, i, &Claims::load(&cat.claims), &mut None)
     }
-    fn admits_with_claims(&self, cat: &Catalog, i: &Item, claims: &Claims) -> bool {
-        crate::clean::admit_static(i, cat, self.mode, self.max_tier, self.allowed_roots).is_ok()
-            && claims.holds(i, cat).is_none()
+    fn admits_with_claims(&self, cat: &Catalog, i: &Item, claims: &Claims, warning: &mut Option<String>) -> bool {
+        if crate::clean::admit_static(i, cat, self.mode, self.max_tier, self.allowed_roots).is_err() {
+            return false;
+        }
+        let Some(hold) = claims.holds(i, cat) else { return true };
+        if hold.stale {
+            warning.get_or_insert(hold.reason);
+        }
+        false
     }
 }
 
@@ -132,10 +140,11 @@ pub fn default_target(plan: &Plan, report: &Report) -> Option<u64> {
 pub fn evaluate(plan: &Plan, report: &Report, filter: &Filter, target: Option<u64>, cat: &Catalog, adm: Admission) -> PlanResult {
     // A cached report may predate a session. Read each list once for this plan.
     let claims = Claims::load(&cat.claims);
+    let mut session_warning = None;
     let mut items: Vec<Item> = report
         .items
         .iter()
-        .filter(|i| eligible(plan, i) && filter.matches(i) && adm.admits_with_claims(cat, i, &claims))
+        .filter(|i| eligible(plan, i) && filter.matches(i) && adm.admits_with_claims(cat, i, &claims, &mut session_warning))
         .cloned()
         .collect();
     // A cached hold may have been released since the scan.
@@ -187,6 +196,7 @@ pub fn evaluate(plan: &Plan, report: &Report, filter: &Filter, target: Option<u6
         bytes: items.iter().map(|i| i.total_bytes).sum(),
         count: items.len(),
         target_bytes,
+        session_warning,
         items,
     }
 }

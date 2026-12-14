@@ -76,7 +76,22 @@ fn paused_sessions_keep_their_checkout_until_released() {
     // A confirmation or lock wait can outlive the list of configured managers.
     let dry = CleanOptions { dry_run: true, hot_minutes: 0, ..Default::default() };
     let changed = clean::clean(std::slice::from_ref(at(&old, &a)), &original.cat, &dry);
-    assert!(changed.results[0].reason.as_deref().unwrap().contains("session list was added"));
+    assert!(changed.results[0].reason.as_deref().unwrap().contains("held by review"));
+    let unrelated = clean::clean(std::slice::from_ref(at(&old, &b)), &original.cat, &dry);
+    assert_eq!(unrelated.cleaned, 1);
+
+    // A new manager between items must protect the next checkout.
+    let batch = [at(&old, &a).clone(), at(&old, &b).clone()];
+    fs::write(&config, settings).unwrap();
+    publish(json!([claim(&a), claim(&b)]));
+    let progress = |p: &clean::CleanProgress| {
+        if p.done == 1 && p.status == "working" {
+            cfg.save().unwrap();
+        }
+    };
+    let changed = clean::clean_with(&batch, &original.cat, &dry, Some(&progress));
+    assert_eq!((changed.cleaned, changed.skipped), (1, 1), "manager added between items");
+    publish(json!([claim(&a)]));
     let held = scan(&ctx);
     let first = at(&held, &a);
     assert_eq!(first.tier, Tier::Cold);
@@ -119,6 +134,15 @@ fn paused_sessions_keep_their_checkout_until_released() {
     assert!(planned(&ctx, &old, &a, RiskLevel::Danger));
     assert!(!planned(&ctx, &old, &c, RiskLevel::Danger));
 
+    let stale_plan = ops::make_plan(&ctx, &old, "stale", None, &Default::default(), Admission::default()).unwrap();
+    assert!(stale_plan.session_warning.unwrap().contains("expired"));
+    let only_a = poo::plan::Filter { project: Some(a.to_string_lossy().into()), ..Default::default() };
+    assert!(ops::make_plan(&ctx, &old, "stale", None, &only_a, Admission::default()).unwrap().session_warning.is_none());
+    ctx.cfg.roots = vec![dev.to_string_lossy().into()];
+    let nightly = poo::schedule::presets().remove(0).2;
+    let record = poo::schedule::run(&ctx, &nightly, true).unwrap();
+    assert!(record.message.contains("expired"), "{}", record.message);
+
     ctx.cfg.hooks.remove_landed_worktrees = true;
     ctx.cfg.hooks.notify = false;
     ctx.cfg.save().unwrap();
@@ -134,6 +158,13 @@ fn paused_sessions_keep_their_checkout_until_released() {
     ] {
         fs::write(&file, doc).unwrap();
         assert!(!planned(&ctx, &old, &b, RiskLevel::Danger));
+    }
+    for (case, doc) in [
+        ("positional list", json!([expires, [dev], []])),
+        ("positional claim", json!({"expires": expires, "coverage_roots": [], "claims": [[a, "review"]]})),
+    ] {
+        fs::write(&file, doc.to_string()).unwrap();
+        assert!(!planned(&ctx, &old, &b, RiskLevel::Danger), "{case}");
     }
     for doc in [
         json!({"expires": expires, "coverage_roots": []}),
@@ -197,6 +228,9 @@ fn paused_sessions_keep_their_checkout_until_released() {
     assert!(!Admission::mode(RiskLevel::Danger).admits(&ctx.cat, artifact));
     fs::write(&file, json!({"expires": 1, "coverage_roots": [dev], "claims": []}).to_string()).unwrap();
     assert!(Admission::mode(RiskLevel::Danger).admits(&ctx.cat, artifact));
+    fs::write(target.join("debug/.GIT"), "gitdir: ../missing").unwrap();
+    assert!(!Admission::mode(RiskLevel::Danger).admits(&ctx.cat, artifact), "mixed case Git marker");
+    fs::remove_file(target.join("debug/.GIT")).unwrap();
     run(&["worktree", "add", "-q", "--detach", "../crate/target/checkout"]);
     assert!(!Admission::mode(RiskLevel::Danger).admits(&ctx.cat, artifact));
     fs::remove_file(&file).unwrap();
