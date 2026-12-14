@@ -179,11 +179,29 @@ tags = ["swift", "build-output"]
 stacks = ["swift"]
 names = [".build"]
 parent_any = ["Package.swift"]
+params.artifacts_below = 1
 cost = "rebuild"
 rebuild = "swift build / swift test"
 warm_days = 14
-description = "SwiftPM build output. Every package you `swift test` in builds its own copy of shared dependencies."
+description = "SwiftPM build data and downloaded dependencies. Compiler output is listed separately; checkouts, repositories, package state and build files stay here."
 recommend = "Large monorepos with many local packages pay this per package and per worktree."
+
+[[rule]]
+id = "swift.build-output"
+name = "SwiftPM compiler output"
+bucket = "build"
+group = "Swift"
+kind = "artifact"
+tags = ["swift", "build-output"]
+stacks = ["swift"]
+names = ["out", "index-build", "*-*-*"]
+path_contains = ["/.build/"]
+children_any = ["Products", "Intermediates.noindex", "debug", "release", "*-*-*"]
+params.swiftpm_output = true
+cost = "rebuild"
+rebuild = "swift build / swift test (no download needed)"
+warm_days = 14
+description = "SwiftPM compiler output. Downloaded checkouts and package state stay in place."
 
 [[rule]]
 id = "swift.swiftpm-cache"

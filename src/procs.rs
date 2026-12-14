@@ -161,7 +161,7 @@ pub fn is_leaf(tool: &str) -> bool {
 
 const CARGO_PIN: &[&str] = &["rust.target", "rust.target-custom"];
 const DERIVED_DATA_PIN: &[&str] = &["xcode.custom-derived-data", "xcode.derived-data"];
-const SWIFTPM_PIN: &[&str] = &["swift.build"];
+const SWIFTPM_PIN: &[&str] = &["swift.build", "swift.build-output"];
 
 /// Per tool, the flags that say where it writes, and what that covers. `-o` names every
 /// output of a compiler but means something else to make or uv; `-derivedDataPath` says

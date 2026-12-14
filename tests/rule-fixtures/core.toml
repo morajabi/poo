@@ -231,3 +231,20 @@ parent = ["Makefile"]
 children = ["bin", "obj"]
 matches = false
 note = "no hint, no match"
+
+[[fixture]]
+rule = "swift.build-output"
+name = "out"
+path = "/x/project/.build/out"
+parent = ["Package.swift"]
+children = ["Products"]
+matches = true
+note = "Package.swift represents the package manifest above .build"
+
+[[fixture]]
+rule = "swift.build-output"
+name = "out"
+path = "/x/project/.build/out"
+children = ["Products"]
+matches = false
+note = "no package manifest"

@@ -183,11 +183,32 @@ pub fn evaluate(plan: &Plan, report: &Report, filter: &Filter, target: Option<u6
 /// What cleaning all of these frees, counting nested items once: an item inside another
 /// listed item (a build folder in a listed worktree) is already in that item's total_bytes.
 pub fn freed_total(items: &[&Item]) -> u64 {
-    let paths: std::collections::HashSet<&str> = items.iter().map(|i| i.path.as_str()).collect();
+    let by_path: std::collections::HashMap<&std::path::Path, &Item> = items
+        .iter()
+        .map(|i| (std::path::Path::new(&i.path), *i))
+        .collect();
     items
         .iter()
-        .filter(|i| !std::path::Path::new(&i.path).ancestors().skip(1).any(|a| a.to_str().is_some_and(|a| paths.contains(a))))
-        .map(|i| i.total_bytes)
+        .filter(|item| {
+            let path = std::path::Path::new(&item.path);
+            !path
+                .ancestors()
+                .skip(1)
+                .filter_map(|p| by_path.get(p))
+                .any(|ancestor| {
+                    !ancestor
+                        .meta
+                        .get("inner")
+                        .and_then(|v| v.as_array())
+                        .is_some_and(|inner| {
+                            inner
+                                .iter()
+                                .filter_map(|v| v.as_str())
+                                .any(|kept| path.starts_with(kept))
+                        })
+                })
+        })
+        .map(|item| item.total_bytes)
         .sum()
 }
 

@@ -457,3 +457,18 @@ fn plans_keep_only_what_clean_admits() {
     assert_eq!(freed_total(&all), 115);
     std::fs::remove_dir_all(&base).unwrap();
 }
+
+#[test]
+fn freed_total_respects_kept_subtrees() {
+    let mut a = item("/a", ActionKind::Delete);
+    let mut b = item("/a/b", ActionKind::Delete);
+    let mut c = item("/a/b/c", ActionKind::Delete);
+    a.total_bytes = 10; b.total_bytes = 20; c.total_bytes = 30;
+    a.meta.insert("inner".into(), serde_json::json!(["/a/b"]));
+    b.meta.insert("inner".into(), serde_json::json!(["/a/b/c"]));
+    assert_eq!(poo::plan::freed_total(&[&a, &b, &c]), 60);
+    b.meta.remove("inner");
+    assert_eq!(poo::plan::freed_total(&[&a, &b, &c]), 30);
+    a.meta.remove("inner");
+    assert_eq!(poo::plan::freed_total(&[&a, &b]), 10);
+}

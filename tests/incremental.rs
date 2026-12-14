@@ -54,6 +54,7 @@ impl Env {
             .env("HOME", self.dir.join("home"))
             .env("TMPDIR", self.dir.join("tmp"))
             .env("POO_HOME", self.dir.join("poo"))
+            .env("POO_ISOLATED", "1")
             .env("POO_TRACE", "1")
             .env("NO_COLOR", "1")
             .env_remove("XDG_CONFIG_HOME")
@@ -371,4 +372,35 @@ fn a_child_that_stops_being_an_item_counts_in_its_parent_again() {
     assert!(was_incremental, "the second scan replays the journal");
     assert_eq!(inc, 5, "the parent counts the folder again");
     assert_eq!(mb(&env, true).0, 5, "full scans agree");
+}
+
+#[test]
+fn swiftpm_nested_output_updates() {
+    let env = Env::new("swiftpm-output");
+    let package = env.root().join("Kit");
+    let build = package.join(".build");
+    std::fs::create_dir_all(&build).unwrap();
+    std::fs::write(package.join("Package.swift"), "// package").unwrap();
+    write_mb(&build.join("out/Products/debug"), 2);
+    std::fs::create_dir_all(build.join("arm64-apple-macosx/debug")).unwrap();
+    std::fs::write(build.join("arm64-apple-macosx/debug/tiny"), "x").unwrap();
+    let _ = env.items(true);
+    write_mb(&build.join("out/Products/debug"), 3);
+    settle();
+    let (incremental, used_index) = env.items(false);
+    assert!(used_index);
+    assert_eq!(incremental, env.items(true).0);
+    std::fs::write(package.join("source.swift"), "// source").unwrap();
+    settle();
+    let (incremental, used_index) = env.items(false);
+    assert!(used_index);
+    assert_eq!(incremental, env.items(true).0);
+    write_mb(&build.join("index-build/arm64-apple-macosx/bin"), 2);
+    settle();
+    let (incremental, _) = env.items(false);
+    assert_eq!(incremental, env.items(true).0);
+    std::fs::remove_file(package.join("Package.swift")).unwrap();
+    settle();
+    let (incremental, _) = env.items(false);
+    assert_eq!(incremental, env.items(true).0);
 }

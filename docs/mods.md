@@ -97,11 +97,11 @@ action = "delete"          # delete | trash | command
   location outside your home folder.
   An exact path in one rule beats the same path produced by another rule's `each`, and a
   path claimed by a more specific rule is subtracted from its parent's size.
-  `params.artifacts_below = 3` on an `each` rule looks up to that many levels below each
-  child for folders an artifact rule recognises (DerivedData a tool keeps per worktree in
+  `params.artifacts_below = 3` on an `each` or artifact rule looks up to that many levels below
+  each matched folder for folders an artifact rule recognises (DerivedData a tool keeps per worktree in
   `~/.cache/<tool>`): each becomes its own item, with its own tier and running-build check,
-  and the child keeps the rest. A child that is itself an artifact takes that rule. Checkouts
-  are not searched.
+  and the matched folder keeps the rest. An `each` child that is itself an artifact takes that rule.
+  Checkouts are not searched.
 - `provider` asks a provider for items. Built-in providers: `git-worktrees`,
   `git-ignored`, `xcode-derived-data`, `simulator-devices`, `simulator-runtimes`,
   `docker`, `homebrew`, `versions`, `exec`. Providers take parameters under `params`.

@@ -284,15 +284,34 @@ pub fn read_fixtures(dir: &Path) -> Result<Vec<(String, Fixture)>> {
 pub fn fixture_matches(rule: &Rule, fx: &Fixture) -> bool {
     if !fx.files.is_empty() {
         // Content checks read real files: build the folder in a temp dir.
-        let base = std::env::temp_dir().join(format!("poo-fixture-{}-{}", std::process::id(), crate::util::short_hash(&format!("{:?}", fx))));
+        let base = std::env::temp_dir().join(format!(
+            "poo-fixture-{}-{}",
+            std::process::id(),
+            crate::util::short_hash(&format!("{:?}", fx))
+        ));
         let dir = base.join(&fx.name);
         let ok = std::fs::create_dir_all(&dir).is_ok()
-            && fx.files.iter().all(|(n, t)| std::fs::write(dir.join(n), t).is_ok())
+            && fx
+                .files
+                .iter()
+                .all(|(n, t)| std::fs::write(dir.join(n), t).is_ok())
             && rule.matches_artifact(&fx.name, &dir, &fx.parent, &fx.children);
         let _ = std::fs::remove_dir_all(&base);
         return ok;
     }
-    let path = fx.path.clone().unwrap_or_else(|| format!("/x/project/{}", fx.name));
+    let path = fx
+        .path
+        .clone()
+        .unwrap_or_else(|| format!("/x/project/{}", fx.name));
+    if rule.params.get("swiftpm_output").and_then(|v| v.as_bool()) == Some(true) {
+        return rule.matches_artifact_with_context(
+            &fx.name,
+            Path::new(&path),
+            &fx.parent,
+            &fx.children,
+            fx.parent.iter().any(|n| n == "Package.swift"),
+        );
+    }
     rule.matches_artifact(&fx.name, Path::new(&path), &fx.parent, &fx.children)
 }
 

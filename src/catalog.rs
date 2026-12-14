@@ -154,7 +154,38 @@ impl Rule {
     }
 
     /// Whether a directory found while walking matches this artifact rule.
-    pub fn matches_artifact(&self, name: &str, path: &Path, parent: &[String], children: &[String]) -> bool {
+    pub fn matches_artifact(
+        &self,
+        name: &str,
+        path: &Path,
+        parent: &[String],
+        children: &[String],
+    ) -> bool {
+        let package = self.params.get("swiftpm_output").and_then(|v| v.as_bool()) == Some(true) && path
+            .parent()
+            .filter(|p| p.file_name().is_some_and(|n| n == ".build")
+                && std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink()))
+            .and_then(Path::parent)
+            .is_some_and(|p| p.join("Package.swift").is_file());
+        self.matches_artifact_with_context(name, path, parent, children, package)
+    }
+
+    pub(crate) fn matches_artifact_with_context(
+        &self,
+        name: &str,
+        path: &Path,
+        parent: &[String],
+        children: &[String],
+        swift_package: bool,
+    ) -> bool {
+        if self.params.get("swiftpm_output").and_then(|v| v.as_bool()) == Some(true)
+            && !(swift_package
+                && path
+                    .parent()
+                    .is_some_and(|p| p.file_name().is_some_and(|n| n == ".build")))
+        {
+            return false;
+        }
         if self.kind != RuleKind::Artifact || !self.names.matches(name) {
             return false;
         }
@@ -177,7 +208,9 @@ impl Rule {
             return false;
         }
         let p = path.to_string_lossy();
-        if !self.path_contains.is_empty() && !self.path_contains.iter().any(|s| p.contains(s.as_str())) {
+        if !self.path_contains.is_empty()
+            && !self.path_contains.iter().any(|s| p.contains(s.as_str()))
+        {
             return false;
         }
         if self.path_excludes.iter().any(|s| p.contains(s.as_str())) {

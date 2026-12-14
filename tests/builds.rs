@@ -167,3 +167,12 @@ enabled = false
     let make = proc_("make", "/r", &["make"]);
     assert!(touches(&cat, &make, "/r/target", "rust.target"));
 }
+
+#[test]
+fn swiftpm_build_pins_compiler_output() {
+    let cat = catalog::load(&Config::default());
+    let build = proc_("swift-build", "/r/Kit", &["swift-build"]);
+    let elsewhere = proc_("swift-build", "/r/Kit", &["swift-build", "--scratch-path", "/r/other"]);
+    assert!(touches(&cat, &build, "/r/Kit/.build/out", "swift.build-output"));
+    assert!(!touches(&cat, &elsewhere, "/r/Kit/.build/out", "swift.build-output"));
+}
