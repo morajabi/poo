@@ -586,6 +586,150 @@ pub fn list() -> Vec<Proc> {
     try_list().unwrap_or_default()
 }
 
+/// A file descriptor held by another process inside a protected root.
+#[derive(Debug)]
+pub struct OpenFile {
+    pub pid: i32,
+    pub name: String,
+    pub path: PathBuf,
+}
+
+fn check_deadline(deadline: std::time::Instant) -> Result<(), String> {
+    if std::time::Instant::now() >= deadline { Err("timed out".into()) } else { Ok(()) }
+}
+
+/// Check live file descriptors, including processes whose working directory is unreadable.
+pub fn open_inside(roots: &[PathBuf], timeout: std::time::Duration) -> Result<Option<OpenFile>, String> {
+    let deadline = std::time::Instant::now() + timeout;
+    check_deadline(deadline)?;
+    // Our own descriptors must be readable: otherwise permission restrictions could hide all holders.
+    fd_paths(std::process::id() as i32, deadline, true)?;
+    for pid in open_pids(deadline)? {
+        check_deadline(deadline)?;
+        if pid <= 0 || pid == std::process::id() as i32 { continue; }
+        for path in fd_paths(pid, deadline, false)? {
+            check_deadline(deadline)?;
+            if roots.iter().any(|root| path.starts_with(root)) {
+                return Ok(Some(OpenFile { pid, name: process_name(pid), path }));
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn ignorable_fd_error(e: &std::io::Error) -> bool {
+    matches!(e.raw_os_error(), Some(libc::ESRCH | libc::ENOENT | libc::EBADF | libc::EPERM | libc::EACCES))
+}
+
+#[cfg(target_os = "macos")]
+fn open_pids(deadline: std::time::Instant) -> Result<Vec<i32>, String> {
+    check_deadline(deadline)?;
+    let n = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+    if n <= 0 { return Err(format!("cannot list processes: {}", std::io::Error::last_os_error())); }
+    let mut capacity = (n as usize).saturating_add(64);
+    loop {
+        check_deadline(deadline)?;
+        if capacity > 1_048_576 { return Err("process list remained truncated".into()); }
+        let mut pids = vec![0i32; capacity];
+        let n = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), (capacity * std::mem::size_of::<i32>()) as i32) };
+        if n <= 0 { return Err(format!("cannot list processes: {}", std::io::Error::last_os_error())); }
+        if (n as usize) < capacity { pids.truncate(n as usize); return Ok(pids); }
+        capacity *= 2;
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn fd_paths(pid: i32, deadline: std::time::Instant, own: bool) -> Result<Vec<PathBuf>, String> {
+    use std::os::unix::ffi::OsStrExt;
+    const PROC_PIDFDVNODEPATHINFO: i32 = 2;
+    const PATH_OFFSET: usize = 24 + 152;
+    const PATH_MAX: usize = 1024;
+    let fail = |e: std::io::Error| -> Result<Vec<PathBuf>, String> {
+        if !own && ignorable_fd_error(&e) { Ok(vec![]) } else { Err(format!("cannot list files for pid {pid}: {e}")) }
+    };
+    check_deadline(deadline)?;
+    let size = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
+    if size <= 0 { return fail(std::io::Error::last_os_error()); }
+    let unit = std::mem::size_of::<libc::proc_fdinfo>();
+    let mut capacity = (size as usize / unit).saturating_add(32);
+    let fds = loop {
+        check_deadline(deadline)?;
+        if capacity > 1_048_576 { return Err(format!("file list for pid {pid} remained truncated")); }
+        let mut fds: Vec<libc::proc_fdinfo> = (0..capacity).map(|_| unsafe { std::mem::zeroed() }).collect();
+        let n = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, fds.as_mut_ptr().cast(), (capacity * unit) as i32) };
+        if n <= 0 { return fail(std::io::Error::last_os_error()); }
+        if (n as usize) < capacity * unit {
+            if n as usize % unit != 0 { return Err(format!("invalid file list for pid {pid}")); }
+            fds.truncate(n as usize / unit);
+            break fds;
+        }
+        capacity *= 2;
+    };
+    let mut paths = vec![];
+    for fd in fds {
+        check_deadline(deadline)?;
+        if fd.proc_fdtype != libc::PROX_FDTYPE_VNODE as u32 { continue; }
+        let mut buf = [0u8; PATH_OFFSET + PATH_MAX];
+        let n = unsafe { libc::proc_pidfdinfo(pid, fd.proc_fd, PROC_PIDFDVNODEPATHINFO, buf.as_mut_ptr().cast(), buf.len() as i32) };
+        if n <= 0 {
+            let e = std::io::Error::last_os_error();
+            if ignorable_fd_error(&e) && !own { continue; }
+            // Even our descriptors can close while the list is being read.
+            if matches!(e.raw_os_error(), Some(libc::EBADF | libc::ENOENT | libc::ESRCH)) { continue; }
+            return Err(format!("cannot inspect fd {} of pid {pid}: {e}", fd.proc_fd));
+        }
+        if (n as usize) < buf.len() { return Err(format!("short vnode path for pid {pid} fd {}", fd.proc_fd)); }
+        let bytes = &buf[PATH_OFFSET..];
+        let end = bytes.iter().position(|b| *b == 0).ok_or_else(|| format!("unterminated vnode path for pid {pid}"))?;
+        if end > 0 { paths.push(PathBuf::from(std::ffi::OsStr::from_bytes(&bytes[..end]))); }
+    }
+    Ok(paths)
+}
+
+#[cfg(target_os = "macos")]
+fn process_name(pid: i32) -> String {
+    let mut buf = [0u8; 256];
+    let n = unsafe { libc::proc_name(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
+    if n > 0 { String::from_utf8_lossy(&buf[..n as usize]).into_owned() } else { "process".into() }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn open_pids(deadline: std::time::Instant) -> Result<Vec<i32>, String> {
+    let mut pids = vec![];
+    for entry in std::fs::read_dir("/proc").map_err(|e| format!("cannot list processes: {e}"))? {
+        check_deadline(deadline)?;
+        let entry = entry.map_err(|e| format!("cannot list processes: {e}"))?;
+        if let Ok(pid) = entry.file_name().to_string_lossy().parse() { pids.push(pid); }
+    }
+    Ok(pids)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn fd_paths(pid: i32, deadline: std::time::Instant, own: bool) -> Result<Vec<PathBuf>, String> {
+    let dir = format!("/proc/{pid}/fd");
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(e) if !own && ignorable_fd_error(&e) => return Ok(vec![]),
+        Err(e) => return Err(format!("cannot list files for pid {pid}: {e}")),
+    };
+    let mut paths = vec![];
+    for entry in entries {
+        check_deadline(deadline)?;
+        let entry = entry.map_err(|e| format!("cannot list files for pid {pid}: {e}"))?;
+        match std::fs::read_link(entry.path()) {
+            Ok(path) => paths.push(path),
+            Err(e) if ignorable_fd_error(&e) => continue,
+            Err(e) => return Err(format!("cannot inspect fd of pid {pid}: {e}")),
+        }
+    }
+    Ok(paths)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn process_name(pid: i32) -> String {
+    std::fs::read_to_string(format!("/proc/{pid}/comm")).map(|s| s.trim().to_string()).unwrap_or_else(|_| "process".into())
+}
+
 /// Whether to read a process's arguments: build tools and interpreters that may run one.
 fn wants_args(name: &str) -> bool {
     is_build_tool(&native_tool(name), &[]) || is_interpreter(name)
@@ -740,6 +884,40 @@ pub fn presence_inside(procs: &[Proc], path: &std::path::Path) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn open_files_are_scoped_and_ignore_own_process_and_exited_pids() {
+        use std::process::{Command, Stdio};
+        use std::time::{Duration, Instant};
+        let base = std::env::temp_dir().join(format!("poo-fds-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("root");
+        let sibling = base.join("root-2");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&sibling).unwrap();
+        let root = std::fs::canonicalize(root).unwrap();
+        let sibling = std::fs::canonicalize(sibling).unwrap();
+        std::fs::write(root.join("a"), "a").unwrap();
+        std::fs::write(sibling.join("b"), "b").unwrap();
+        let own = std::fs::File::open(root.join("a")).unwrap();
+        assert!(open_inside(&[root.clone()], Duration::from_secs(10)).unwrap().is_none());
+        assert_eq!(open_inside(&[root.clone()], Duration::ZERO).unwrap_err(), "timed out");
+        struct ChildGuard(std::process::Child);
+        impl Drop for ChildGuard {
+            fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); }
+        }
+        let mut child = ChildGuard(Command::new("sleep").arg("60").stdin(Stdio::from(std::fs::File::open(sibling.join("b")).unwrap())).spawn().unwrap());
+        assert!(open_inside(&[root.clone()], Duration::from_secs(10)).unwrap().is_none());
+        let found = open_inside(&[sibling], Duration::from_secs(10)).unwrap().unwrap();
+        assert_eq!(found.pid, child.0.id() as i32);
+        assert_eq!(found.path.file_name().unwrap(), "b");
+        let pid = child.0.id() as i32;
+        child.0.kill().unwrap();
+        child.0.wait().unwrap();
+        assert!(fd_paths(pid, Instant::now() + Duration::from_secs(10), false).unwrap().is_empty());
+        drop(own);
+        std::fs::remove_dir_all(base).unwrap();
+    }
 
     fn proc_(name: &str, cwd: &str, args: &[&str]) -> Proc {
         let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();

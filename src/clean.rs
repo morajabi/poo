@@ -819,6 +819,31 @@ fn unreachable_head(item: &Item) -> Result<Option<String>, String> {
     Ok((!git::reachable(Path::new(repo), &head)).then_some(head))
 }
 
+fn open_files_admit(item: &Item) -> Result<(), String> {
+    let wt = Path::new(&item.path);
+    let roots = std::fs::canonicalize(wt).and_then(|checkout| {
+        let gitdir = git::git_dir(wt).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "missing Git directory"))?;
+        Ok(vec![checkout, std::fs::canonicalize(gitdir)?])
+    });
+    let roots = match roots {
+        Ok(roots) => roots,
+        Err(e) => {
+            if item.repo.as_deref().is_some_and(|repo| registered_worktree(repo, wt).is_none()) {
+                return Err(format!("could not tell whether another process has files open here (no readable checkout or Git directory: {e}); git no longer lists this folder as a worktree of its repository; left it"));
+            }
+            return Err(format!("could not tell whether another process has files open here (no readable checkout or Git directory: {e}); skipped to be safe"));
+        }
+    };
+    match procs::open_inside(&roots, std::time::Duration::from_secs(10)) {
+        Ok(None) => Ok(()),
+        Ok(Some(file)) => {
+            let path = roots.iter().find_map(|r| file.path.strip_prefix(r).ok()).unwrap_or(&file.path);
+            Err(format!("{} (pid {}) has {} open; close it and retry", file.name, file.pid, path.display()))
+        }
+        Err(e) => Err(format!("could not tell whether another process has files open here ({e}); skipped to be safe")),
+    }
+}
+
 /// What a worktree holds now that removing it would lose for good, whatever the report said:
 /// checkouts inside it (a clone in vendor/, an agent's worktree, a submodule) go with it, and
 /// poo cannot stash or rescue their work. Refused below danger mode; warnings in it.
@@ -895,6 +920,7 @@ fn worktree_admit(item: &Item, cat: &Catalog, opts: &CleanOptions, procs_list: &
             warnings.push(format!("ignored-data: erases {}", e.trim_start_matches("holds ")));
         }
     }
+    open_files_admit(item)?;
     Ok(warnings)
 }
 
