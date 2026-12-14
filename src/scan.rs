@@ -1763,16 +1763,6 @@ fn build_report(
         if let Some(k) = tool_kept.get(raw.path.to_string_lossy().as_ref()) {
             tool_keeps(k, sized.bytes, now(), &mut tier, &mut reasons, &mut risks);
         }
-        // Apply holds after classification so active and protected checkouts keep their risks.
-        if raw.action == Some(ActionKind::WorktreeRemove) {
-            if let Some(why) = claims.holds(&raw.path) {
-                if matches!(tier, Tier::Junk | Tier::Cold | Tier::Idle | Tier::Warm) {
-                    tier = Tier::Review;
-                }
-                reasons.insert(0, why.clone());
-                risks.push(Risk::new("session-claim", RiskLevel::Force, why));
-            }
-        }
         // Removing a whole checkout is more disruptive than deleting its build output:
         // only cold (landed or long unused) worktrees go without --force.
         if raw.action == Some(ActionKind::WorktreeRemove) && !matches!(tier, Tier::Junk | Tier::Cold) {
@@ -1834,7 +1824,7 @@ fn build_report(
         if !matches!(action_kind, ActionKind::Delete | ActionKind::Trash) {
             raw.meta.remove("inner");
         }
-        items.push(Item {
+        let mut item = Item {
             id: crate::util::short_hash(&format!("{}|{}", rule.id, path_s)),
             path: path_s,
             name: raw.name.clone(),
@@ -1862,7 +1852,13 @@ fn build_report(
             meta: raw.meta,
             report_only,
             recommend,
-        });
+        };
+        // Only describe the hold. Plans and clean read it live, so a released
+        // checkout immediately gets its original tier and risks, even from cache.
+        if let Some(why) = claims.holds(&item, cat) {
+            item.reasons.insert(0, why);
+        }
+        items.push(item);
     }
     items.sort_by(|a, b| b.bytes.cmp(&a.bytes));
 

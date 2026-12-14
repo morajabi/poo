@@ -54,6 +54,7 @@ fn paused_sessions_keep_their_checkout_until_released() {
     });
     let planned = |ctx: &Ctx, r: &Report, p: &Path, mode| {
         let plan = ops::make_plan(ctx, r, "stale", None, &Default::default(), Admission::mode(mode)).unwrap();
+        assert!(!plan.items.iter().flat_map(|i| &i.reasons).any(|s| s.contains("held by review")));
         plan.items.iter().any(|i| Path::new(&i.path) == p)
     };
     let ctx = Ctx::load().unwrap();
@@ -73,9 +74,9 @@ fn paused_sessions_keep_their_checkout_until_released() {
     publish(json!([claim(&a)]));
     let held = scan(&ctx);
     let first = at(&held, &a);
-    assert_eq!(first.tier, Tier::Review);
-    assert!(first.reasons.iter().any(|s| s.contains("held by review")));
-    assert!(first.risks.iter().any(|r| r.tag == "session-claim"));
+    assert_eq!(first.tier, Tier::Cold);
+    assert!(first.reasons[0].contains("held by review"));
+    assert_eq!(first.risks, at(&old, &a).risks);
     assert_eq!(at(&held, &b).tier, Tier::Cold);
     for mode in [RiskLevel::Standard, RiskLevel::Force, RiskLevel::Danger] {
         assert!(!planned(&ctx, &held, &a, mode));
@@ -101,14 +102,15 @@ fn paused_sessions_keep_their_checkout_until_released() {
     assert!(at(&r, &a).risks.iter().any(|r| r.tag == "protected-project" && r.level == RiskLevel::Danger));
     assert_eq!(at(&r, &b).tier, Tier::Hot);
     for p in [&a, &b] {
-        assert!(at(&r, p).risks.iter().any(|r| r.tag == "session-claim"));
+        assert!(at(&r, p).reasons[0].contains("held by review"));
     }
     ctx.cfg.projects.clear();
     ctx.cfg.scan.hot_minutes = 0;
 
     fs::write(&file, json!({"expires": 1, "coverage_roots": [c], "claims": []}).to_string()).unwrap();
     let stale = scan(&ctx);
-    assert!(at(&stale, &c).reasons.iter().any(|s| s.contains("expired")));
+    assert!(at(&stale, &c).reasons[0].contains("expired"));
+    assert!(clean::admit(at(&stale, &c), &ctx.cat, &Default::default(), &[]).unwrap_err().contains("expired"));
     assert!(planned(&ctx, &old, &a, RiskLevel::Danger));
     assert!(!planned(&ctx, &old, &c, RiskLevel::Danger));
 
@@ -128,14 +130,47 @@ fn paused_sessions_keep_their_checkout_until_released() {
     }
     publish(json!([]));
     assert_eq!(at(&scan(&ctx), &a).tier, Tier::Cold);
-    assert!(planned(&ctx, &old, &a, RiskLevel::Standard));
+    assert!(planned(&ctx, &held, &a, RiskLevel::Standard));
+    let released = CleanOptions::from_config(&ctx.cfg, RiskLevel::Standard, true, "cli");
+    clean::admit(first, &ctx.cat, &released, &[]).unwrap();
+
+    // Even a valid list in the current directory must not release worktrees.
+    let cwd = std::env::current_dir().unwrap();
+    std::env::set_current_dir(file.parent().unwrap()).unwrap();
+    ctx.cat.claims = vec!["sessions.json".into()];
+    assert!(!planned(&ctx, &old, &a, RiskLevel::Danger));
+    std::env::set_current_dir(cwd).unwrap();
+
     fs::write(repo.join(".git/worktrees/a/poo.json"), r#"{"status":"keep"}"#).unwrap();
     ctx.cfg.hints.enabled = true;
     ctx.cat = poo::catalog::load(&ctx.cfg);
     let r = scan(&ctx);
     assert_eq!(at(&r, &a).tier, Tier::Review);
     assert!(at(&r, &a).reasons.iter().any(|s| s.contains("asks to keep this checkout")));
-    assert!(!at(&r, &a).risks.iter().any(|r| r.tag == "kept-by-hint" || r.tag == "session-claim"));
+    assert!(!at(&r, &a).risks.iter().any(|r| r.tag == "kept-by-hint"));
+
+    // An orphan uses Delete, and a parent artifact can hide a nested worktree.
+    let orphan = dev.join("orphan");
+    let target = dev.join("crate/target");
+    fs::create_dir(&orphan).unwrap();
+    fs::write(orphan.join(".git"), format!("gitdir: {}/gone\n", dev.display())).unwrap();
+    fs::create_dir_all(target.join("debug")).unwrap();
+    fs::write(dev.join("crate/Cargo.toml"), "[package]").unwrap();
+    fs::write(target.join("debug/artifact"), "test").unwrap();
+    ctx.cfg.scan.min_item_bytes = 1;
+    publish(json!([claim(&orphan), claim(&target.join("checkout"))]));
+    let r = scan(&ctx);
+    let danger = CleanOptions { mode: RiskLevel::Danger, hot_minutes: 0, ..Default::default() };
+    for p in [&orphan, &target] {
+        let i = at(&r, p);
+        assert_eq!(i.action.kind, ActionKind::Delete);
+        assert!(i.reasons[0].contains("held by review"));
+        assert!(!Admission::mode(RiskLevel::Danger).admits(&ctx.cat, i));
+        assert!(clean::admit(i, &ctx.cat, &danger, &[]).unwrap_err().contains("held by review"));
+    }
+    publish(json!([claim(&dev.join("crate"))]));
+    assert!(Admission::mode(RiskLevel::Danger).admits(&ctx.cat, at(&r, &target)));
+    publish(json!([]));
 
     // Force a late refusal without racing git: staging the ignored directory
     // makes the list unreadable. Removal must stop and undo that move.
@@ -143,10 +178,31 @@ fn paused_sessions_keep_their_checkout_until_released() {
     fs::create_dir(b.join("target")).unwrap();
     fs::copy(&file, &staged).unwrap();
     ctx.cat.claims = vec![staged.to_string_lossy().into()];
-    let opts = CleanOptions { mode: RiskLevel::Danger, hot_minutes: 0, ..Default::default() };
-    let result = clean::clean(std::slice::from_ref(at(&old, &b)), &ctx.cat, &opts);
+    run(&["worktree", "lock", "../b"]);
+    let locked = scan(&ctx);
+    assert!(at(&locked, &b).risks.iter().any(|r| r.tag == "locked"));
+    let result = clean::clean(std::slice::from_ref(at(&locked, &b)), &ctx.cat, &danger);
+    assert_eq!((result.skipped, result.failed), (1, 0), "{:?}", result.results);
     assert!(result.results[0].reason.as_deref().unwrap_or_default().contains("could not read session list"), "{:?}", result.results);
     assert!(b.join(".git").exists());
     assert_eq!(fs::read(&staged).unwrap(), fs::read(&file).unwrap());
+    assert!(git(&repo, &["worktree", "list", "--porcelain"], 20).unwrap().contains("locked"));
+
+    // Publish while git status reads an edit, after the ignored file backup.
+    // A resumed session must find the edit in place, not in a stash.
+    fs::write(repo.join(".git/info/exclude"), "local.cfg\n").unwrap();
+    fs::write(c.join("local.cfg"), "test").unwrap();
+    fs::write(repo.join(".git/info/attributes"), ".gitignore filter=session\n").unwrap();
+    fs::write(c.join(".gitignore"), "output/\n").unwrap();
+    fs::File::open(c.join(".gitignore")).unwrap().set_modified(std::time::UNIX_EPOCH).unwrap();
+    fs::write(poo.join("next.json"), json!({"expires": expires, "coverage_roots": [dev], "claims": [claim(&c)]}).to_string()).unwrap();
+    run(&["config", "filter.session.clean", r#"if test -s "$POO_HOME/state/backups/index.jsonl"; then cp "$POO_HOME/next.json" "$POO_HOME/config/sessions.json"; fi; cat"#]);
+    ctx.cat.claims = vec![file.to_string_lossy().into()];
+    let result = clean::clean(std::slice::from_ref(at(&old, &c)), &ctx.cat, &danger);
+    assert_eq!((result.skipped, result.failed), (1, 0), "{:?}", result.results);
+    assert!(result.results[0].reason.as_deref().unwrap_or_default().contains("held by review"), "{:?}", result.results);
+    assert_eq!(fs::read_to_string(c.join(".gitignore")).unwrap(), "output/\n");
+    assert!(git(&repo, &["stash", "list"], 20).unwrap().is_empty());
+    assert!(poo::backup::list().is_empty());
     fs::remove_dir_all(&base).unwrap();
 }

@@ -4,6 +4,7 @@
 use crate::catalog::Catalog;
 use crate::config::state_dir;
 use crate::fsutil::{names, read_entries};
+use crate::hints::SESSION_HOLD;
 use crate::model::{ActionKind, Item, RiskLevel, RuleKind, Tier};
 use crate::procs::{self, Proc};
 use crate::providers::git;
@@ -822,8 +823,8 @@ fn unreachable_head(item: &Item) -> Result<Option<String>, String> {
 /// A session can start or pause after a scan, and even after admission. No mode
 /// overrides a live hold. The list must release the checkout first.
 fn recheck_claim(item: &Item, cat: &Catalog) -> Result<(), String> {
-    if let Some(reason) = crate::hints::Claims::load(&cat.claims).holds(Path::new(&item.path)) {
-        return Err(format!("{}; kept by its session manager", reason));
+    if let Some(reason) = crate::hints::Claims::load(&cat.claims).holds(item, cat) {
+        return Err(reason);
     }
     Ok(())
 }
@@ -837,7 +838,6 @@ fn worktree_admit(item: &Item, cat: &Catalog, opts: &CleanOptions, procs_list: &
     // In use since the scan: an agent, editor or shell opened in it, or a commit, checkout
     // or rebase in the last scan.hot_minutes. Same level as the scan's risks.
     let wt = Path::new(&item.path);
-    recheck_claim(item, cat)?;
     let present = procs::presence_inside(procs_list, wt);
     if !present.is_empty() {
         let e = format!("{} is open here; cleaning costs it a rebuild", present.join(", "));
@@ -1023,6 +1023,7 @@ fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes:
             let note = format!("backed up {} to {} (backup {})", what.join(" and "), tilde(&dest), b.id);
             notes.push(note.clone());
             *made = Some((b.id.clone(), note));
+            recheck_claim(item, cat)?;
         }
     }
     let has = |tag: &str| item.risks.iter().any(|r| r.tag == tag);
@@ -1043,6 +1044,8 @@ fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes:
             ];
             args.extend(dirty.modified.iter().cloned());
             args.extend(dirty.untracked.iter().cloned());
+            // The session may have resumed while git was reading the worktree.
+            recheck_claim(item, cat)?;
             git_out(&item.path, &args)?;
             let again = git::dirty_state(wt, &artifacts).ok_or("could not read git status after stashing")?;
             if again.is_dirty() {
@@ -1099,15 +1102,17 @@ fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes:
             ));
         }
     }
-    if has("locked") {
-        let _ = git_out(&repo, &["worktree", "unlock", &registered]);
-    }
     // 4. Move ignored folders (node_modules, target, DerivedData) aside first, so git only
     // deletes the checked-in files one by one; if git refuses, they go back.
     let staged = stage_ignored(wt, ignored.as_deref());
     // 5. Remove. What is left is committed, stashed, ignored or known build output, so
     // --force only skips git's refusal over untracked build folders.
-    let removed = recheck_claim(item, cat).and_then(|_| git_out(&repo, &["worktree", "remove", "--force", &registered]));
+    let removed = recheck_claim(item, cat).and_then(|_| {
+        if has("locked") {
+            let _ = git_out(&repo, &["worktree", "unlock", &registered]);
+        }
+        git_out(&repo, &["worktree", "remove", "--force", &registered])
+    });
     if let Err(e) = removed {
         return match staged.map(|s| s.undo()) {
             Some(Err(stuck)) => Err(format!("{}; {}", e, stuck)),
@@ -1171,6 +1176,9 @@ fn stage_ignored(wt: &Path, listing: Option<&[u8]>) -> Option<crate::delete::Sta
 /// (owner commands re-measure their folder, snapshots the free space), otherwise None.
 fn perform(item: &Item, cat: &Catalog, opts: &CleanOptions, notes: &mut Vec<String>, erasing: &mut bool) -> Result<Option<u64>, String> {
     let p = Path::new(&item.path);
+    if matches!(item.action.kind, ActionKind::Delete | ActionKind::Trash) {
+        recheck_claim(item, cat)?;
+    }
     match item.action.kind {
         ActionKind::None => Err("this item has no clean action".into()),
         ActionKind::Delete | ActionKind::Trash if !inner_items(item).is_empty() => {
@@ -1362,6 +1370,7 @@ pub fn admit_static(item: &Item, cat: &Catalog, mode: RiskLevel, max_tier: Optio
 
 /// Why an item cannot be cleaned in this mode, or the warnings accepted to clean it.
 pub fn admit(item: &Item, cat: &Catalog, opts: &CleanOptions, procs_list: &[Proc]) -> Result<Vec<String>, String> {
+    recheck_claim(item, cat)?;
     // Snapshots are backups: never removed by a schedule or a hook, only when someone asks.
     let snapshot_cmd = item.action.command.as_ref().is_some_and(|c| c.iter().any(|a| a == "deletelocalsnapshots"));
     let report_only = item.report_only || cat.rule(&item.rule).is_some_and(|r| r.report_only);
@@ -1525,7 +1534,7 @@ pub fn clean_with(items: &[Item], cat: &Catalog, opts: &CleanOptions, progress: 
         };
         match admitted {
             Err(e) => {
-                if !opts.dry_run && (e.contains("could not tell") || procs_unknown) {
+                if !opts.dry_run && !e.ends_with(SESSION_HOLD) && (e.contains("could not tell") || procs_unknown) {
                     log_skip(item, &opts.actor, opts.mode, &e);
                     crate::telemetry::clean_skipped(item, &e, opts);
                 }
@@ -1577,13 +1586,17 @@ pub fn clean_with(items: &[Item], cat: &Catalog, opts: &CleanOptions, progress: 
                 }
                 log_history(item, &opts.actor, opts.mode, &notes, res.bytes);
             }
-            Err(e) if e == GONE => {
+            Err(e) if e == GONE || e.ends_with(SESSION_HOLD) => {
                 res.bytes = 0;
                 res.reason = Some(e);
             }
             Err(e) => {
                 log_failure(item, &opts.actor, opts.mode, &e);
-                crate::telemetry::clean_failed(item, &e, opts);
+                // A failed undo is still a failure, but the session name and
+                // list path in its original refusal must stay local.
+                if !e.contains(SESSION_HOLD) {
+                    crate::telemetry::clean_failed(item, &e, opts);
+                }
                 res.status = "failed".into();
                 res.reason = Some(e);
             }

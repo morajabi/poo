@@ -183,9 +183,9 @@ first (review), kept (protected).
 
 ## Hints
 
-Agents and scripts can tell poo what they made. A hint informs; it never decides alone.
-Build and checkout hints are off by default while they get more testing: turn them on with
-`poo config set hints.enabled true`. Off, poo reads none of them (`poo hint` still writes them).
+Agents and scripts can tell poo what they made. Enable build and checkout hints with
+`poo config set hints.enabled true`. They are off by default while they get more testing.
+`poo hint` still writes them. Session lists have a separate opt-in through `hints.claims`.
 On or off, nothing git tracks and no checkout anywhere below is ever deleted because a hint
 calls it build output: poo asks git and looks for `.git` on every scan and again right before
 cleaning, in every mode. poo re-checks what it can on every scan and again before cleaning. A hint that asks for more
@@ -199,7 +199,8 @@ an open agent or editor, uncommitted or unpushed work, `[safety]` and the floor 
 | `poo.json` in a checkout's git dir | the agent working there, its task's status, and untracked `outputs` |
 | a session list named in `hints.claims` | worktrees a session manager needs, even while the agent is away |
 
-Use `poo config add hints.claims /path/to/sessions.json` for each manager. This works even
+Use `poo config add hints.claims /path/to/sessions.json` for each manager. Use an absolute
+path or one starting with `~/`. A relative path keeps all worktrees. Session lists work even
 with `hints.enabled` off. Have the manager replace the file atomically before it expires.
 
 ```json
@@ -208,9 +209,12 @@ with `hints.enabled` off. Have the manager replace the file atomically before it
 
 All fields are required. Use integer Unix seconds for `expires`, absolute paths without
 `..` and a nonempty name for `holder`. A claim at, above or below a worktree keeps that
-checkout out of plans and cleanup in every mode. Build output inside it follows the usual
-rules. poo checks again before removal. After expiry, poo keeps the listed checkouts and
-every worktree under `coverage_roots`. A missing or invalid file, a symlink or a file over
+checkout out of plans and cleanup in every mode. This includes broken worktrees and
+deleting a parent folder that contains a claimed path. Build output inside the checkout
+follows the usual rules. A scan shows the hold alongside the usual tier. Plans and cleanup
+read the list again, so releasing a claim takes effect even with a cached report.
+After expiry, poo keeps the listed checkouts and worktrees at, above or below
+`coverage_roots`. A missing or invalid file, a symlink or a file over
 64 KiB keeps all worktrees because coverage is unknown. To release a checkout, drop its
 claim from a fresh list (use `"claims": []` to release all). The usual checks apply again.
 

@@ -110,7 +110,7 @@ impl Admission<'_> {
     }
     fn admits_with_claims(&self, cat: &Catalog, i: &Item, claims: &Claims) -> bool {
         crate::clean::admit_static(i, cat, self.mode, self.max_tier, self.allowed_roots).is_ok()
-            && (i.action.kind != ActionKind::WorktreeRemove || claims.holds(i.path.as_ref()).is_none())
+            && claims.holds(i, cat).is_none()
     }
 }
 
@@ -138,6 +138,10 @@ pub fn evaluate(plan: &Plan, report: &Report, filter: &Filter, target: Option<u6
         .filter(|i| eligible(plan, i) && filter.matches(i) && adm.admits_with_claims(cat, i, &claims))
         .cloned()
         .collect();
+    // A cached hold may have been released since the scan.
+    for item in &mut items {
+        item.reasons.retain(|s| !s.ends_with(crate::hints::SESSION_HOLD));
+    }
     let mut target_bytes = None;
     if plan.greedy {
         let t = target.or_else(|| default_target(plan, report)).unwrap_or(0);

@@ -20,7 +20,7 @@
 //! nothing git tracks and no checkout below is ever deleted because a hint called it build
 //! output (`deletable`, checked on every scan and again right before cleaning).
 
-use crate::model::Cost;
+use crate::model::{ActionKind, Cost, Item};
 use crate::procs::Proc;
 use serde::Serialize;
 use serde_json::Value;
@@ -181,29 +181,49 @@ impl SessionList {
     }
 }
 
+pub(crate) const SESSION_HOLD: &str = "kept by its session manager";
+
 pub(crate) struct Claims(Vec<(String, Option<SessionList>)>);
 
 impl Claims {
     pub fn load(files: &[String]) -> Self {
         Self(files.iter().map(|file| {
-            let list = read_json(&crate::util::expand(file)).and_then(|(v, _)| SessionList::parse(&v));
+            // Hooks, schedules and interactive commands can all have different working directories.
+            let path = crate::util::expand(file);
+            let list = if path.is_absolute() {
+                read_json(&path).and_then(|(v, _)| SessionList::parse(&v))
+            } else {
+                None
+            };
             (file.clone(), list)
         }).collect())
     }
 
-    pub fn holds(&self, wt: &Path) -> Option<String> {
-        if self.0.is_empty() {
+    pub fn holds(&self, item: &Item, cat: &crate::catalog::Catalog) -> Option<String> {
+        if self.0.is_empty() || !matches!(item.action.kind, ActionKind::WorktreeRemove | ActionKind::Delete | ActionKind::Trash) {
             return None;
         }
-        let wt = std::fs::canonicalize(wt).unwrap_or_else(|_| wt.to_owned());
+        // A broken .git link turns a worktree into a plain delete. Other folders
+        // can still contain a claimed checkout, but its own build output may go.
+        let worktree = item.action.kind == ActionKind::WorktreeRemove || item.rule == "git.worktrees"
+            || cat.rule(&item.rule).is_some_and(|r| r.provider.as_deref() == Some("git-worktrees"));
+        self.holds_path(Path::new(&item.path), worktree).map(|why| format!("{}; {}", why, SESSION_HOLD))
+    }
+
+    fn holds_path(&self, path: &Path, worktree: bool) -> Option<String> {
+        let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+        let overlaps = |p: &Path| p.starts_with(&path) || (worktree && path.starts_with(p));
         let now = crate::util::now();
         for (file, list) in &self.0 {
             let Some(list) = list else {
-                return Some(format!("could not read session list {} (missing, a symlink, over 64 KB or invalid format), keeping all worktrees", file));
+                if !worktree {
+                    continue;
+                }
+                return Some(format!("could not read session list {} (relative path, missing, a symlink, over 64 KiB or invalid format), keeping all worktrees", file));
             };
-            let claim = list.claims.iter().find(|(p, _)| wt.starts_with(p) || p.starts_with(&wt));
+            let claim = list.claims.iter().find(|(p, _)| overlaps(p));
             if list.expires <= now {
-                if claim.is_some() || list.roots.iter().any(|r| wt.starts_with(r)) {
+                if claim.is_some() || list.roots.iter().any(|r| overlaps(r)) {
                     return Some(format!("{} expired {}, keeping worktrees it covers", file, crate::util::age(list.expires.max(0))));
                 }
             } else if let Some((_, holder)) = claim {
@@ -545,10 +565,10 @@ mod tests {
         })))]);
         let live = claims(now + 3600);
         for path in ["/w", "/w/a", "/w/a/sub"] {
-            assert!(live.holds(Path::new(path)).unwrap().contains("held by agent"));
+            assert!(live.holds_path(Path::new(path), true).unwrap().contains("held by agent"));
         }
-        assert!(live.holds(Path::new("/w/ab")).is_none());
-        assert!(claims(now).holds(Path::new("/w/ab")).unwrap().contains("expired"));
+        assert!(live.holds_path(Path::new("/w/ab"), true).is_none());
+        assert!(claims(now).holds_path(Path::new("/w/ab"), true).unwrap().contains("expired"));
     }
 
     #[test]
