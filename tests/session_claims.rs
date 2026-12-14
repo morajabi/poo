@@ -39,7 +39,8 @@ fn paused_sessions_keep_their_checkout_until_released() {
     let run = |args: &[&str]| assert!(git(&repo, args, 20).is_some(), "git {:?}", args);
     run(&["init", "-q", "-b", "main"]);
     fs::write(repo.join(".gitignore"), "target/\n").unwrap();
-    run(&["add", ".gitignore"]);
+    fs::write(repo.join("Cargo.toml"), "[package]").unwrap();
+    run(&["add", ".gitignore", "Cargo.toml"]);
     run(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init"]);
     for name in ["a", "b", "c"] {
         run(&["worktree", "add", "-q", "-b", name, &format!("../{}", name)]);
@@ -79,6 +80,9 @@ fn paused_sessions_keep_their_checkout_until_released() {
     assert!(changed.results[0].reason.as_deref().unwrap().contains("held by review"));
     let unrelated = clean::clean(std::slice::from_ref(at(&old, &b)), &original.cat, &dry);
     assert_eq!(unrelated.cleaned, 1);
+    fs::write(&config, "[").unwrap();
+    assert_eq!(clean::clean(std::slice::from_ref(at(&old, &b)), &original.cat, &dry).cleaned, 1);
+    assert!(clean::admit(at(&old, &a), &ctx.cat, &dry, &[]).unwrap_err().contains("held by review"));
 
     // A new manager between items must protect the next checkout.
     let batch = [at(&old, &a).clone(), at(&old, &b).clone()];
@@ -136,6 +140,14 @@ fn paused_sessions_keep_their_checkout_until_released() {
 
     let stale_plan = ops::make_plan(&ctx, &old, "stale", None, &Default::default(), Admission::default()).unwrap();
     assert!(stale_plan.session_warning.unwrap().contains("expired"));
+    scan::save_report(&stale).unwrap();
+    let request = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "plan", "arguments": {"plan": "stale"}}});
+    let input = poo.join("request");
+    fs::write(&input, request.to_string()).unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_poo")).arg("mcp")
+        .env("POO_NO_UPDATE_CHECK", "1").stdin(fs::File::open(input).unwrap()).output().unwrap();
+    let reply: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(reply["result"]["structuredContent"]["session_warning"].as_str().unwrap().contains("expired"));
     let only_a = poo::plan::Filter { project: Some(a.to_string_lossy().into()), ..Default::default() };
     assert!(ops::make_plan(&ctx, &old, "stale", None, &only_a, Admission::default()).unwrap().session_warning.is_none());
     ctx.cfg.roots = vec![dev.to_string_lossy().into()];
@@ -143,14 +155,22 @@ fn paused_sessions_keep_their_checkout_until_released() {
     let record = poo::schedule::run(&ctx, &nightly, true).unwrap();
     assert!(record.message.contains("expired"), "{}", record.message);
 
+    let cache = c.join("target/debug/cache");
+    fs::create_dir_all(cache.parent().unwrap()).unwrap();
+    fs::write(&cache, "build").unwrap();
+    ctx.cfg.scan.min_item_bytes = 1;
     ctx.cfg.hooks.remove_landed_worktrees = true;
     ctx.cfg.hooks.notify = false;
     ctx.cfg.save().unwrap();
     poo::hooks::agent_done("codex", Some(c.to_string_lossy().into()), true).unwrap();
     assert!(c.join(".git").exists());
+    assert!(cache.is_file(), "expired list");
     assert!(fs::read_to_string(poo.join("state/hooks.log")).unwrap().contains("expired"));
 
     fs::remove_file(&file).unwrap();
+    poo::hooks::agent_done("codex", Some(c.to_string_lossy().into()), true).unwrap();
+    assert!(cache.is_file(), "missing list");
+    fs::remove_dir_all(c.join("target")).unwrap();
     assert!(!planned(&ctx, &old, &b, RiskLevel::Danger));
     for doc in [
         r#"{"expires":4000000000,"coverage_roots":[],"claims":[{"path":"/x","holder":"test"}],"claims":[]}"#,
@@ -224,6 +244,10 @@ fn paused_sessions_keep_their_checkout_until_released() {
     let mut command = artifact.clone();
     command.action = Action { kind: ActionKind::Command, command: Some(vec!["echo".into(), "{path}".into()]) };
     assert!(clean::admit(&command, &ctx.cat, &danger, &[]).unwrap_err().contains("held by review"));
+    publish(json!([]));
+    command.action.command = Some(vec!["/bin/sh".into(), "-c".into(), "echo kept by its session manager >&2; exit 1".into()]);
+    let result = clean::clean(&[command], &ctx.cat, &danger);
+    assert_eq!((result.failed, result.skipped), (1, 0), "{:?}", result.results);
     publish(json!([claim(&dev.join("crate"))]));
     assert!(!Admission::mode(RiskLevel::Danger).admits(&ctx.cat, artifact));
     fs::write(&file, json!({"expires": 1, "coverage_roots": [dev], "claims": []}).to_string()).unwrap();

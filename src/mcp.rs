@@ -298,6 +298,9 @@ fn call(ctx: &mut Ctx, name: &str, a: &Value) -> Result<Value> {
             let p = ops::make_plan(ctx, &r, &id, target, &filter, Admission::mode(mode))?;
             let mut v = json!({"plan": p.plan, "name": p.name, "bytes": p.bytes, "count": p.count, "target_bytes": p.target_bytes,
                       "items": lean(&p.items)});
+            if let Some(warning) = p.session_warning {
+                v["session_warning"] = json!(warning);
+            }
             approval_summary(ctx, &mut v, &p.items);
             if let Some(t) = target.filter(|t| p.bytes < *t) {
                 v["reached"] = json!(false);

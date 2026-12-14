@@ -409,7 +409,7 @@ pub fn agent_done(agent: &str, cwd: Option<String>, detached: bool) -> Result<()
     let res = clean::clean(&items, &ctx.cat, &opts);
     let label = wt.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     log(&format!("{} {}: freed {} ({} cleaned, {} skipped)", agent, tilde(&wt), bytes(res.freed_bytes), res.cleaned, res.skipped));
-    for reason in res.results.iter().filter_map(|r| r.reason.as_deref()).filter(|s| s.ends_with(crate::hints::SESSION_HOLD)) {
+    for reason in res.results.iter().filter(|r| r.status == "skipped").filter_map(|r| r.reason.as_deref()).filter(|s| s.ends_with(crate::hints::SESSION_HOLD)) {
         log(&format!("{} {}: {}", agent, tilde(&wt), reason).replace(char::is_control, " "));
     }
     if let Some(mut cached) = crate::scan::load_report() {

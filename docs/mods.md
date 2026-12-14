@@ -215,8 +215,9 @@ when a tool cleans its own folder. The scan shows the hold alongside the usual t
 
 After expiry, listed claims stay in force and poo also keeps worktrees under `coverage_roots`.
 A missing or invalid file, a symlink or a file over 64 KiB keeps all worktrees. In either
-case, poo checks affected folders for hidden checkouts and skips folders it cannot fully
-check. That extra walk can slow down large cleanups until the manager refreshes its list.
+case, poo keeps build output inside linked worktrees, checks affected folders for hidden
+checkouts and skips folders it cannot fully check. That extra walk can slow down large
+cleanups until the manager refreshes its list.
 To release a checkout, drop its claim from a fresh list (use `"claims": []` to release all).
 Plans and cleanup read the list again, so the usual checks apply even with a cached report.
 If a claim arrives during a stash, poo keeps the checkout and reports the stash and backup

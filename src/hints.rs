@@ -285,8 +285,16 @@ impl Claims {
         // Only uncertain coverage needs a walk. A checkout may have appeared
         // inside a build folder since the scan. An incomplete walk cannot clear it.
         let reason = uncertain?;
-        if !worktree && (path.is_file() || matches!(git_below(&path), Ok(None))) {
-            return None;
+        if !worktree {
+            // Build output inside a linked checkout needs the same hold as
+            // the checkout itself. A main repository has a .git directory.
+            let linked = path.ancestors().skip(1).any(|dir| match std::fs::symlink_metadata(dir.join(".git")) {
+                Ok(m) => !m.is_dir(),
+                Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+            });
+            if !linked && (path.is_file() || matches!(git_below(&path), Ok(None))) {
+                return None;
+            }
         }
         Some(SessionHold::new(reason, true))
     }

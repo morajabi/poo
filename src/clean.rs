@@ -833,8 +833,7 @@ fn recheck_claim(item: &Item, cat: &Catalog) -> Result<(), String> {
     }
     // Another manager can register even during a batch. Retain the original
     // sources too, so a config change cannot weaken a clean in progress.
-    let cfg = crate::config::Config::load().map_err(|_| format!("could not refresh session lists from config; {}", SESSION_HOLD))?;
-    let mut files = cfg.hints.claims;
+    let mut files = crate::config::Config::load().map(|cfg| cfg.hints.claims).unwrap_or_default();
     for file in &cat.claims {
         if !files.contains(file) {
             files.push(file.clone());
@@ -925,9 +924,31 @@ fn worktree_admit(item: &Item, cat: &Catalog, opts: &CleanOptions, procs_list: &
     Ok(warnings)
 }
 
+// An owner's stderr can contain any text, including a session hold reason.
+enum ActionError {
+    Held(String),
+    Failed(String),
+}
+
+impl ActionError {
+    fn message(&self) -> &str {
+        match self {
+            Self::Held(s) | Self::Failed(s) => s,
+        }
+    }
+}
+
+impl From<String> for ActionError {
+    fn from(s: String) -> Self { Self::Failed(s) }
+}
+
+impl From<&str> for ActionError {
+    fn from(s: &str) -> Self { Self::Failed(s.into()) }
+}
+
 /// Removes a linked worktree while keeping everything recoverable. Returns whether part of it
 /// is still being erased in the background.
-fn remove_worktree(item: &Item, cat: &Catalog, opts: &CleanOptions, notes: &mut Vec<String>) -> Result<bool, String> {
+fn remove_worktree(item: &Item, cat: &Catalog, opts: &CleanOptions, notes: &mut Vec<String>) -> Result<bool, ActionError> {
     let mut made: Option<(String, String)> = None;
     let res = remove_worktree_steps(item, cat, opts, notes, &mut made);
     // Kept: the files are still in the worktree, so a copy would only crowd the budget (and
@@ -939,7 +960,7 @@ fn remove_worktree(item: &Item, cat: &Catalog, opts: &CleanOptions, notes: &mut 
     res
 }
 
-fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes: &mut Vec<String>, made: &mut Option<(String, String)>) -> Result<bool, String> {
+fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes: &mut Vec<String>, made: &mut Option<(String, String)>) -> Result<bool, ActionError> {
     let mode = opts.mode;
     let cfgb = &opts.backup;
     let repo = item.repo.clone().ok_or("worktree has no repo")?;
@@ -953,7 +974,7 @@ fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes:
             GONE.to_string()
         }
     })?;
-    recheck_claim(item, cat)?;
+    recheck_claim(item, cat).map_err(ActionError::Held)?;
     let label = wt.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "worktree".into());
     let label = if label == Path::new(&repo).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default() {
         // ~/.codex/worktrees/<task>/<repo>: the task folder names it.
@@ -979,7 +1000,7 @@ fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes:
         let (small, data) = crate::ignored::worktree(wt, listing, cfgb, cfgb.ignored_data, &|p: &Path| ex.explains(p))?;
         let mut files = small.clone();
         match data.refusal(cfgb) {
-            Some(e) if mode < RiskLevel::Danger => return Err(format!("{} (needs --dangerously-include-protected, which erases them)", e)),
+            Some(e) if mode < RiskLevel::Danger => return Err(format!("{} (needs --dangerously-include-protected, which erases them)", e).into()),
             Some(e) => erased = Some(format!("erased {}", e.trim_start_matches("holds "))),
             None if cfgb.ignored_data => files.extend(data.files.iter().cloned()),
             None if !data.is_empty() => {
@@ -1002,7 +1023,7 @@ fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes:
                 crate::util::bytes(cfgb.max_backup_bytes)
             );
             if mode < RiskLevel::Danger {
-                return Err(format!("{} (needs --dangerously-include-protected, which erases them)", e));
+                return Err(format!("{} (needs --dangerously-include-protected, which erases them)", e).into());
             }
             erased = Some(format!("erased {}", e.trim_start_matches("holds ")));
             // The config files alone still fit, nearly always: they are kept.
@@ -1040,7 +1061,7 @@ fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes:
             let note = format!("backed up {} to {} (backup {})", what.join(" and "), tilde(&dest), b.id);
             notes.push(note.clone());
             *made = Some((b.id.clone(), note));
-            recheck_claim(item, cat)?;
+            recheck_claim(item, cat).map_err(ActionError::Held)?;
         }
     }
     let has = |tag: &str| item.risks.iter().any(|r| r.tag == tag);
@@ -1049,7 +1070,7 @@ fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes:
     let dirty = git::dirty_state(wt, &artifacts).ok_or("could not read git status")?;
     if dirty.is_dirty() {
         if mode < RiskLevel::Force {
-            return Err(format!("has uncommitted work ({}); needs --include-in-use, which stashes it first", dirty.summary()));
+            return Err(format!("has uncommitted work ({}); needs --include-in-use, which stashes it first", dirty.summary()).into());
         }
         if cfgb.stash_dirty {
             // Stash only the real work, never untracked build output, into the stash every
@@ -1062,11 +1083,11 @@ fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes:
             args.extend(dirty.modified.iter().cloned());
             args.extend(dirty.untracked.iter().cloned());
             // The session may have resumed while git was reading the worktree.
-            recheck_claim(item, cat)?;
+            recheck_claim(item, cat).map_err(ActionError::Held)?;
             git_out(&item.path, &args)?;
             let again = git::dirty_state(wt, &artifacts).ok_or("could not read git status after stashing")?;
             if again.is_dirty() {
-                return Err(format!("stashed, but work remains ({}); left the worktree in place", again.summary()));
+                return Err(format!("stashed, but work remains ({}); left the worktree in place", again.summary()).into());
             }
             let b = crate::backup::record(crate::backup::Backup {
                 id: String::new(),
@@ -1124,7 +1145,7 @@ fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes:
     let staged = stage_ignored(wt, ignored.as_deref());
     // 5. Remove. What is left is committed, stashed, ignored or known build output, so
     // --force only skips git's refusal over untracked build folders.
-    let removed = recheck_claim(item, cat).and_then(|_| {
+    let removed = recheck_claim(item, cat).map_err(ActionError::Held).and_then(|_| {
         if has("locked") {
             let unlocked = git_out(&repo, &["worktree", "unlock", &registered]).is_ok();
             if let Err(hold) = recheck_claim(item, cat) {
@@ -1135,14 +1156,14 @@ fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes:
                     };
                     lock.map_err(|e| format!("{}; could not restore worktree lock: {}", hold, e))?;
                 }
-                return Err(hold);
+                return Err(ActionError::Held(hold));
             }
         }
-        git_out(&repo, &["worktree", "remove", "--force", &registered])
+        git_out(&repo, &["worktree", "remove", "--force", &registered]).map_err(ActionError::Failed)
     });
     if let Err(e) = removed {
         return match staged.map(|s| s.undo()) {
-            Some(Err(stuck)) => Err(format!("{}; {}", e, stuck)),
+            Some(Err(stuck)) => Err(format!("{}; {}", e.message(), stuck).into()),
             _ => Err(e),
         };
     }
@@ -1201,10 +1222,10 @@ fn stage_ignored(wt: &Path, listing: Option<&[u8]>) -> Option<crate::delete::Sta
 
 /// Cleans one item. Returns the bytes measured as freed when the item says how to measure
 /// (owner commands re-measure their folder, snapshots the free space), otherwise None.
-fn perform(item: &Item, cat: &Catalog, opts: &CleanOptions, notes: &mut Vec<String>, erasing: &mut bool) -> Result<Option<u64>, String> {
+fn perform(item: &Item, cat: &Catalog, opts: &CleanOptions, notes: &mut Vec<String>, erasing: &mut bool) -> Result<Option<u64>, ActionError> {
     let p = Path::new(&item.path);
     if matches!(item.action.kind, ActionKind::Delete | ActionKind::Trash) {
-        recheck_claim(item, cat)?;
+        recheck_claim(item, cat).map_err(ActionError::Held)?;
     }
     match item.action.kind {
         ActionKind::None => Err("this item has no clean action".into()),
@@ -1216,14 +1237,14 @@ fn perform(item: &Item, cat: &Catalog, opts: &CleanOptions, notes: &mut Vec<Stri
                 doomed.iter().try_for_each(|d| match trash_path(d) {
                     Err(e) if e == GONE => Ok(()),
                     r => r,
-                }).map(|_| None)
+                }).map(|_| None).map_err(ActionError::Failed)
             } else {
                 *erasing = delete_entries(p, &doomed, opts.background_delete, item.total_bytes)?;
                 Ok(None)
             }
         }
-        ActionKind::Delete if opts.trash => trash_path(p).map(|_| None),
-        ActionKind::Trash => trash_path(p).map(|_| None),
+        ActionKind::Delete if opts.trash => trash_path(p).map(|_| None).map_err(ActionError::Failed),
+        ActionKind::Trash => trash_path(p).map(|_| None).map_err(ActionError::Failed),
         ActionKind::Delete => {
             let contents = item.meta.get("contents").and_then(|v| v.as_bool()).unwrap_or(false);
             *erasing = delete_path(p, contents, opts.background_delete, item.total_bytes)?;
@@ -1237,7 +1258,7 @@ fn perform(item: &Item, cat: &Catalog, opts: &CleanOptions, notes: &mut Vec<Stri
             } else {
                 command_argv(item).ok_or("no command")?
             };
-            recheck_claim(item, cat)?;
+            recheck_claim(item, cat).map_err(ActionError::Held)?;
             let probe = crate::util::run_probe(&argv, None, timeout);
             // A simulator runtime removed outside poo (Xcode, another clean) since the scan.
             if !matches!(probe, crate::util::Probe::Yes) {
@@ -1249,9 +1270,9 @@ fn perform(item: &Item, cat: &Catalog, opts: &CleanOptions, notes: &mut Vec<Stri
             }
             match probe {
                 crate::util::Probe::Yes => {}
-                crate::util::Probe::No(msg) if msg.is_empty() => return Err(format!("`{}` failed", shown(&argv))),
-                crate::util::Probe::No(msg) => return Err(format!("`{}` failed: {}", shown(&argv), msg)),
-                crate::util::Probe::Unknown(why) => return Err(why),
+                crate::util::Probe::No(msg) if msg.is_empty() => return Err(format!("`{}` failed", shown(&argv)).into()),
+                crate::util::Probe::No(msg) => return Err(format!("`{}` failed: {}", shown(&argv), msg).into()),
+                crate::util::Probe::Unknown(why) => return Err(why.into()),
             }
             let after = measure(item);
             let freed = match (item.meta.get("measure").and_then(|m| m.as_str()), before, after) {
@@ -1614,11 +1635,15 @@ pub fn clean_with(items: &[Item], cat: &Catalog, opts: &CleanOptions, progress: 
                 }
                 log_history(item, &opts.actor, opts.mode, &notes, res.bytes);
             }
-            Err(e) if e == GONE || e.ends_with(SESSION_HOLD) => {
+            Err(ActionError::Held(e)) => {
                 res.bytes = 0;
                 res.reason = Some(e);
             }
-            Err(e) => {
+            Err(ActionError::Failed(e)) if e == GONE => {
+                res.bytes = 0;
+                res.reason = Some(e);
+            }
+            Err(ActionError::Failed(e)) => {
                 log_failure(item, &opts.actor, opts.mode, &e);
                 // A failed undo is still a failure, but the session name and
                 // list path in its original refusal must stay local.
