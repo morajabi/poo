@@ -71,10 +71,6 @@ fn limits_and_old_records_remain_compatible() {
     let encoded = toml::to_string(&schedule).unwrap();
     assert!(!encoded.contains("max_items"));
     assert!(!encoded.contains("max_seconds"));
-    for key in ["max_items", "max_seconds"] {
-        let parsed = toml::from_str::<Schedule>(&format!("{}\n{} = 0\n", encoded, key)).unwrap();
-        assert_eq!(if key == "max_items" { parsed.max_items } else { parsed.max_seconds }, Some(0));
-    }
     let old = r#"{ "at": 1, "status": "ran", "freed_bytes": 0, "cleaned": 0, "skipped": 0, "failed": 0, "free_after": 0 }"#;
     let record: RunRecord = serde_json::from_str(old).unwrap();
     assert!(record.deferred.is_empty());

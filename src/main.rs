@@ -2483,6 +2483,9 @@ fn schedule_cmd(ctx: &mut Ctx, out: &Out, cmd: ScheduleCmd) -> R {
                 if !rec.message.is_empty() {
                     println!("{}", rec.message);
                 }
+                if !rec.deferred.is_empty() {
+                    println!("Not attempted ({}): {}", rec.deferred_reason, rec.deferred.join(", "));
+                }
             }
             Ok(())
         }

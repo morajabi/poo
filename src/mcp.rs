@@ -602,7 +602,7 @@ fn schedules_tool(ctx: &mut Ctx, a: &Value) -> Result<Value> {
             let dry = a.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(true);
             if !dry && !approved {
                 let preview = serde_json::to_value(sch::run(ctx, &x, true)?)?;
-                return Ok(json!({"status": "needs_approval", "message": format!("Not run. Running schedule {} now deletes what it lists below; call again with approved_by_user: true after the user agrees.", x.id), "would_clean": preview}));
+                return Ok(json!({"status": "needs_approval", "message": format!("Not run. This preview summarizes what schedule {} would clean; deferred IDs were not attempted. Show it to the user, then call again with approved_by_user: true after they agree.", x.id), "would_clean": preview}));
             }
             Ok(serde_json::to_value(sch::run(ctx, &x, dry)?)?)
         }

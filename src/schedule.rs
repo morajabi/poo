@@ -513,9 +513,15 @@ pub fn busy_message() -> String {
     Busy { holder: holder().unwrap_or_default(), waited: 0, cancelled: false }.message()
 }
 
+fn log_run(id: &str, rec: &RunRecord) {
+    log_line(&format!("{}: {} freed {} ({} cleaned, {} skipped, {} failed{})", id, rec.status, bytes(rec.freed_bytes), rec.cleaned, rec.skipped, rec.failed, if rec.deferred.is_empty() { String::new() } else { format!(", {} deferred ({}): {}", rec.deferred.len(), rec.deferred_reason, rec.deferred.join(", ")) }));
+}
+
 /// Runs one schedule now. `dry_run` previews without deleting.
 pub fn run(ctx: &Ctx, s: &Schedule, dry_run: bool) -> Result<RunRecord> {
-    run_started(ctx, s, dry_run, std::time::Instant::now())
+    let rec = run_started(ctx, s, dry_run, std::time::Instant::now())?;
+    if rec.status == "ran" { log_run(&s.id, &rec); }
+    Ok(rec)
 }
 
 fn run_started(ctx: &Ctx, s: &Schedule, dry_run: bool, started: std::time::Instant) -> Result<RunRecord> {
@@ -594,6 +600,15 @@ fn run_started(ctx: &Ctx, s: &Schedule, dry_run: bool, started: std::time::Insta
         crate::ops::forget_cleaned(ctx, &mut report, &res);
     }
     let (deferred, reason, deferred_bytes) = deferred.map(|d| (d.ids, d.reason, d.bytes)).unwrap_or_default();
+    let mut message = res.read_only.clone().or_else(|| res.snapshot_note.clone()).unwrap_or_default();
+    if escalated {
+        if !message.is_empty() { message.push(' '); }
+        message.push_str(&format!("still below {}, so the plan also included items in use", s.when_free_below.as_deref().unwrap_or_default()));
+    }
+    if !deferred.is_empty() {
+        if !message.is_empty() { message.push(' '); }
+        message.push_str(&format!("Stopped at the {}; {} ({}) not attempted in this run.", reason, crate::util::plural(deferred.len() as u64, "item"), bytes(deferred_bytes)));
+    }
     let rec = RunRecord {
         at: now(),
         status: if dry_run { "dry-run".into() } else { "ran".into() },
@@ -602,22 +617,9 @@ fn run_started(ctx: &Ctx, s: &Schedule, dry_run: bool, started: std::time::Insta
         skipped: res.skipped,
         failed: res.failed,
         free_after: res.disk_free_after,
-        deferred: deferred.clone(),
+        deferred,
         deferred_reason: reason.into(),
-        message: {
-            let mut message = res.read_only.clone().or_else(|| res.snapshot_note.clone()).unwrap_or_else(|| {
-                if escalated {
-                    format!("still below {} after cleaning what nothing uses, so it also cleaned items in use", s.when_free_below.as_deref().unwrap_or_default())
-                } else {
-                    String::new()
-                }
-            });
-            if !deferred.is_empty() {
-                if !message.is_empty() { message.push(' '); }
-                message.push_str(&format!("Stopped at the {}; {} ({}) left for the next run.", reason, crate::util::plural(deferred.len() as u64, "item"), bytes(deferred_bytes)));
-            }
-            message
-        },
+        message,
     };
     Ok(rec)
 }
@@ -645,7 +647,7 @@ pub fn tick() -> Result<Vec<(String, RunRecord)>> {
                 done.push((s.id.clone(), rec));
             }
             Ok(rec) => {
-                log_line(&format!("{}: {} freed {} ({} cleaned, {} skipped, {} failed{})", s.id, rec.status, bytes(rec.freed_bytes), rec.cleaned, rec.skipped, rec.failed, if rec.deferred.is_empty() { String::new() } else { format!(", {} deferred ({}): {}", rec.deferred.len(), rec.deferred_reason, rec.deferred.join(", ")) }));
+                if rec.status != "ran" { log_run(&s.id, &rec); }
                 if s.notify && ctx.cfg.app.notify_cleans && rec.status == "ran" && rec.freed_bytes > 0 {
                     notify("poo", &format!("{} freed {}. {} free now.", s.id, bytes(rec.freed_bytes), bytes(rec.free_after)));
                 }
@@ -675,10 +677,13 @@ mod limit_tests {
     #[test]
     fn elapsed_schedule_budget_and_skipped_attempts() {
         if std::env::var_os("POO_LIMIT_TEST_CHILD").is_none() {
-            let status = std::process::Command::new(std::env::current_exe().unwrap())
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "schedule::limit_tests::elapsed_schedule_budget_and_skipped_attempts"])
                 .env("POO_LIMIT_TEST_CHILD", "1")
-                .status().unwrap();
+                .spawn().unwrap();
+            let fixture = std::env::temp_dir().join(format!("poo-schedule-limits-{}", child.id()));
+            let status = child.wait().unwrap();
+            let _ = std::fs::remove_dir_all(fixture);
             assert!(status.success());
             return;
         }
@@ -692,7 +697,7 @@ mod limit_tests {
         for name in ["one", "two", "three"] {
             let dir = home.join("tools").join(name);
             std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(dir.join("blob"), vec![7u8; 4096]).unwrap();
+            std::fs::write(dir.join("blob"), vec![7u8; if name == "one" { 16384 } else { 4096 }]).unwrap();
             let old = SystemTime::now() - Duration::from_secs(30 * 86400);
             for path in [dir.join("blob"), dir] {
                 std::fs::File::open(path).unwrap().set_times(std::fs::FileTimes::new().set_accessed(old).set_modified(old)).unwrap();
@@ -743,18 +748,35 @@ mod limit_tests {
         assert_eq!(limited.deferred.len(), 2);
         assert_eq!(limited.deferred_reason, "item limit");
         assert!(limited.message.contains("item limit"));
+        let report = poo::scan::scan_auto_saved(&ctx.cfg, &ctx.cat, &Default::default()).unwrap();
+        let largest = report.items.iter().find(|i| i.path.ends_with("/one")).unwrap();
+        assert!(!limited.deferred.contains(&largest.id), "the biggest cache should be attempted first");
+        let mut logged = limited.clone();
+        logged.status = "ran".into();
+        super::log_run(&schedule.id, &logged);
+        let log = std::fs::read_to_string(poo::config::state_dir().join("scheduler.log")).unwrap();
+        assert!(log.contains("item limit"));
+        for id in &limited.deferred { assert!(log.contains(id)); }
         schedule.max_items = None;
         assert_eq!(poo::schedule::run(&ctx, &schedule, true).unwrap().cleaned, 3);
         let report = poo::scan::scan_auto_saved(&ctx.cfg, &ctx.cat, &Default::default()).unwrap();
         let items: Vec<_> = report.items.iter().filter(|i| limited.deferred.contains(&i.id)).cloned().collect();
         assert_eq!(items.len(), 2);
         let path = &items[0].path;
-        let now = SystemTime::now();
+        let recently_used = SystemTime::now() - Duration::from_secs(86400);
         for p in [std::path::Path::new(path).join("blob"), std::path::PathBuf::from(path)] {
-            std::fs::File::open(p).unwrap().set_times(std::fs::FileTimes::new().set_accessed(now).set_modified(now)).unwrap();
+            std::fs::File::open(p).unwrap().set_times(std::fs::FileTimes::new().set_accessed(recently_used).set_modified(recently_used)).unwrap();
         }
         let after = poo::schedule::run(&ctx, &schedule, true).unwrap();
         assert_eq!(after.cleaned, 2, "{after:?}");
+        let mut guard = super::presets().into_iter().find(|p| p.0 == "guard").unwrap().2;
+        guard.when_free_below = Some("100%".into());
+        guard.target_free = Some("100%".into());
+        guard.max_items = Some(1);
+        let guarded = super::run(&ctx, &guard, true).unwrap();
+        assert_eq!(guarded.cleaned, 1, "{guarded:?}");
+        assert!(guarded.deferred.contains(&items[0].id), "warm cache should be deferred behind cold caches");
+        assert!(guarded.message.contains("plan also included items in use"));
 
         std::fs::remove_dir_all(base).unwrap();
     }

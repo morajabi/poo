@@ -1494,9 +1494,11 @@ pub(crate) fn clean_bounded(items: &[Item], cat: &Catalog, opts: &CleanOptions, 
         let prefix = format!("{}/", wt.path);
         items.iter().filter(|o| o.path.starts_with(&prefix)).map(|o| o.bytes).sum()
     };
-    // Nested artifacts first, worktrees last, so git worktree remove sees fewer files.
+    // Ordinary cleans put nested artifacts first; bounded schedules retain the plan order.
     let mut ordered: Vec<&Item> = items.iter().collect();
-    ordered.sort_by_key(|i| (i.action.kind == ActionKind::WorktreeRemove, std::cmp::Reverse(i.path.len())));
+    if !budget.as_ref().is_some_and(|b| b.max_items.is_some() || b.time_limit.is_some()) {
+        ordered.sort_by_key(|i| (i.action.kind == ActionKind::WorktreeRemove, std::cmp::Reverse(i.path.len())));
+    }
     let mut attempts = 0u64;
     let mut deferred = None;
     for (index, item) in ordered.iter().enumerate() {
