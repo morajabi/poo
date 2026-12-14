@@ -22,8 +22,8 @@ pub(crate) fn check_checkout_keep(path: &Path) -> Result<(), String> {
     for root in path.ancestors().filter(|p| std::fs::symlink_metadata(p.join(".git")).is_ok()) {
         let marker = root.join("DISK_SPACE_KEEP");
         match std::fs::symlink_metadata(&marker) {
-            Ok(m) if m.is_file() || m.is_symlink() => {
-                return Err(format!("kept by {}; remove the file and rescan to allow cleanup", marker.display()));
+            Ok(_) => {
+                return Err(format!("kept by {}; remove the marker and rescan to allow cleanup", marker.display()));
             }
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 return Err(format!("could not check {}: {}", marker.display(), e));

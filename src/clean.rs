@@ -870,6 +870,9 @@ fn worktree_admit(item: &Item, cat: &Catalog, opts: &CleanOptions, procs_list: &
     }
     match git::nested_checkouts(Path::new(&item.path), &worktree_artifacts(item)) {
         Ok(nested) => {
+            for n in &nested {
+                crate::safety::check_checkout_keep(&n.path)?;
+            }
             for n in nested.iter().filter(|n| n.loses.is_some()) {
                 if mode < RiskLevel::Danger {
                     return Err(format!("contains {} (needs --dangerously-include-protected, which erases it)", n.describe()));
@@ -1322,6 +1325,10 @@ pub fn admit_static(item: &Item, cat: &Catalog, mode: RiskLevel, max_tier: Optio
     // Report-only items are never cleaned, in any mode.
     if item.report_only || cat.rule(&item.rule).map_or(false, |r| r.report_only) {
         return Err(report_only_message(item));
+    }
+    // A local marker keeps the item out of plans even in dangerous mode.
+    if let Some(r) = item.risks.iter().find(|r| r.tag == "checkout-keep") {
+        return Err(r.message.clone());
     }
     // A Docker item from a scan that did not record its daemon (an older report) is refused.
     if item.path.starts_with("docker://") && item.action.kind == ActionKind::Command {

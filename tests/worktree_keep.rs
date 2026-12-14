@@ -67,6 +67,18 @@ fn keep_file_protects_one_checkout_and_its_output_until_removed() {
     eligible(&build);
     eligible(&inner);
 
+    // A marker discovered inside another checkout vetoes removal of the outer worktree.
+    let nested_marker = nested.join("DISK_SPACE_KEEP");
+    fs::write(&nested_marker, "").unwrap();
+    let why = clean::admit(&tree, &cat, &danger, &[]).unwrap_err();
+    assert!(why.contains(nested_marker.to_string_lossy().as_ref()), "{why}");
+    fs::remove_file(&nested_marker).unwrap();
+
+    fs::create_dir(&marker).unwrap();
+    let why = clean::admit(&build, &cat, &danger, &[]).unwrap_err();
+    assert!(why.contains(marker.to_string_lossy().as_ref()), "{why}");
+    fs::remove_dir(&marker).unwrap();
+
     fs::write(&marker, "").unwrap();
     let reason = marker.to_string_lossy();
     for item in [&tree, &build, &inner] {
@@ -85,6 +97,8 @@ fn keep_file_protects_one_checkout_and_its_output_until_removed() {
 
     let [tree, build, inner, other] = scan();
     for item in [tree, build, inner] {
+        assert!(!item.report_only);
+        assert!(item.risks.iter().any(|r| r.tag == "checkout-keep" && r.level == RiskLevel::Danger && r.message.contains(reason.as_ref())));
         assert_eq!(item.tier, Tier::Protected);
         assert!(item.reasons[0].contains(reason.as_ref()));
         assert!(clean::admit_static(&item, &cat, RiskLevel::Danger, None, &[]).is_err());
