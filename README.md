@@ -133,6 +133,8 @@ Schedules and the low-disk guard stop at `idle` by default. Nothing automatic ev
   `poo secrets add ~/dev/app/.env keychain:app-env`. Eligible files must be regular
   files within `backup.max_file_bytes`. `poo secrets ls` lists registrations and their
   item status; `poo secrets rm ~/dev/app/.env` removes a registration, not its item.
+  Registrations apply to that checkout path; after a move, remove the old
+  registration and register the file at its new path.
   poo checks the named keychain item before removing a worktree and creates it only
   if missing. If its value differs, removal is refused; register a fresh name for
   the changed file. Restore with `poo backups restore <id> --to <folder>`; this

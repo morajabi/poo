@@ -337,7 +337,7 @@ fn restore_with(id: &str, to: Option<&Path>, store: &dyn crate::secrets::Store) 
                 }
                 return Err(e.into());
             }
-            Ok((format!("restored {} into {}", file, tilde(to)), 1))
+            Ok((format!("restored current value of {} to {} in {}", reference.as_string(), file, tilde(to)), 1))
         }
         "files" => {
             let from = PathBuf::from(b.path.clone().ok_or_else(|| anyhow!("backup has no path"))?);
@@ -433,7 +433,8 @@ mod secret_backup_tests {
         assert!(restore_with(&first.id, None, &store).is_err());
         let dest = crate::config::state_dir().join("destination"); std::fs::create_dir_all(&dest).unwrap();
         symlink("missing", dest.join("private")).unwrap(); assert!(restore_with(&first.id, Some(&dest), &store).is_err()); std::fs::remove_file(dest.join("private")).unwrap();
-        restore_with(&first.id, Some(&dest), &store).unwrap();
+        let (message, _) = restore_with(&first.id, Some(&dest), &store).unwrap();
+        assert!(message.contains("current value") && message.contains("keychain:fixture"));
         assert_eq!(std::fs::read(dest.join("private/.env")).unwrap(), b"fixture secret");
         assert_eq!(std::fs::metadata(dest.join("private/.env")).unwrap().permissions().mode() & 0o777, 0o600);
         assert!(restore_with(&first.id, Some(&dest), &store).is_err());

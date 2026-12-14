@@ -1098,7 +1098,7 @@ fn worktree_git(p: &FoundProject, explainer: &crate::ignored::Explainer, default
     // Same count the clean makes. Only walked when backup.ignored_data needs the size;
     // otherwise the data is only named, for the note on what removal erases.
     let listing = git::ignored_listing(&p.path);
-    let secrets = b.secret_rels(&repo).ok().map(|r| r.into_iter().map(|(p, _)| p).collect::<Vec<_>>());
+    let secrets = b.secret_rels(&p.path).ok().map(|r| r.into_iter().map(|(p, _)| p).collect::<Vec<_>>());
     let counted = listing.as_deref().zip(secrets.as_deref()).and_then(|(l, secrets)| crate::ignored::worktree(&p.path, l, b, secrets, b.ignored_data, &|d: &Path| explainer.explains(d)).ok());
     let config_files = counted.as_ref().filter(|_| b.config_files).map(|(small, _)| small.len());
     let data = counted.map(|(_, d)| d);

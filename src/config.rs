@@ -210,15 +210,37 @@ fn deserialize_secrets<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::R
 }
 
 impl BackupConfig {
-    pub fn secret_rels(&self, repo: &std::path::Path) -> Result<Vec<(std::path::PathBuf, crate::secrets::Reference)>, String> {
+    pub fn secret_rels(&self, wt: &std::path::Path) -> Result<Vec<(std::path::PathBuf, crate::secrets::Reference)>, String> {
         let mut result = Vec::new();
         for (file, value) in &self.secrets {
             let p = std::path::Path::new(file);
             if !p.is_absolute() || file.split('/').any(|s| s == "." || s == "..") || p.file_name().is_none() { return Err("invalid secret file path".into()); }
             let reference = crate::secrets::Reference::parse(value).map_err(|e| e.to_string())?;
-            if let Ok(rel) = p.strip_prefix(repo) {
+            if let Ok(rel) = p.strip_prefix(wt) {
                 if rel.as_os_str().is_empty() { return Err("invalid secret file path".into()); }
+                let mut at = wt.to_path_buf();
+                for part in rel.components() {
+                    at.push(part);
+                    if std::fs::symlink_metadata(&at).is_ok_and(|m| m.file_type().is_symlink()) { return Err("secret path crosses a symbolic link; kept the worktree".into()); }
+                    if at.exists() {
+                        let entries = std::fs::read_dir(at.parent().unwrap()).map_err(|_| "could not inspect secret path")?;
+                        if !entries.filter_map(Result::ok).any(|e| Some(e.file_name().as_os_str()) == at.file_name()) { return Err("secret path has ambiguous spelling; kept the worktree".into()); }
+                    }
+                }
                 result.push((rel.to_path_buf(), reference));
+            } else if p.to_string_lossy().to_lowercase().starts_with(&(wt.to_string_lossy().to_lowercase() + "/")) {
+                return Err("secret checkout path has ambiguous spelling; kept the worktree".into());
+            } else {
+                // A manually edited registration may use a symlink or another
+                // spelling for this checkout. Never silently copy that file.
+                let mut ancestor = p;
+                while !ancestor.exists() {
+                    let Some(parent) = ancestor.parent() else { break };
+                    ancestor = parent;
+                }
+                if std::fs::canonicalize(ancestor).is_ok_and(|a| a.starts_with(wt)) {
+                    return Err("secret checkout path is an alias; kept the worktree".into());
+                }
             }
         }
         Ok(result)
@@ -651,6 +673,19 @@ mod secret_config_tests {
         let rels = c.backup.secret_rels(std::path::Path::new("/repo")).unwrap();
         assert_eq!(rels.len(), 1);
         assert_eq!(rels[0].0, PathBuf::from(".env"));
+        let wt = std::fs::canonicalize(crate::config::state_dir().parent().unwrap()).unwrap().join("checkout");
+        std::fs::create_dir_all(&wt).unwrap();
+        std::fs::write(wt.join(".env"), "fixture").unwrap();
+        let mut aliases = BackupConfig::default();
+        aliases.secrets.insert(wt.join(".ENV").to_string_lossy().into_owned(), "keychain:x".into());
+        if wt.join(".ENV").exists() { assert!(aliases.secret_rels(&wt).is_err()); }
+        aliases.secrets.clear();
+        let alias = wt.parent().unwrap().join("alias"); std::os::unix::fs::symlink(&wt, &alias).unwrap();
+        aliases.secrets.insert(alias.join(".env").to_string_lossy().into_owned(), "keychain:x".into());
+        assert!(aliases.secret_rels(&wt).is_err());
+        aliases.secrets.clear(); std::os::unix::fs::symlink(".env", wt.join("link")).unwrap();
+        aliases.secrets.insert(wt.join("link").to_string_lossy().into_owned(), "keychain:x".into());
+        assert!(aliases.secret_rels(&wt).is_err());
         let path = config_path(); std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, "[backup.secrets]\n'relative'='keychain:x'").unwrap();
         assert!(Config::load().is_err());

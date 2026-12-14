@@ -887,7 +887,7 @@ fn worktree_admit(item: &Item, cat: &Catalog, opts: &CleanOptions, procs_list: &
     if opts.backup.ignored_data {
         let listing = git::ignored_listing(wt).ok_or("could not list ignored files for backup")?;
         let ex = crate::ignored::Explainer::new(cat);
-        let rels = opts.backup.secret_rels(Path::new(item.repo.as_deref().ok_or("worktree has no repo")?))?;
+        let rels = opts.backup.secret_rels(wt)?;
         let secrets: Vec<PathBuf> = rels.into_iter().map(|(p, _)| p).collect();
         let (_, data) = crate::ignored::worktree(wt, &listing, &opts.backup, &secrets, true, &|p: &Path| ex.explains(p))?;
         if let Some(e) = data.refusal(&opts.backup) {
@@ -916,7 +916,10 @@ fn remove_worktree_with(item: &Item, cat: &Catalog, opts: &CleanOptions, notes: 
     let mut made = Vec::new();
     let mut removal_started = false;
     let res = remove_worktree_steps(item, cat, opts, notes, &mut made, &mut removal_started, store);
-    if res.is_err() && !removal_started { rollback_backups(made, notes); }
+    if res.is_err() {
+        if removal_started { made.retain(|entry| entry.secret.is_none()); }
+        rollback_backups(made, notes);
+    }
     res
 }
 
@@ -991,7 +994,7 @@ fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes:
     let cfgb = &opts.backup;
     let repo = item.repo.clone().ok_or("worktree has no repo")?;
     let wt = Path::new(&item.path);
-    let rels = cfgb.secret_rels(Path::new(&repo))?;
+    let rels = cfgb.secret_rels(wt)?;
     let secret_paths: Vec<PathBuf> = rels.iter().map(|(p, _)| p.clone()).collect();
     // git knows the worktree by the path it was added with (/tmp/x, a symlinked ~/code),
     // which the scan's resolved path need not match ("is not a working tree").
@@ -1912,6 +1915,31 @@ mod secret_clean_tests {
         (root, item, crate::config::BackupConfig { ignored_data: true, ..Default::default() })
     }
     #[test]
+    fn secret_failed_git_removal_rolls_back_files() {
+        if crate::isolated_secret_test("clean::secret_clean_tests::secret_failed_git_removal_rolls_back_files") { return; }
+        use std::os::unix::fs::PermissionsExt;
+        let base = crate::config::state_dir(); let repo = base.join("repo"); let wt = base.join("worktree");
+        std::fs::create_dir_all(repo.join("tracked")).unwrap(); git(&repo, &["init", "-q"]);
+        std::fs::write(repo.join(".gitignore"), ".env\nother\n").unwrap();
+        std::fs::write(repo.join("tracked/file"), "tracked").unwrap();
+        git(&repo, &["add", "."]); git(&repo, &["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture"]);
+        git(&repo, &["worktree", "add", "-qb", "fixture", wt.to_str().unwrap()]);
+        std::fs::write(wt.join(".env"), "secret").unwrap(); std::fs::write(wt.join("other"), "other").unwrap();
+        let wt = std::fs::canonicalize(wt).unwrap();
+        let repo = std::fs::canonicalize(repo).unwrap();
+        let mut cfg = crate::config::BackupConfig::default(); cfg.secrets.insert(std::fs::canonicalize(&wt).unwrap().join(".env").to_string_lossy().into_owned(), "keychain:fixture".into());
+        let item: Item = serde_json::from_value(serde_json::json!({"id":"fixture", "path":wt, "repo":repo, "name":"fixture", "rule":"fixture", "bucket":"fixture", "group":"fixture", "bytes":0, "total_bytes":0, "files":0, "tier":"cold", "cost":"none", "reasons":[], "action":{"kind":"worktree-remove"}})).unwrap();
+        let cat = crate::catalog::load(&crate::config::Config::default()); let opts = CleanOptions { backup: cfg, mode: RiskLevel::Force, ..Default::default() };
+        std::fs::set_permissions(wt.join("tracked"), std::fs::Permissions::from_mode(0o555)).unwrap();
+        let mut notes = vec![]; let result = remove_worktree_with(&item, &cat, &opts, &mut notes, &Fake::default());
+        std::fs::set_permissions(wt.join("tracked"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(result.is_err());
+        let records: Vec<crate::backup::Backup> = std::fs::read_to_string(crate::backup::dir().join("index.jsonl")).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert!(records.iter().any(|b| b.kind == "secret"));
+        assert!(!records.iter().any(|b| b.kind == "files"));
+        assert!(!notes.iter().any(|n| n.contains("backed up")));
+    }
+    #[test]
     fn secret_save_excludes_and_rechecks() {
         if crate::isolated_secret_test("clean::secret_clean_tests::secret_save_excludes_and_rechecks") { return; }
         let (root, item, cfg) = fixture();
@@ -1967,10 +1995,18 @@ mod secret_clean_tests {
         std::fs::write(repo.join(".gitignore"), "private/\n").unwrap();
         git(&repo, &["add", ".gitignore"]); git(&repo, &["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture"]);
         git(&repo, &["worktree", "add", "-qb", "fixture", wt.to_str().unwrap()]);
+        let sibling = base.join("sibling"); git(&repo, &["worktree", "add", "-qb", "sibling", sibling.to_str().unwrap()]);
         std::fs::create_dir(wt.join("private")).unwrap(); std::fs::write(wt.join("private/secret"), b"fixture value").unwrap(); std::fs::write(wt.join("private/other"), b"other").unwrap();
+        std::fs::create_dir(sibling.join("private")).unwrap(); std::fs::write(sibling.join("private/secret"), b"different value").unwrap();
+        let wt = std::fs::canonicalize(wt).unwrap(); let sibling = std::fs::canonicalize(sibling).unwrap();
         let repo = std::fs::canonicalize(repo).unwrap();
         let mut cfg = crate::config::BackupConfig { ignored_data: true, ..Default::default() };
-        cfg.secrets.insert(repo.join("private/secret").to_string_lossy().into_owned(), "keychain:fixture".into());
+        let selected = crate::ops::secret_file_path(wt.join("private/secret").to_str().unwrap()).unwrap();
+        assert_eq!(selected, std::fs::canonicalize(&wt).unwrap().join("private/secret"));
+        cfg.secrets.insert(selected.to_string_lossy().into_owned(), "keychain:fixture".into());
+        let sibling_file = crate::ops::secret_file_path(sibling.join("private/secret").to_str().unwrap()).unwrap();
+        assert_ne!(selected, sibling_file);
+        cfg.secrets.insert(sibling_file.to_string_lossy().into_owned(), "keychain:sibling".into());
         let item: Item = serde_json::from_value(serde_json::json!({"id":"fixture", "path":wt, "repo":repo, "name":"fixture", "rule":"fixture", "bucket":"fixture", "group":"fixture", "bytes":0, "total_bytes":0, "files":0, "tier":"cold", "cost":"none", "reasons":[], "action":{"kind":"worktree-remove"}})).unwrap();
         let cat = crate::catalog::load(&crate::config::Config::default()); let opts = CleanOptions { backup: cfg, mode: RiskLevel::Force, ..Default::default() };
         let store = Fake::default(); remove_worktree_with(&item, &cat, &opts, &mut vec![], &store).unwrap();
@@ -1979,6 +2015,10 @@ mod secret_clean_tests {
         let backups: Vec<crate::backup::Backup> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
         let files = backups.iter().find(|b| b.kind == "files").unwrap(); let folder = Path::new(files.path.as_ref().unwrap());
         assert!(!folder.join("private/secret").exists()); assert_eq!(std::fs::read(folder.join("private/other")).unwrap(), b"other");
+        let mut sibling_item = item.clone(); sibling_item.path = sibling.to_string_lossy().into_owned();
+        remove_worktree_with(&sibling_item, &cat, &opts, &mut vec![], &store).unwrap();
+        assert_eq!(store.get(&Reference::parse("keychain:sibling").unwrap()).unwrap().unwrap(), b"different value");
+        assert_eq!(store.get(&Reference::parse("keychain:fixture").unwrap()).unwrap().unwrap(), b"fixture value");
     }
 
 }

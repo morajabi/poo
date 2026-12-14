@@ -670,7 +670,7 @@ enum BackupsCmd {
         #[arg(long, short)]
         yes: bool,
     },
-    /// Copy a file backup back into its folder (never overwrites).
+    /// Restore files without overwriting; secret backups write the current value of the named item.
     Restore {
         id: String,
         /// Copy into this folder instead (the worktree recreated elsewhere, say).
@@ -2546,7 +2546,13 @@ fn secrets_cmd_with(ctx: &Ctx, out: &Out, cmd: SecretsCmd, store: &dyn poo::secr
             change_config(ctx, out, cfg, yes, &format!("secret registered: {}", status))
         }
         SecretsCmd::Rm { file, yes } => {
-            let path = ops::secret_file_path(&file)?;
+            let input = poo::util::expand(&file);
+            let input = if input.is_absolute() { input } else { std::env::current_dir().map_err(anyhow::Error::from)?.join(input) };
+            if input.components().any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::CurDir)) { return Err(CliError::new("usage", 2, "secret path cannot contain . or ..")); }
+            let mut ancestor = input.as_path();
+            while !ancestor.exists() { ancestor = ancestor.parent().ok_or_else(|| CliError::new("usage", 2, "no existing parent"))?; }
+            let stale = std::fs::canonicalize(ancestor).map_err(anyhow::Error::from)?.join(input.strip_prefix(ancestor).map_err(anyhow::Error::from)?);
+            let path = if ctx.cfg.backup.secrets.contains_key(&stale.to_string_lossy().into_owned()) { stale } else { ops::secret_file_path(&file)? };
             let mut cfg = ctx.cfg.clone();
             if cfg.backup.secrets.remove(path.to_str().ok_or_else(|| CliError::new("usage", 2, "secret path must be valid UTF-8"))?).is_none() { return Err(CliError::new("not_found", 3, "file is not registered")); }
             change_config(ctx, out, cfg, yes, "secret registration removed")
@@ -2606,11 +2612,12 @@ fn backups_cmd(ctx: &Ctx, out: &Out, cmd: BackupsCmd) -> R {
         }
         BackupsCmd::Restore { id, to, yes } => {
             // An unknown id fails before asking for --yes.
-            if backup::kind(&id).is_none() {
+            let kind = backup::kind(&id);
+            if kind.is_none() {
                 return Err(CliError::new("not_found", 3, format!("no backup `{}`", id)).hint("ids come from `poo backups`"));
             }
-            if backup::kind(&id).as_deref() == Some("secret") && to.is_none() { return Err(CliError::new("usage", 2, "secret backups restore only with --to <folder>")); }
-            if backup::kind(&id).as_deref() != Some("secret") && !yes && !is_tty(0) {
+            if kind.as_deref() == Some("secret") && to.is_none() { return Err(CliError::new("usage", 2, "secret backups restore only with --to <folder>")); }
+            if kind.as_deref() != Some("secret") && !yes && !is_tty(0) {
                 return Err(CliError::new("needs_approval", 5, "restoring writes files into the original folder (or --to)").hint("pass --yes"));
             }
             let (msg, n) = backup::restore(&id, to.as_deref())?;
@@ -2860,10 +2867,12 @@ mod tests {
         let out = Out { json: true }; let ctx = Ctx::load().unwrap();
         secrets_cmd_with(&ctx, &out, parse(vec!["poo", "secrets", "add", &file, "keychain:fixture"]), &Fake).unwrap();
         let ctx = Ctx::load().unwrap(); assert_eq!(ctx.cfg.backup.secrets.len(), 1);
-        assert!(ctx.cfg.backup.secrets.contains_key(&std::fs::canonicalize(&repo).unwrap().join(".env").to_string_lossy().into_owned()));
+        let registered = std::fs::canonicalize(&wt).unwrap().join(".env").to_string_lossy().into_owned();
+        assert!(ctx.cfg.backup.secrets.contains_key(&registered));
         secrets_cmd_with(&ctx, &out, parse(vec!["poo", "secrets"]), &Fake).unwrap();
         let err = secrets_cmd_with(&ctx, &out, parse(vec!["poo", "secrets", "add", &file, "keychain:new"]), &Fake).unwrap_err(); assert_eq!(err.kind, "needs_approval");
         let err = secrets_cmd_with(&ctx, &out, parse(vec!["poo", "secrets", "rm", &file]), &Fake).unwrap_err(); assert_eq!(err.kind, "needs_approval");
+        run_git(&["worktree", "remove", "--force", wt.to_str().unwrap()]);
         secrets_cmd_with(&ctx, &out, parse(vec!["poo", "secrets", "rm", &file, "--yes"]), &Fake).unwrap();
         assert!(Ctx::load().unwrap().cfg.backup.secrets.is_empty());
     }

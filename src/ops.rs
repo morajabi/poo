@@ -800,7 +800,7 @@ pub fn rebuilt_after_clean(report: &Report, days: i64) -> Vec<Rebuilt> {
     out
 }
 
-/// Resolve a file in any checkout to its corresponding main-checkout path.
+/// Resolve a file to its exact checkout location.
 pub fn secret_file_path(file: &str) -> Result<PathBuf> {
     use std::path::Component;
     let input = expand(file);
@@ -815,9 +815,11 @@ pub fn secret_file_path(file: &str) -> Result<PathBuf> {
         Ok(PathBuf::from(String::from_utf8(out.stdout)?.trim()))
     };
     let top = std::fs::canonicalize(git(&["rev-parse", "--show-toplevel"])?)?;
-    let common = std::fs::canonicalize(git(&["rev-parse", "--path-format=absolute", "--git-common-dir"])?)?;
-    let repo = common.parent().ok_or_else(|| anyhow!("cannot find main checkout"))?;
     let resolved_parent = std::fs::canonicalize(ancestor)?;
+    let n = resolved_parent.strip_prefix(&top).map_err(|_| anyhow!("file must be inside the checkout"))?.components().count();
+    let supplied: Vec<_> = ancestor.components().rev().take(n).collect();
+    let actual: Vec<_> = resolved_parent.components().rev().take(n).collect();
+    if supplied != actual { bail!("secret path must use exact spelling and cannot cross a symbolic link"); }
     let relative = input.strip_prefix(ancestor)?;
     let path = resolved_parent.join(relative);
     let rel = path.strip_prefix(&top).map_err(|_| anyhow!("file must be inside the checkout"))?;
@@ -826,6 +828,7 @@ pub fn secret_file_path(file: &str) -> Result<PathBuf> {
     for c in rel.components() {
         at.push(c);
         if std::fs::symlink_metadata(&at).is_ok_and(|m| m.file_type().is_symlink()) { bail!("secret path cannot cross a symbolic link"); }
+        if at.exists() && !std::fs::read_dir(at.parent().unwrap())?.any(|e| e.is_ok_and(|e| Some(e.file_name().as_os_str()) == at.file_name())) { bail!("secret path must use exact spelling"); }
     }
-    Ok(repo.join(rel))
+    Ok(path)
 }
