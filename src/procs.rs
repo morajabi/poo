@@ -651,7 +651,7 @@ fn fd_paths(pid: i32, deadline: std::time::Instant, own: bool) -> Result<Vec<Pat
     #[repr(C)]
     struct ProcFileInfo { flags: u32, status: u32, offset: i64, kind: i32, guard: u32 }
     const PATH_OFFSET: usize = std::mem::size_of::<ProcFileInfo>() + std::mem::offset_of!(libc::vnode_info_path, vip_path);
-    const PATH_MAX: usize = std::mem::size_of::<[[libc::c_char; 32]; 32]>();
+    const PATH_MAX: usize = libc::MAXPATHLEN as usize;
     let fail = |e: std::io::Error| -> Result<Vec<PathBuf>, String> {
         if !own && ignorable_fd_error(&e) { Ok(vec![]) } else { Err(format!("cannot list files for pid {pid}: {e}")) }
     };
@@ -918,6 +918,9 @@ mod tests {
         impl Drop for ChildGuard {
             fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); }
         }
+        let root_holder = ChildGuard(Command::new("sleep").arg("60").stdin(Stdio::from(std::fs::File::open(&root).unwrap())).spawn().unwrap());
+        assert!(open_inside(&[root.clone()], Duration::from_secs(10)).unwrap().is_none());
+        drop(root_holder);
         let mut child = ChildGuard(Command::new("sleep").arg("60").stdin(Stdio::from(std::fs::File::open(sibling.join("b")).unwrap())).spawn().unwrap());
         assert!(open_inside(&[root.clone()], Duration::from_secs(10)).unwrap().is_none());
         let found = open_inside(&[sibling], Duration::from_secs(10)).unwrap().unwrap();
