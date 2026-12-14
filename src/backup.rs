@@ -397,21 +397,32 @@ pub fn record_recovery(mut recovery: Recovery) -> Result<Recovery> {
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos(),
             NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     }
-    std::fs::create_dir_all(dir())?;
-    let mut f = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(dir().join("recoveries.jsonl"))?;
-    let mut line = serde_json::to_vec(&recovery)?;
-    line.push(b'\n');
-    f.write_all(&line)?;
-    f.sync_all()?;
+    let folder = dir().join("recoveries");
+    std::fs::create_dir_all(&folder)?;
+    let path = folder.join(format!("{}.json", recovery.id));
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
+    let result = (|| -> Result<()> {
+        serde_json::to_writer(&mut f, &recovery)?;
+        f.sync_all()?;
+        Ok(())
+    })();
+    if result.is_err() { let _ = std::fs::remove_file(path); }
+    result?;
     Ok(recovery)
 }
 
+pub fn remove_recovery(id: &str) -> Result<()> {
+    std::fs::remove_file(dir().join("recoveries").join(format!("{}.json", id)))?;
+    Ok(())
+}
+
 fn recovery_records() -> Vec<Recovery> {
-    std::fs::read_to_string(dir().join("recoveries.jsonl"))
-        .unwrap_or_default().lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
+    let mut records: Vec<Recovery> = std::fs::read_dir(dir().join("recoveries"))
+        .into_iter().flatten().flatten()
+        .filter_map(|entry| std::fs::read(entry.path()).ok())
+        .filter_map(|data| serde_json::from_slice(&data).ok()).collect();
+    records.sort_by(|a, b| a.id.cmp(&b.id));
+    records
 }
 
 // Count regular files without following links or converting their names to strings.
@@ -469,21 +480,27 @@ pub struct RecoveryPlan {
     pub recovery: Recovery,
     pub to: PathBuf,
     pub missing: Vec<String>,
+    pub skipped_files: Vec<String>,
     pub ok: bool,
     pub message: String,
 }
 
-pub fn recover(id: &str, to: &Path, dry_run: bool) -> Result<RecoveryPlan> {
+pub fn recover(id: &str, to: &Path, dry_run: bool, skip_missing_files: bool, expected_skipped: Option<&[String]>) -> Result<RecoveryPlan> {
     let to = if to.is_absolute() { to.to_path_buf() } else { std::env::current_dir()?.join(to) };
     let to = to.as_path();
     let recovery = recovery(id).ok_or_else(|| anyhow!("no recovery `{}`", id))?;
-    let plan = preview_recovery(recovery, to);
+    let mut plan = preview_recovery(recovery, to, skip_missing_files);
+    if !dry_run && expected_skipped.is_some_and(|expected| expected != plan.skipped_files) {
+        plan.missing.push("file backup availability changed; preview again".into());
+        plan.ok = false;
+    }
     if dry_run || !plan.ok { return Ok(plan); }
     execute_recovery(plan)
 }
 
-pub fn preview_recovery(recovery: Recovery, to: &Path) -> RecoveryPlan {
+fn preview_recovery(recovery: Recovery, to: &Path, skip_missing_files: bool) -> RecoveryPlan {
     let mut missing = Vec::new();
+    let mut skipped_files = Vec::new();
     if std::fs::symlink_metadata(to).is_ok() {
         missing.push(format!("destination {} already exists", to.display()));
     }
@@ -503,7 +520,13 @@ pub fn preview_recovery(recovery: Recovery, to: &Path) -> RecoveryPlan {
     }
     for p in &recovery.parts {
         if !p.available {
-            missing.push(format!("{} backup {} is missing", p.kind, p.backup_id));
+            let entirely_missing = p.kind == "files" && p.r#ref.as_deref().is_some_and(|path|
+                std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound));
+            if skip_missing_files && entirely_missing {
+                skipped_files.push(format!("files backup {} is missing and will be skipped", p.backup_id));
+            } else {
+                missing.push(format!("{} backup {} is missing", p.kind, p.backup_id));
+            }
         }
     }
     RecoveryPlan {
@@ -511,11 +534,12 @@ pub fn preview_recovery(recovery: Recovery, to: &Path) -> RecoveryPlan {
         to: to.to_path_buf(),
         ok: missing.is_empty(),
         missing,
+        skipped_files,
         message: "checkout will be detached at the saved HEAD".into(),
     }
 }
 
-pub fn execute_recovery(mut plan: RecoveryPlan) -> Result<RecoveryPlan> {
+fn execute_recovery(mut plan: RecoveryPlan) -> Result<RecoveryPlan> {
     if !plan.ok { return Ok(plan); }
     let to = plan.to.clone();
     let to = to.as_path();
@@ -535,7 +559,7 @@ pub fn execute_recovery(mut plan: RecoveryPlan) -> Result<RecoveryPlan> {
         }
     }
     for p in &plan.recovery.parts {
-        if p.kind == "files" {
+        if p.kind == "files" && p.available {
             let (_, copied) = restore(&p.backup_id, Some(to)).map_err(|e| {
                 anyhow!(
                     "checkout kept at {}; restore failed: {}; backups are unchanged",

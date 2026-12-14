@@ -1138,11 +1138,8 @@ fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes:
         id: String::new(), at: now(), label, source: item.path.clone(),
         repo: repo.clone(), head, branch, parts, omitted: omitted.clone(),
     };
-    // Once referenced by a recovery, file backups must survive a later failure.
-    *made = None;
     let recovery = crate::backup::record_recovery(recovery)
         .map_err(|e| format!("could not record recovery; left the worktree in place: {}", e))?;
-    notes.push(format!("saved as recovery {}: poo backups recover {} --to <folder>", recovery.id, recovery.id));
     if has("locked") {
         let _ = git_out(&repo, &["worktree", "unlock", &registered]);
     }
@@ -1152,11 +1149,15 @@ fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes:
     // 5. Remove. What is left is committed, stashed, ignored or known build output, so
     // --force only skips git's refusal over untracked build folders.
     if let Err(e) = git_out(&repo, &["worktree", "remove", "--force", &registered]) {
+        if let Err(remove_error) = crate::backup::remove_recovery(&recovery.id) {
+            notes.push(format!("could not remove failed recovery record {}: {}", recovery.id, remove_error));
+        }
         return match staged.map(|s| s.undo()) {
             Some(Err(stuck)) => Err(format!("{}; {}", e, stuck)),
             _ => Err(e),
         };
     }
+    notes.push(format!("saved as recovery {}: poo backups recover {} --to <folder>", recovery.id, recovery.id));
     notes.extend(omitted);
     let Some(staged) = staged else { return Ok(false) };
     match staged.commit(None) {

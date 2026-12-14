@@ -671,6 +671,9 @@ enum BackupsCmd {
         to: std::path::PathBuf,
         #[arg(long)]
         dry_run: bool,
+        /// Allow recovery when an entire files backup is missing.
+        #[arg(long)]
+        skip_missing_files: bool,
         #[arg(long, short)]
         yes: bool,
     },
@@ -2581,20 +2584,24 @@ fn backups_cmd(ctx: &Ctx, out: &Out, cmd: BackupsCmd) -> R {
             id,
             to,
             dry_run,
+            skip_missing_files,
             yes,
         } => {
-            let recovery = backup::recovery(&id).ok_or_else(|| CliError::new(
-                "not_found", 3, format!("no recovery `{}`", id)))?;
-            let to = if to.is_absolute() { to } else { std::env::current_dir().map_err(|e| CliError::new("io", 1, e.to_string()))?.join(to) };
-            let preview = backup::preview_recovery(recovery, &to);
+            if backup::recovery(&id).is_none() {
+                return Err(CliError::new("not_found", 3, format!("no recovery `{}`", id)));
+            }
+            let preview = backup::recover(&id, &to, true, skip_missing_files, None)?;
             if !dry_run && !preview.ok {
-                return Err(CliError::new("missing", 2, preview.missing.join("; ")));
+                return Err(CliError::new("missing", 2, preview.missing.iter().chain(&preview.skipped_files).cloned().collect::<Vec<_>>().join("; ")));
             }
             if !dry_run && !yes && (!is_tty(0) || out.json) {
                 return Err(
                     CliError::new("needs_approval", 5, "recovery creates a worktree")
                         .hint("pass --yes"),
                 );
+            }
+            if !dry_run {
+                for warning in &preview.skipped_files { eprintln!("warning: {}", warning); }
             }
             if !dry_run && !yes && !confirm("Create this recovered worktree?") {
                 println!("Cancelled.");
@@ -2603,8 +2610,11 @@ fn backups_cmd(ctx: &Ctx, out: &Out, cmd: BackupsCmd) -> R {
             let plan = if dry_run {
                 preview
             } else {
-                backup::execute_recovery(preview)?
+                backup::recover(&id, &preview.to, false, skip_missing_files, Some(&preview.skipped_files))?
             };
+            if !dry_run && !plan.ok {
+                return Err(CliError::new("missing", 2, plan.missing.iter().chain(&plan.skipped_files).cloned().collect::<Vec<_>>().join("; ")));
+            }
             if out.json {
                 emit(out, &serde_json::to_value(&plan).unwrap_or_default());
             } else {
@@ -2612,6 +2622,7 @@ fn backups_cmd(ctx: &Ctx, out: &Out, cmd: BackupsCmd) -> R {
                 println!("checkout {} at {} (saved branch: {})", plan.to.display(), plan.recovery.head, plan.recovery.branch.as_deref().unwrap_or("detached"));
                 for part in &plan.recovery.parts { println!("  {} {} ({})", if part.available { "available" } else { "missing" }, part.kind, part.backup_id); }
                 for note in &plan.recovery.omitted { println!("  omitted: {}", note); }
+                for warning in &plan.skipped_files { println!("skipped: {}", warning); }
                 for m in &plan.missing {
                     println!("missing: {}", m);
                 }
