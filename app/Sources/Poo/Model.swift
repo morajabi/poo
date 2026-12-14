@@ -500,6 +500,8 @@ struct ScheduleSpec: Codable, Hashable {
     var when_free_below: String?
     var target_free: String?
     var max_bytes: String?
+    var max_items: UInt64?
+    var max_seconds: UInt64?
     var enabled: Bool
     var notify: Bool?
 }

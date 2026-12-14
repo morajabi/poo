@@ -781,10 +781,11 @@ final class Store {
 
     /// Adds or replaces the low-disk guard schedule.
     func setGuard(below: String, target: String, enabled: Bool) async {
-        if schedules.contains(where: { $0.id == "guard" }) {
-            _ = try? await PooCLI.run(["schedule", "rm", "guard"])
-        }
-        await configure(["schedule", "add", "guard", "--preset", "guard", "--when-free-below", below, "--target-free", target])
+        let guardSchedule = schedules.first(where: { $0.id == "guard" })?.schedule
+        var args = ["schedule", "add", "guard", "--preset", "guard", "--when-free-below", below, "--target-free", target]
+        if let limit = guardSchedule?.max_items { args += ["--max-items", String(limit)] }
+        if let limit = guardSchedule?.max_seconds { args += ["--max-seconds", String(limit)] }
+        await configure(args)
         if !enabled { await configure(["schedule", "disable", "guard"]) }
         await loadSchedules()
     }

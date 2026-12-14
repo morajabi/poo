@@ -369,7 +369,7 @@ when_free_below = "10%"
 target_free = "20%"
 ```
 
-A run finishes the current item when a limit is reached and re-evaluates deferred items on the next run.
+The item limit counts clean attempts in execution order. Items skipped by live checks do not use a slot. The time limit includes the scan. A run finishes the current item when a limit is reached and re-evaluates deferred items on the next run. `poo schedule log` records deferred IDs and the reason.
 
 ## Exec providers
 

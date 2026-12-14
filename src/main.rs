@@ -727,11 +727,11 @@ enum ScheduleCmd {
         #[arg(long)]
         max: Option<String>,
         /// Maximum items per run.
-        #[arg(long, value_parser = |s: &str| s.parse::<std::num::NonZeroU64>())]
-        max_items: Option<std::num::NonZeroU64>,
+        #[arg(long)]
+        max_items: Option<u64>,
         /// Maximum elapsed seconds per run.
-        #[arg(long, value_parser = |s: &str| s.parse::<std::num::NonZeroU64>())]
-        max_seconds: Option<std::num::NonZeroU64>,
+        #[arg(long)]
+        max_seconds: Option<u64>,
         #[arg(long)]
         bucket: Vec<String>,
         #[arg(long)]

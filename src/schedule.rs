@@ -138,7 +138,17 @@ fn slot_before(t: i64, h: i64, m: i64) -> i64 {
     }
 }
 
+fn validate_limits(s: &Schedule) -> Result<()> {
+    for (name, value) in [("max_items", s.max_items), ("max_seconds", s.max_seconds)] {
+        if value.is_some_and(|n| n == 0 || n > i64::MAX as u64) {
+            bail!("pass {} as a positive integer up to {}", name, i64::MAX);
+        }
+    }
+    Ok(())
+}
+
 pub fn validate(s: &Schedule, cat: &Catalog) -> Result<()> {
+    validate_limits(s)?;
     if s.id.is_empty() || !s.id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
         bail!("schedule ids use letters, digits, - and _");
     }
@@ -503,34 +513,13 @@ pub fn busy_message() -> String {
     Busy { holder: holder().unwrap_or_default(), waited: 0, cancelled: false }.message()
 }
 
-// A time limit takes precedence when it stops before the retained plan is exhausted.
-fn deferral_reason(cut: bool, unreached: bool) -> &'static str {
-    if unreached { "time limit" } else if cut { "item limit" } else { "" }
-}
-
-fn deferred_items(cut: &[crate::model::Item], planned: &[crate::model::Item], res: &clean::CleanResult, timed: bool) -> (Vec<String>, &'static str, u64) {
-    let unreached: Vec<_> = if timed && !res.cancelled {
-        let reached: std::collections::HashSet<&str> = res.results.iter().map(|r| r.id.as_str()).collect();
-        planned.iter().filter(|i| !reached.contains(i.id.as_str())).collect()
-    } else { vec![] };
-    let reason = deferral_reason(!cut.is_empty(), !unreached.is_empty());
-    let items: Vec<_> = cut.iter().chain(unreached).collect();
-    (items.iter().map(|i| i.id.clone()).collect(), reason, items.iter().map(|i| i.total_bytes).sum())
-}
-
-#[cfg(test)]
-mod limit_tests {
-    #[test]
-    fn time_limit_takes_precedence_when_both_limits_are_configured() {
-        assert_eq!(super::deferral_reason(true, true), "time limit");
-        assert_eq!(super::deferral_reason(true, false), "item limit");
-        assert_eq!(super::deferral_reason(false, false), "");
-    }
-}
-
 /// Runs one schedule now. `dry_run` previews without deleting.
 pub fn run(ctx: &Ctx, s: &Schedule, dry_run: bool) -> Result<RunRecord> {
-    let started = std::time::Instant::now();
+    run_started(ctx, s, dry_run, std::time::Instant::now())
+}
+
+fn run_started(ctx: &Ctx, s: &Schedule, dry_run: bool, started: std::time::Instant) -> Result<RunRecord> {
+    validate_limits(s)?;
     let dry_run = dry_run || crate::clean::read_only();
     let disk = crate::fsutil::disk_info(&crate::util::home());
     if let Some(b) = &s.when_free_below {
@@ -593,16 +582,18 @@ pub fn run(ctx: &Ctx, s: &Schedule, dry_run: bool) -> Result<RunRecord> {
             true
         });
     }
-    let cut = s.max_items.map(|n| usize::try_from(n.get()).unwrap_or(usize::MAX)).filter(|&n| n < plan.items.len()).map(|n| plan.items.split_off(n)).unwrap_or_default();
     let mut opts = CleanOptions::from_config(&ctx.cfg, RiskLevel::Standard, dry_run, &format!("schedule:{}", s.id));
     opts.max_tier = Some(cap);
-    opts.time_limit = s.max_seconds.map(|n| (started, std::time::Duration::from_secs(n.get())));
-    let res = clean::clean(&plan.items, &ctx.cat, &opts);
+    let budget = clean::CleanBudget {
+        max_items: s.max_items,
+        time_limit: s.max_seconds.map(|n| (started, std::time::Duration::from_secs(n))),
+    };
+    let (res, deferred) = clean::clean_bounded(&plan.items, &ctx.cat, &opts, None, Some(budget));
     let mut report = report;
     if !dry_run {
         crate::ops::forget_cleaned(ctx, &mut report, &res);
     }
-    let (deferred, reason, deferred_bytes) = deferred_items(&cut, &plan.items, &res, s.max_seconds.is_some());
+    let (deferred, reason, deferred_bytes) = deferred.map(|d| (d.ids, d.reason, d.bytes)).unwrap_or_default();
     let rec = RunRecord {
         at: now(),
         status: if dry_run { "dry-run".into() } else { "ran".into() },
@@ -674,4 +665,97 @@ pub fn tick() -> Result<Vec<(String, RunRecord)>> {
     }
     save_state(&state);
     Ok(done)
+}
+
+#[cfg(all(test, unix))]
+mod limit_tests {
+    use crate as poo;
+    use std::time::{Duration, SystemTime};
+
+    #[test]
+    fn elapsed_schedule_budget_and_skipped_attempts() {
+        if std::env::var_os("POO_LIMIT_TEST_CHILD").is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "schedule::limit_tests::elapsed_schedule_budget_and_skipped_attempts"])
+                .env("POO_LIMIT_TEST_CHILD", "1")
+                .status().unwrap();
+            assert!(status.success());
+            return;
+        }
+        let base = std::env::temp_dir().join(format!("poo-schedule-limits-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("home/dev")).unwrap();
+        std::fs::create_dir_all(base.join("poo/config/mods")).unwrap();
+        let base = std::fs::canonicalize(base).unwrap();
+        let home = base.join("home");
+        let mut rules = String::new();
+        for name in ["one", "two", "three"] {
+            let dir = home.join("tools").join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("blob"), vec![7u8; 4096]).unwrap();
+            let old = SystemTime::now() - Duration::from_secs(30 * 86400);
+            for path in [dir.join("blob"), dir] {
+                std::fs::File::open(path).unwrap().set_times(std::fs::FileTimes::new().set_accessed(old).set_modified(old)).unwrap();
+            }
+            rules.push_str(&format!("\n[[rule]]\nid = \"fake.{name}\"\nname = \"{name}\"\nbucket = \"caches\"\nkind = \"path\"\npaths = [\"~/tools/{name}\"]\ncost = \"rebuild\"\n"));
+        }
+        std::fs::write(base.join("poo/config/mods/fake.toml"), rules).unwrap();
+        std::fs::write(base.join("poo/config/config.toml"), "roots = [\"~/dev\"]\n[scan]\nmin_item_bytes = 1\n").unwrap();
+        std::env::set_var("HOME", &home);
+        std::env::set_var("POO_HOME", base.join("poo"));
+        std::env::set_var("POO_READ_ONLY", "1");
+        std::env::set_var("POO_CLEAN_ONLY_UNDER", &home);
+        std::env::set_var("POO_NO_TELEMETRY", "1");
+        std::env::set_var("POO_ISOLATED", "1");
+        let ctx = poo::ops::Ctx::load().unwrap();
+        let mut schedule = super::presets().into_iter().find(|p| p.0 == "nightly").unwrap().2;
+        schedule.max_items = Some(1);
+        schedule.max_seconds = Some(1);
+        let started = std::time::Instant::now().checked_sub(Duration::from_secs(2)).unwrap();
+        let rec = super::run_started(&ctx, &schedule, true, started).unwrap();
+        assert_eq!(rec.cleaned, 0);
+        assert_eq!(rec.deferred.len(), 3);
+        assert_eq!(rec.deferred_reason, "time limit");
+
+        let report = poo::scan::scan_auto_saved(&ctx.cfg, &ctx.cat, &Default::default()).unwrap();
+        let mut items = report.items.clone();
+        assert_eq!(items.len(), 3);
+        items[0].path.push_str("/missing-longer-than-other-paths");
+        let opts = poo::clean::CleanOptions::from_config(&ctx.cfg, poo::model::RiskLevel::Standard, true, "schedule:test");
+        let budget = poo::clean::CleanBudget { max_items: Some(1), time_limit: None };
+        let (result, deferred) = poo::clean::clean_bounded(&items, &ctx.cat, &opts, None, Some(budget));
+        assert_eq!(result.skipped, 1);
+        assert_eq!(result.cleaned, 1);
+        assert_eq!(deferred.unwrap().ids.len(), 1);
+        schedule.max_items = None;
+        schedule.max_seconds = None;
+        let encoded = toml::to_string(&schedule).unwrap();
+        for key in ["max_items", "max_seconds"] {
+            let parsed = toml::from_str::<poo::config::Schedule>(&format!("{}\n{} = 0\n", encoded, key)).unwrap();
+            assert!(poo::schedule::run(&ctx, &parsed, true).is_err());
+        }
+        let mut too_large = schedule.clone();
+        too_large.max_items = Some(i64::MAX as u64 + 1);
+        assert!(poo::schedule::run(&ctx, &too_large, true).is_err());
+        schedule.max_items = Some(1);
+        let limited = poo::schedule::run(&ctx, &schedule, true).unwrap();
+        assert_eq!(limited.cleaned, 1, "{limited:?}");
+        assert_eq!(limited.deferred.len(), 2);
+        assert_eq!(limited.deferred_reason, "item limit");
+        assert!(limited.message.contains("item limit"));
+        schedule.max_items = None;
+        assert_eq!(poo::schedule::run(&ctx, &schedule, true).unwrap().cleaned, 3);
+        let report = poo::scan::scan_auto_saved(&ctx.cfg, &ctx.cat, &Default::default()).unwrap();
+        let items: Vec<_> = report.items.iter().filter(|i| limited.deferred.contains(&i.id)).cloned().collect();
+        assert_eq!(items.len(), 2);
+        let path = &items[0].path;
+        let now = SystemTime::now();
+        for p in [std::path::Path::new(path).join("blob"), std::path::PathBuf::from(path)] {
+            std::fs::File::open(p).unwrap().set_times(std::fs::FileTimes::new().set_accessed(now).set_modified(now)).unwrap();
+        }
+        let after = poo::schedule::run(&ctx, &schedule, true).unwrap();
+        assert_eq!(after.cleaned, 2, "{after:?}");
+
+        std::fs::remove_dir_all(base).unwrap();
+    }
 }

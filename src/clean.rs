@@ -39,8 +39,6 @@ pub struct CleanOptions {
     pub hot_minutes: u64,
     /// The user's configured roots on external volumes (`safe_configured_roots`).
     pub allowed_roots: Vec<PathBuf>,
-    /// Stop starting items when this elapsed-time budget is spent.
-    pub time_limit: Option<(std::time::Instant, std::time::Duration)>,
 }
 
 impl Default for CleanOptions {
@@ -57,7 +55,6 @@ impl Default for CleanOptions {
             unattended: false,
             hot_minutes: 60,
             allowed_roots: vec![],
-            time_limit: None,
         }
     }
 }
@@ -77,7 +74,6 @@ impl CleanOptions {
             unattended: false,
             hot_minutes: cfg.scan.hot_minutes as u64,
             allowed_roots: safe_configured_roots(&cfg.roots),
-            time_limit: None,
         }
     }
 }
@@ -1446,6 +1442,21 @@ pub fn clean(items: &[Item], cat: &Catalog, opts: &CleanOptions) -> CleanResult 
 }
 
 pub fn clean_with(items: &[Item], cat: &Catalog, opts: &CleanOptions, progress: Option<&dyn Fn(&CleanProgress)>) -> CleanResult {
+    clean_bounded(items, cat, opts, progress, None).0
+}
+
+pub(crate) struct CleanBudget {
+    pub max_items: Option<u64>,
+    pub time_limit: Option<(std::time::Instant, std::time::Duration)>,
+}
+
+pub(crate) struct Deferred {
+    pub ids: Vec<String>,
+    pub bytes: u64,
+    pub reason: &'static str,
+}
+
+pub(crate) fn clean_bounded(items: &[Item], cat: &Catalog, opts: &CleanOptions, progress: Option<&dyn Fn(&CleanProgress)>, budget: Option<CleanBudget>) -> (CleanResult, Option<Deferred>) {
     let forced;
     let opts = if read_only() && !opts.dry_run {
         forced = CleanOptions { dry_run: true, ..opts.clone() };
@@ -1486,13 +1497,24 @@ pub fn clean_with(items: &[Item], cat: &Catalog, opts: &CleanOptions, progress: 
     // Nested artifacts first, worktrees last, so git worktree remove sees fewer files.
     let mut ordered: Vec<&Item> = items.iter().collect();
     ordered.sort_by_key(|i| (i.action.kind == ActionKind::WorktreeRemove, std::cmp::Reverse(i.path.len())));
-    for item in ordered {
+    let mut attempts = 0u64;
+    let mut deferred = None;
+    for (index, item) in ordered.iter().enumerate() {
         if CANCEL.load(std::sync::atomic::Ordering::SeqCst) {
             cancelled = true;
             break;
         }
-        if opts.time_limit.is_some_and(|(t, d)| t.elapsed() >= d) {
-            break;
+        if let Some(budget) = &budget {
+            let reason = if budget.time_limit.is_some_and(|(t, d)| t.elapsed() >= d) {
+                Some("time limit")
+            } else if budget.max_items.is_some_and(|n| attempts >= n) {
+                Some("item limit")
+            } else { None };
+            if let Some(reason) = reason {
+                let remaining = &ordered[index..];
+                deferred = Some(Deferred { ids: remaining.iter().map(|i| i.id.clone()).collect(), bytes: remaining.iter().map(|i| i.total_bytes).sum(), reason });
+                break;
+            }
         }
         if let Some(cb) = progress {
             cb(&CleanProgress { event: "clean-progress", done: results.len(), total: total_count, freed_bytes: freed, total_bytes, current: item.name.clone(), status: "working".into() });
@@ -1539,6 +1561,7 @@ pub fn clean_with(items: &[Item], cat: &Catalog, opts: &CleanOptions, progress: 
             results.push(res);
             continue;
         }
+        attempts += 1;
         if opts.dry_run {
             res.status = "would-clean".into();
             freed += res.bytes;
@@ -1606,7 +1629,7 @@ pub fn clean_with(items: &[Item], cat: &Catalog, opts: &CleanOptions, progress: 
     let snapshot_note = (!opts.dry_run && erased_bytes > 2_000_000_000 && after < before + erased_bytes / 4)
         .then(snapshot_hint)
         .flatten();
-    CleanResult {
+    (CleanResult {
         cancelled,
         background_delete: graveyard_busy,
         erasing_bytes,
@@ -1621,7 +1644,7 @@ pub fn clean_with(items: &[Item], cat: &Catalog, opts: &CleanOptions, progress: 
         results,
         snapshot_note,
         read_only: (read_only() && opts.dry_run).then(|| READ_ONLY_NOTE.to_string()),
-    }
+    }, deferred)
 }
 
 /// Local Time Machine snapshots keep deleted files on disk until macOS thins them.

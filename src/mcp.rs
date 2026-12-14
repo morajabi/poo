@@ -77,13 +77,13 @@ fn tools() -> Value {
          }, "required": ["action"]}},
         {"name": "setup_brief", "description": "A brief for configuring poo to this user's workflows: machine, space, projects, duplication, everything poo knows, questions to ask and commands to apply.",
          "inputSchema": {"type": "object", "properties": {}}},
-        {"name": "schedules", "description": "Routine cleanups run by a launchd agent (standard mode only, rescan first). Actions: list, presets, add (preset, or id with plan+every; optional at HH:MM, when_free_below, target_free, max_bytes, buckets, exclude_buckets, tags, exclude_tags), remove, enable, disable, run (id, dry_run). add, enable and a real run return a preview of what the schedule would clean until you pass approved_by_user: true, which you may only do after showing that preview to the user and getting a yes, even when they asked for the schedule.",
+        {"name": "schedules", "description": "Routine cleanups run by a launchd agent (standard mode only, rescan first). Actions: list, presets, add (preset, or id with plan+every; optional at HH:MM, when_free_below, target_free, max_bytes, max_items, max_seconds, buckets, exclude_buckets, tags, exclude_tags), remove, enable, disable, run (id, dry_run). add, enable and a real run return a preview of what the schedule would clean until you pass approved_by_user: true, which you may only do after showing that preview to the user and getting a yes, even when they asked for the schedule.",
          "inputSchema": {"type": "object", "properties": {
             "action": {"type": "string", "enum": ["list", "presets", "add", "remove", "enable", "disable", "run"]},
             "id": {"type": "string"}, "preset": {"type": "string"}, "plan": {"type": "string"},
             "every": {"type": "string"}, "at": {"type": "string"}, "when_free_below": {"type": "string"},
             "target_free": {"type": "string"}, "max_bytes": {"type": "string"},
-            "max_items": {"type": "integer", "minimum": 1}, "max_seconds": {"type": "integer", "minimum": 1},
+            "max_items": {"type": "integer", "minimum": 1, "maximum": 9223372036854775807i64}, "max_seconds": {"type": "integer", "minimum": 1, "maximum": 9223372036854775807i64},
             "buckets": {"type": "array", "items": {"type": "string"}}, "exclude_buckets": {"type": "array", "items": {"type": "string"}},
             "tags": {"type": "array", "items": {"type": "string"}}, "exclude_tags": {"type": "array", "items": {"type": "string"}},
             "dry_run": {"type": "boolean", "default": true},
@@ -563,7 +563,7 @@ fn schedules_tool(ctx: &mut Ctx, a: &Value) -> Result<Value> {
             if let Some(v) = s(a, "max_bytes") { x.max_bytes = Some(v); }
             for (key, field) in [("max_items", &mut x.max_items), ("max_seconds", &mut x.max_seconds)] {
                 if let Some(v) = a.get(key).filter(|v| !v.is_null()) {
-                    *field = Some(v.as_u64().and_then(std::num::NonZeroU64::new).ok_or_else(|| anyhow!("pass {} as a positive integer", key))?);
+                    *field = Some(v.as_u64().ok_or_else(|| anyhow!("pass {} as a positive integer", key))?);
                 }
             }
             for (k, f) in [("buckets", &mut x.buckets), ("exclude_buckets", &mut x.exclude_buckets), ("tags", &mut x.tags), ("exclude_tags", &mut x.exclude_tags)] {

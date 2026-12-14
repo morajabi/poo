@@ -290,10 +290,10 @@ pub struct Schedule {
     pub max_bytes: Option<String>,
     /// Maximum planned items per run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_items: Option<std::num::NonZeroU64>,
+    pub max_items: Option<u64>,
     /// Maximum elapsed seconds per run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_seconds: Option<std::num::NonZeroU64>,
+    pub max_seconds: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub buckets: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
