@@ -105,7 +105,6 @@ action = "delete"          # delete | trash | command
   the listed rule IDs. `params.parent_name` and `params.grandparent_file` require a real
   parent directory of that name and a file in its parent. `params.children_by_name` maps
   name globs to lists of child globs, at least one of which must match for that name.
-  `params.recheck_on_change = true` rechecks an indexed artifact when its path changes.
 - `provider` asks a provider for items. Built-in providers: `git-worktrees`,
   `git-ignored`, `xcode-derived-data`, `simulator-devices`, `simulator-runtimes`,
   `docker`, `homebrew`, `versions`, `exec`. Providers take parameters under `params`.

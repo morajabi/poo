@@ -171,7 +171,7 @@ impl Rule {
 
     pub(crate) fn matches_artifact_with_context(&self, name: &str, path: &Path, parent: &[String], children: &[String], context: bool) -> bool {
         if !context || self.param_str("parent_name").is_some_and(|n| {
-            !is_single_name(&n) || !path.parent().is_some_and(|p| p.file_name().is_some_and(|v| v == n.as_str()))
+            !path.parent().is_some_and(|p| p.file_name().is_some_and(|v| v == n.as_str()))
         }) { return false; }
         if self.kind != RuleKind::Artifact || !self.names.matches(name) {
             return false;

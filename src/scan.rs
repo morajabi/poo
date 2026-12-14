@@ -2667,36 +2667,19 @@ pub fn scan_incremental(cfg: &Config, cat: &Catalog, opts: &ScanOptions) -> Opti
         }
     }
 
-    // Recheck package context and discover new nested output before reusing the index.
-    let mut nested_excludes = globset::GlobSetBuilder::new();
-    for pattern in &cfg.scan.exclude {
-        if let Ok(glob) = globset::Glob::new(&expand(pattern).to_string_lossy()) { nested_excludes.add(glob); }
+    // Discover new nested output before reusing the index.
+    let mut gb = globset::GlobSetBuilder::new();
+    for x in &cfg.scan.exclude {
+        if let Ok(g) = globset::Glob::new(&expand(x).to_string_lossy()) {
+            gb.add(g);
+        }
     }
-    let nested_excludes = nested_excludes.build().unwrap_or_else(|_| globset::GlobSet::empty());
+    let exclude_globs = gb.build().unwrap_or_else(|_| globset::GlobSet::empty());
     let artifacts: Vec<&Rule> = cat
         .enabled_rules()
         .filter(|r| r.kind == RuleKind::Artifact && !r.ignored)
         .collect();
     for raw in &raws {
-        if cat.rule(&raw.rule).is_some_and(|r| r.params.get("recheck_on_change").and_then(|v| v.as_bool()) == Some(true))
-            && changed
-                .iter()
-                .any(|c| raw.path.starts_with(c) || c.starts_with(&raw.path))
-        {
-            let children = names(&read_entries_lite(&raw.path));
-            let parent = raw
-                .path
-                .parent()
-                .map(|p| names(&read_entries_lite(p)))
-                .unwrap_or_default();
-            let name = raw.path.file_name().unwrap_or_default().to_string_lossy();
-            if !cat
-                .rule(&raw.rule)
-                .is_some_and(|r| r.matches_artifact(&name, &raw.path, &parent, &children))
-            {
-                return full_walk_because(&started, "nested artifact no longer matches".into());
-            }
-        }
         if raw.origin != "walk" || !dirty.contains(&raw.path) {
             continue;
         }
@@ -2714,7 +2697,7 @@ pub fn scan_incremental(cfg: &Config, cat: &Catalog, opts: &ScanOptions) -> Opti
             dev,
         )
         .iter()
-        .any(|(p, _, _)| !known.contains(p) && !nested_excludes.is_match(p))
+        .any(|(p, _, _)| !known.contains(p) && !exclude_globs.is_match(p))
         {
             return full_walk_because(&started, "new nested artifact".into());
         }
@@ -2760,12 +2743,6 @@ pub fn scan_incremental(cfg: &Config, cat: &Catalog, opts: &ScanOptions) -> Opti
     trace(&started, "resize");
     // Structural changes in dev roots: new build folders, new checkouts.
     let current = Mutex::new(String::new());
-    let mut gb = globset::GlobSetBuilder::new();
-    for x in &cfg.scan.exclude {
-        if let Ok(g) = globset::Glob::new(&expand(x).to_string_lossy()) {
-            gb.add(g);
-        }
-    }
     let mut exclude: HashSet<PathBuf> = known.clone();
     exclude.insert(home().join("Library"));
     exclude.insert(home().join("OrbStack"));
@@ -2776,7 +2753,7 @@ pub fn scan_incremental(cfg: &Config, cat: &Catalog, opts: &ScanOptions) -> Opti
         ignored_rule: rule_with_provider(cat, "git-ignored").into_iter().next(),
         ctx: &ctx,
         exclude,
-        exclude_globs: gb.build().unwrap_or_else(|_| globset::GlobSet::empty()),
+        exclude_globs,
         max_depth: cfg.scan.max_depth,
         items: Mutex::new(vec![]),
         projects: Mutex::new(vec![]),

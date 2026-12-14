@@ -198,7 +198,6 @@ stacks = ["swift"]
 names = ["out", "index-build", "*-*-*"]
 params.parent_name = ".build"
 params.grandparent_file = "Package.swift"
-params.recheck_on_change = true
 params.children_by_name = { out = ["Products", "Intermediates.noindex", "ModuleCache.noindex"], index-build = ["*-*-*"], "*-*-*" = ["debug", "release"] }
 cost = "rebuild"
 rebuild = "swift build / swift test (no download needed)"

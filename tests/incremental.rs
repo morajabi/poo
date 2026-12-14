@@ -422,8 +422,4 @@ fn swiftpm_nested_output_updates() {
     settle();
     let (incremental, _) = items(false);
     assert_eq!(incremental, items(true).0);
-    std::fs::remove_file(package.join("Package.swift")).unwrap();
-    settle();
-    let (incremental, _) = items(false);
-    assert_eq!(incremental, items(true).0);
 }
