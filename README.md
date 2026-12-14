@@ -115,6 +115,8 @@ Homebrew.
 | warm | in active use | deep, emergency |
 | hot | a build or its app is running | never |
 | review | big downloads, unknown folders, uncommitted worktrees, build folders holding a likely credential | never |
+
+Build outputs are checked for likely credential names without reading file contents. Common sample suffixes are excluded, as are package `.env` files in `node_modules` and clearly labelled test data inside dependency checkouts. A credential found after a scan requires a rescan before an explicit forced clean; incomplete checks and mount boundaries also receive review.
 | protected | data, Docker volumes, projects you protected | never |
 
 Schedules and the low-disk guard stop at `idle` by default. Nothing automatic ever touches

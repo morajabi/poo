@@ -361,7 +361,32 @@ pub fn is_git_dir(p: &Path) -> bool {
 
 /// Find the first matching entry below `dir`, without following links. An unfinished
 /// walk returns an error because it cannot establish that no match exists.
-pub(crate) fn first_below(dir: &Path, hit: &dyn Fn(&Path, bool) -> bool) -> Result<Option<PathBuf>, String> {
+pub(crate) fn first_below(
+    dir: &Path,
+    hit: &dyn Fn(&Path, bool) -> bool,
+) -> Result<Option<PathBuf>, String> {
+    first_below_inner(dir, hit, false)
+}
+
+pub(crate) fn first_below_same_device(
+    dir: &Path,
+    hit: &dyn Fn(&Path, bool) -> bool,
+) -> Result<Option<PathBuf>, String> {
+    first_below_inner(dir, hit, true)
+}
+
+fn first_below_inner(
+    dir: &Path,
+    hit: &dyn Fn(&Path, bool) -> bool,
+    same_device: bool,
+) -> Result<Option<PathBuf>, String> {
+    #[cfg(unix)]
+    let root_dev = {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::symlink_metadata(dir)
+            .map_err(|e| e.to_string())?
+            .dev()
+    };
     let mut stack = vec![dir.to_path_buf()];
     let mut seen = 0usize;
     while let Some(d) = stack.pop() {
@@ -369,14 +394,32 @@ pub(crate) fn first_below(dir: &Path, hit: &dyn Fn(&Path, bool) -> bool) -> Resu
         if seen > WALK_LIMIT {
             return Err(format!("more than {} folders to look through", WALK_LIMIT));
         }
-        let rd = std::fs::read_dir(&d).map_err(|e| format!("could not read {}: {}", d.display(), e))?;
+        let rd =
+            std::fs::read_dir(&d).map_err(|e| format!("could not read {}: {}", d.display(), e))?;
         for e in rd {
             let e = e.map_err(|e| format!("could not read directory entry: {}", e))?;
-            let is_dir = e.file_type().map_err(|e| format!("could not inspect directory entry: {}", e))?.is_dir();
+            let is_dir = e
+                .file_type()
+                .map_err(|e| format!("could not inspect directory entry: {}", e))?
+                .is_dir();
             if hit(&e.path(), is_dir) {
                 return Ok(Some(e.path()));
             }
             if is_dir {
+                #[cfg(unix)]
+                if same_device {
+                    use std::os::unix::fs::MetadataExt;
+                    let metadata = std::fs::symlink_metadata(e.path())
+                        .map_err(|e| format!("could not inspect directory: {}", e))?;
+                    if !metadata.file_type().is_dir() {
+                        return Err("directory changed during credential check".into());
+                    }
+                    if metadata.dev() != root_dev {
+                        return Err("mount boundary in build output".into());
+                    }
+                }
+                #[cfg(not(unix))]
+                let _ = same_device;
                 stack.push(e.path());
             }
         }
