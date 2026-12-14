@@ -570,7 +570,36 @@ pub fn isolated() -> bool {
     std::env::var_os("POO_ISOLATED").is_some()
 }
 
+/// Runs `f` in a pool of its own instead of the global one, so its threads can run at
+/// background priority (`scan.low_priority`) while the thread that asked, often the
+/// interface, keeps its own. A scan that runs inside another one keeps the pool it is in.
+fn in_scan_pool<T: Send>(cfg: &Config, f: impl FnOnce() -> T + Send) -> T {
+    if rayon::current_thread_index().is_some() {
+        return f();
+    }
+    let low = cfg.scan.low_priority;
+    crate::util::set_background_children(low);
+    let built = rayon::ThreadPoolBuilder::new()
+        .thread_name(|i| format!("poo-scan-{i}"))
+        .start_handler(move |_| {
+            if low {
+                crate::util::lower_thread_priority();
+            }
+        })
+        .build();
+    let out = match built {
+        Ok(pool) => pool.install(f),
+        Err(_) => f(),
+    };
+    crate::util::set_background_children(false);
+    out
+}
+
 pub fn scan(cfg: &Config, cat: &Catalog, opts: &ScanOptions) -> Report {
+    in_scan_pool(cfg, || scan_walk(cfg, cat, opts))
+}
+
+fn scan_walk(cfg: &Config, cat: &Catalog, opts: &ScanOptions) -> Report {
     let started = Instant::now();
     let ctx = SizeCtx::recording(HashMap::new());
     let phase = Mutex::new(String::from("starting"));
@@ -2542,6 +2571,10 @@ pub fn nearest_known(p: &Path, known: &HashSet<PathBuf>) -> Option<PathBuf> {
 
 /// Rescans using the index and the FSEvents journal. None when a full scan is needed.
 pub fn scan_incremental(cfg: &Config, cat: &Catalog, opts: &ScanOptions) -> Option<Report> {
+    in_scan_pool(cfg, || scan_incremental_in(cfg, cat, opts))
+}
+
+fn scan_incremental_in(cfg: &Config, cat: &Catalog, opts: &ScanOptions) -> Option<Report> {
     let started = Instant::now();
     if opts.roots.is_some() || opts.no_providers || opts.roots_only {
         return full_walk_because(&started, "partial scan (roots or providers chosen)".into());
@@ -3051,6 +3084,28 @@ fn blocked_warnings() -> Vec<String> {
         ));
     }
     out
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod priority_tests {
+    use super::*;
+
+    fn background() -> bool {
+        // SAFETY: getpriority takes plain integers; who 0 is the calling thread.
+        unsafe { libc::getpriority(libc::PRIO_DARWIN_THREAD, 0) == 1 }
+    }
+
+    #[test]
+    fn scan_threads_run_in_the_background_and_the_caller_does_not() {
+        let mut cfg = Config::default();
+        assert!(cfg.scan.low_priority);
+        let workers = in_scan_pool(&cfg, || rayon::broadcast(|_| background()));
+        assert!(!workers.is_empty() && workers.iter().all(|b| *b));
+        assert!(!background());
+        cfg.scan.low_priority = false;
+        let workers = in_scan_pool(&cfg, || rayon::broadcast(|_| background()));
+        assert!(workers.iter().all(|b| !*b));
+    }
 }
 
 #[cfg(test)]

@@ -259,20 +259,54 @@ pub fn run_capture(cmd: &[&str], timeout_secs: u64) -> Option<String> {
     run_capture_bytes(cmd, timeout_secs).map(|out| String::from_utf8_lossy(&out).into_owned())
 }
 
+/// Set while a scan runs at background priority: what it starts runs there too.
+static BACKGROUND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_background_children(on: bool) {
+    BACKGROUND.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Puts the calling thread at background priority: lowest CPU priority, throttled disk and
+/// network I/O (`PRIO_DARWIN_BG`). Only that thread: the interface and the rest of the process
+/// keep their priority. Does nothing off macOS.
+pub fn lower_thread_priority() {
+    #[cfg(target_os = "macos")]
+    // SAFETY: setpriority takes plain integers; `who` 0 is the calling thread.
+    unsafe {
+        libc::setpriority(libc::PRIO_DARWIN_THREAD, 0, libc::PRIO_DARWIN_BG);
+    }
+}
+
+/// Puts a child that just started at background priority when scans run there. Set after the
+/// spawn, from here: a `pre_exec` hook would make every start a fork instead of a posix_spawn.
+fn background_child(pid: u32) {
+    if !BACKGROUND.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    // SAFETY: setpriority takes plain integers; a child that already exited is just an error.
+    unsafe {
+        libc::setpriority(libc::PRIO_DARWIN_PROCESS, pid as libc::id_t, libc::PRIO_DARWIN_BG);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = pid;
+}
+
 pub(crate) fn run_capture_bytes(cmd: &[&str], timeout_secs: u64) -> Option<Vec<u8>> {
     use std::io::Read;
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
     // Its own process group, so a timeout also stops what it started.
-    let mut child = Command::new(cmd.first()?)
+    let mut command = Command::new(cmd.first()?);
+    command
         .args(&cmd[1..])
         .env("PATH", tool_path(cmd.first()?))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .process_group(0)
-        .spawn()
-        .ok()?;
+        .process_group(0);
+    let mut child = command.spawn().ok()?;
+    background_child(child.id());
     let mut stdout = child.stdout.take()?;
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
