@@ -140,12 +140,15 @@ pub struct Plan {
     pub config: Config,
     #[serde(skip)]
     steps: Vec<Step>,
+    #[serde(skip)]
+    config_before: Option<Vec<u8>>,
 }
 #[derive(Clone)]
 struct Step {
     id: String,
     kind: &'static str,
     path: Option<String>,
+    existing_hook: bool,
 }
 
 fn merge(base: &mut Value, patch: Value) {
@@ -175,34 +178,54 @@ fn merge(base: &mut Value, patch: Value) {
         (a, b) => *a = b,
     }
 }
-fn diffs(
-    old: Option<&Value>,
-    new: &Value,
-    defaults: Option<&Value>,
-    key: &[String],
-    out: &mut Vec<Change>,
-) {
-    if let Value::Table(t) = new {
-        if !t.is_empty() {
-            for (k, v) in t {
-                diffs(
-                    old.and_then(|x| x.get(k)),
-                    v,
-                    defaults.and_then(|x| x.get(k)),
-                    &[key, &[k.clone()]].concat(),
-                    out,
-                );
+fn diffs(old: Option<&Value>, new: &Value, explicit: Option<&Value>, key: &[String], out: &mut Vec<Change>) {
+    if old == Some(new) { return; }
+    if let Value::Table(table) = new {
+        if !table.is_empty() {
+            for (k, v) in table {
+                diffs(old.and_then(|x| x.get(k)), v, explicit.and_then(|x| x.get(k)), &[key, &[k.clone()]].concat(), out);
+            }
+            if let Some(Value::Table(previous)) = old {
+                for (k, v) in previous {
+                    if !table.contains_key(k) {
+                        out.push(Change { key: [key, &[k.clone()]].concat().join("."), action: "removes".into(), old: Some(v.clone()), new: v.clone() });
+                    }
+                }
             }
             return;
         }
     }
-    if old != Some(new) {
-        out.push(Change {
-            key: key.join("."),
-            action: if old == defaults { "sets" } else { "replaces" }.into(),
-            old: old.cloned(),
-            new: new.clone(),
-        });
+    if let (Some(Value::Array(previous)), Value::Array(next)) = (old, new) {
+        for item in next {
+            if let Some(id) = item.get("id").and_then(Value::as_str) {
+                if let Some(prior) = previous.iter().find(|v| v.get("id").and_then(Value::as_str) == Some(id)) {
+                    diffs(Some(prior), item, Some(prior), &[key, &[id.to_owned()]].concat(), out);
+                } else {
+                    out.push(Change { key: key.join("."), action: "adds".into(), old: None, new: item.clone() });
+                }
+            } else if !previous.contains(item) {
+                out.push(Change { key: key.join("."), action: "adds".into(), old: None, new: item.clone() });
+            }
+        }
+        for item in previous {
+            if item.get("id").is_none() && !next.contains(item) {
+                out.push(Change { key: key.join("."), action: "removes".into(), old: Some(item.clone()), new: item.clone() });
+            }
+        }
+        return;
+    }
+    out.push(Change {
+        key: key.join("."),
+        action: if explicit.is_some() { "replaces" } else { "sets" }.into(),
+        old: old.cloned(), new: new.clone(),
+    });
+}
+
+fn config_bytes() -> Result<Option<Vec<u8>>> {
+    match std::fs::read(config::config_path()) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -265,6 +288,8 @@ fn mcp_preflight(id: &str, path: &str) -> Result<()> {
 }
 
 pub fn plan(cfg: &Config, mut profile: Profile, cat: &Catalog) -> Result<Plan> {
+    let config_before = config_bytes()?;
+    let explicit: Option<Value> = config_before.as_deref().and_then(|b| std::str::from_utf8(b).ok()).and_then(|s| s.parse().ok());
     let mut missing = vec![];
     let mut left_alone = vec![];
     let mut steps = vec![];
@@ -297,7 +322,6 @@ pub fn plan(cfg: &Config, mut profile: Profile, cat: &Catalog) -> Result<Plan> {
         }
     }
     let old = Value::try_from(cfg)?;
-    let defaults = Value::try_from(Config::default())?;
     let incoming_schedules: Vec<Schedule> = profile.config.get("schedule").cloned().map(Value::try_into).transpose().map_err(|_| anyhow!("invalid config.schedule"))?.unwrap_or_default();
     let mut effective = old.clone();
     merge(&mut effective, Value::Table(profile.config));
@@ -326,7 +350,7 @@ pub fn plan(cfg: &Config, mut profile: Profile, cat: &Catalog) -> Result<Plan> {
     }
     let effective = Value::try_from(&next)?;
     let mut changes = vec![];
-    diffs(Some(&old), &effective, Some(&defaults), &[], &mut changes);
+    diffs(Some(&old), &effective, explicit.as_ref(), &[], &mut changes);
     for id in profile
         .integrations
         .into_iter()
@@ -348,6 +372,7 @@ pub fn plan(cfg: &Config, mut profile: Profile, cat: &Catalog) -> Result<Plan> {
                     id: id.clone(),
                     kind: "skill",
                     path: Some(path.clone()),
+                    existing_hook: false,
                 });
             } else if !t.skill_current {
                 left_alone.push(format!("{} skill differs, left alone; refresh with poo integration install {} --skill-only", id, id));
@@ -370,6 +395,7 @@ pub fn plan(cfg: &Config, mut profile: Profile, cat: &Catalog) -> Result<Plan> {
                 id: id.clone(),
                 kind: "mcp",
                 path: t.mcp_config.clone(),
+                existing_hook: false,
             });
         }
     }
@@ -396,6 +422,7 @@ pub fn plan(cfg: &Config, mut profile: Profile, cat: &Catalog) -> Result<Plan> {
                 id,
                 kind: "hook",
                 path: Some(t.file.clone()),
+                existing_hook: t.installed,
             });
         }
     }
@@ -436,6 +463,7 @@ pub fn plan(cfg: &Config, mut profile: Profile, cat: &Catalog) -> Result<Plan> {
         undo,
         config: next,
         steps,
+        config_before,
     })
 }
 
@@ -453,6 +481,7 @@ fn quote(s: &str) -> String {
 }
 fn step_undo(s: &Step) -> String {
     match s.kind {
+        "hook" if s.id == "codex" && s.existing_hook => "remove features.hooks = true from Codex config.toml".into(),
         "skill" => format!("remove {}", s.path.as_deref().unwrap_or("skill")),
         "mcp" => format!(
             "edit {} and remove the poo MCP entry{}",
@@ -490,6 +519,9 @@ pub fn apply(plan: Plan) -> Result<Outcome> {
         });
     }
     if config_changed {
+        if config_bytes()? != plan.config_before {
+            bail!("config changed since the preview; reapply the profile to review the new changes");
+        }
         let path = config::config_path();
         if path.exists() {
             use std::io::Write;

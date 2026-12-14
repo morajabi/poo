@@ -87,7 +87,7 @@ fn profile_preview_and_backup_restore() {
     let p = f.file("version=1\n[config.scan]\nwarm_days=12\n");
     let v = json(&f.apply(&p, &["--dry-run"]));
     assert_eq!(v["changes"][0]["old"], 7);
-    assert_eq!(v["changes"][0]["action"], "sets");
+    assert_eq!(v["changes"][0]["action"], "replaces");
     assert_eq!(std::fs::read_to_string(&config).unwrap(), original);
     assert_eq!(f.apply(&p, &[]).status.code(), Some(5));
     let v = json(&f.apply(&p, &["--yes"]));
@@ -425,4 +425,95 @@ fn profile_mcp_ignores_unrelated_hook_setting() {
     let p = f.file("version=1\nintegrations=['codex']\n");
     let v = json(&f.apply(&p, &["--dry-run"]));
     assert!(v["changes"].to_string().contains("mcp.codex"));
+}
+
+#[test]
+fn profile_review_existing_default_is_replaced() {
+    let f = Fixture::new("review-default");
+    std::fs::create_dir_all(f.0.join("poo/config")).unwrap();
+    std::fs::write(f.0.join("poo/config/config.toml"), "[scan]\nwarm_days=7\n").unwrap();
+    let p = f.file("version=1\n[config.scan]\nwarm_days=12\n");
+    let v = json(&f.apply(&p, &["--dry-run"]));
+    assert_eq!(v["changes"][0]["action"], "replaces");
+    assert_eq!(v["changes"][0]["old"], 7);
+}
+
+#[test]
+fn profile_review_append_is_an_addition() {
+    let f = Fixture::new("review-append");
+    std::fs::create_dir_all(f.0.join("poo/config")).unwrap();
+    std::fs::write(f.0.join("poo/config/config.toml"), "[safety]\nkeep=['~/old']\n").unwrap();
+    let p = f.file("version=1\n[config.safety]\nkeep=['~/new']\n");
+    let v = json(&f.apply(&p, &["--dry-run"]));
+    assert!(v["changes"].as_array().unwrap().iter().any(|c| c["key"] == "safety.keep" && c["action"] == "adds" && c["new"] == "~/new"), "{v}");
+}
+
+#[test]
+fn profile_review_schedule_fields_are_visible() {
+    let f = Fixture::new("review-schedule-fields");
+    std::fs::create_dir_all(f.0.join("poo/config")).unwrap();
+    std::fs::write(f.0.join("poo/config/config.toml"), "[[schedule]]\nid='weekly'\nplan='stale'\nevery='1d'\nat='03:30'\ntags=['old']\nenabled=false\nnotify=false\n").unwrap();
+    let p = f.file("version=1\n[[config.schedule]]\nid='weekly'\nplan='stale'\nevery='7d'\ntags=['new']\n");
+    let v = json(&f.apply(&p, &["--dry-run"]));
+    assert!(v["changes"].as_array().unwrap().iter().any(|c| c["key"] == "schedule.weekly.tags" && c["action"] == "removes" && c["old"] == "old"), "{v}");
+    assert!(v["changes"].as_array().unwrap().iter().any(|c| c["key"] == "schedule.weekly.at" && c["action"] == "removes" && c["old"] == "03:30"), "{v}");
+    for field in ["every", "enabled", "notify"] {
+        assert!(v["changes"].as_array().unwrap().iter().any(|c| c["key"] == format!("schedule.weekly.{field}") && c["action"] == "replaces" && !c["old"].is_null()), "{v}");
+    }
+}
+
+#[test]
+fn profile_review_undo_keeps_existing_hook() {
+    let f = Fixture::new("review-hook-undo");
+    std::fs::create_dir_all(f.0.join(".codex")).unwrap();
+    let hook = f.0.join(".codex/hooks.json");
+    let original = r#"{"hooks":{"Stop":[{"hooks":[{"command":"poo hook agent-done"}]}]}}"#;
+    std::fs::write(&hook, original).unwrap();
+    let p = f.file("version=1\nagent_hooks=['codex']\n");
+    let preview = json(&f.apply(&p, &["--dry-run"]));
+    assert!(!preview["undo"].to_string().contains("hooks uninstall"));
+    let v = json(&f.apply(&p, &["--yes"]));
+    assert!(!v["undo"].to_string().contains("hooks uninstall"));
+    assert_eq!(std::fs::read_to_string(hook).unwrap(), original);
+}
+
+#[test]
+fn profile_rechecks_config_after_confirmation() {
+    use std::io::{Read, Write};
+    use std::os::fd::FromRawFd;
+    use std::process::Stdio;
+    let f = Fixture::new("prompt-edit");
+    std::fs::create_dir_all(f.0.join("poo/config")).unwrap();
+    let config = f.0.join("poo/config/config.toml");
+    std::fs::write(&config, "[scan]\nwarm_days=8\n").unwrap();
+    let p = f.file("version=1\n[config.scan]\nwarm_days=12\n");
+    let (mut master, mut slave) = (-1, -1);
+    assert_eq!(unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) }, 0);
+    let mut master = unsafe { std::fs::File::from_raw_fd(master) };
+    let slave = unsafe { std::fs::File::from_raw_fd(slave) };
+    let mut command = Command::new(env!("CARGO_BIN_EXE_poo"));
+    command.args(["profile", "apply", p.to_str().unwrap()])
+        .env("HOME", &f.0).env("POO_HOME", f.0.join("poo"))
+        .env("XDG_CONFIG_HOME", f.0.join("xdg-config")).env("XDG_STATE_HOME", f.0.join("xdg-state"))
+        .env("PATH", f.0.join("empty-path")).env("POO_ISOLATED", "1")
+        .env("POO_NO_LAUNCHD", "1").env("POO_NO_UPDATE_CHECK", "1").env("POO_AGENT", "0")
+        .stdin(Stdio::from(slave)).stdout(Stdio::piped()).stderr(Stdio::piped());
+    for key in ["CODEX_HOME", "CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR", "POO_CONFIG_DIR", "POO_STATE_DIR", "POO_READ_ONLY"] {
+        command.env_remove(key);
+    }
+    let mut child = command.spawn().unwrap();
+    let mut stderr = child.stderr.take().unwrap();
+    let mut prompt = Vec::new();
+    while !prompt.ends_with(b"[y/N] ") {
+        let mut byte = [0];
+        assert_eq!(stderr.read(&mut byte).unwrap(), 1);
+        prompt.push(byte[0]);
+    }
+    let edited = "# edited during confirmation\n[scan]\nwarm_days=9\n";
+    std::fs::write(&config, edited).unwrap();
+    master.write_all(b"y\n").unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(!output.status.success());
+    assert_eq!(std::fs::read_to_string(config).unwrap(), edited);
+    assert!(!f.0.join("poo/state/profile").exists());
 }

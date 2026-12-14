@@ -179,32 +179,32 @@ pub fn status() -> Vec<HookTarget> {
 pub fn status_for(id: Option<&str>) -> Vec<HookTarget> {
     let cs = claude_settings();
     let ch = codex_dir().join("hooks.json");
-    [
-        ("claude", Box::new(|| HookTarget {
-            id: "claude",
-            name: "Claude Code",
+    let mut targets = Vec::new();
+    if id.is_none_or(|id| id == "claude") {
+        targets.push(HookTarget {
+            id: "claude", name: "Claude Code",
             detected: cs.parent().map_or(false, |p| p.is_dir()) || which("claude").is_some(),
             installed: read_json(&cs).map_or(false, |v| has_ours(&v, "SessionEnd")),
-            event: "SessionEnd",
-            file: tilde(&cs),
-        }) as Box<dyn FnOnce() -> HookTarget>),
-        ("codex", Box::new(|| HookTarget {
-            id: "codex",
-            name: "Codex",
+            event: "SessionEnd", file: tilde(&cs),
+        });
+    }
+    if id.is_none_or(|id| id == "codex") {
+        targets.push(HookTarget {
+            id: "codex", name: "Codex",
             detected: codex_dir().is_dir() || which("codex").is_some(),
             installed: read_json(&ch).map_or(false, |v| has_ours(&v, "Stop")),
-            event: "Stop",
-            file: tilde(&ch),
-        })),
-        ("antigravity", Box::new(|| HookTarget {
-            id: "antigravity",
-            name: "Antigravity",
+            event: "Stop", file: tilde(&ch),
+        });
+    }
+    if id.is_none_or(|id| id == "antigravity") {
+        targets.push(HookTarget {
+            id: "antigravity", name: "Antigravity",
             detected: ["config", "antigravity", "antigravity-cli"].iter().any(|d| home().join(".gemini").join(d).is_dir()) || which("agy").is_some(),
             installed: read_json(&antigravity_hooks()).is_ok_and(|v| ag_has_ours(&v, "Stop")),
-            event: "Stop",
-            file: tilde(&antigravity_hooks()),
-        })),
-    ].into_iter().filter_map(|(name, make)| id.is_none_or(|id| id == name).then(make)).collect()
+            event: "Stop", file: tilde(&antigravity_hooks()),
+        });
+    }
+    targets
 }
 
 pub fn install(id: &str) -> Result<String> {
@@ -222,8 +222,10 @@ pub fn install(id: &str) -> Result<String> {
         "codex" => {
             let p = codex_dir().join("hooks.json");
             let mut v = read_json(&p)?;
-            add_ours(&mut v, "Stop", command("codex"));
-            write_atomic(&p, &(serde_json::to_string_pretty(&v)? + "\n"))?;
+            if !has_ours(&v, "Stop") {
+                add_ours(&mut v, "Stop", command("codex"));
+                write_atomic(&p, &(serde_json::to_string_pretty(&v)? + "\n"))?;
+            }
             // Codex runs hooks only with the feature on.
             let cfgp = codex_dir().join("config.toml");
             let text = std::fs::read_to_string(&cfgp).unwrap_or_default();

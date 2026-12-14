@@ -189,7 +189,6 @@ cargo build --release          # CLI
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) and [docs/releasing.md](docs/releasing.md).
 
-
 ## License
 
 [MIT](LICENSE)
