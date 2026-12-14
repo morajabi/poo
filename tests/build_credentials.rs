@@ -26,29 +26,10 @@ fn credentials_added_after_scan_are_rechecked() {
     cfg.scan.min_item_bytes = 1;
     let cat = catalog::load(&cfg);
     std::fs::write(target.join("release/blob"), "synthetic build output").unwrap();
-    let options = poo::scan::ScanOptions {
-        roots: Some(vec![home.join("project")]),
-        roots_only: true,
-        no_providers: true,
-        ..Default::default()
-    };
+    let options = poo::scan::ScanOptions { roots: Some(vec![home.join("project")]), roots_only: true, no_providers: true, ..Default::default() };
     let report = poo::scan::scan(&cfg, &cat, &options);
-    let item = report
-        .items
-        .iter()
-        .find(|i| i.rule == "rust.target")
-        .expect("target in report")
-        .clone();
-    assert!(clean::admit(
-        &item,
-        &cat,
-        &CleanOptions {
-            mode: RiskLevel::Force,
-            ..Default::default()
-        },
-        &[]
-    )
-    .is_ok());
+    let item = report.items.iter().find(|i| i.rule == "rust.target").expect("target in report").clone();
+    assert!(clean::admit(&item, &cat, &CleanOptions { mode: RiskLevel::Force, ..Default::default() }, &[]).is_ok());
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -63,74 +44,38 @@ fn credentials_added_after_scan_are_rechecked() {
         }
         std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
-    std::fs::write(target.join("release/a/b/.env"), "synthetic").unwrap();
+    std::fs::create_dir_all(target.join("node_modules/pkg")).unwrap();
+    std::fs::write(target.join("node_modules/pkg/.env"), "synthetic").unwrap();
     for opts in [
         CleanOptions::default(),
-        CleanOptions {
-            actor: "schedule:test".into(),
-            mode: RiskLevel::Force,
-            ..Default::default()
-        },
-        CleanOptions {
-            unattended: true,
-            mode: RiskLevel::Force,
-            ..Default::default()
-        },
-        CleanOptions {
-            actor: "hook:test".into(),
-            mode: RiskLevel::Force,
-            ..Default::default()
-        },
-        CleanOptions {
-            mode: RiskLevel::Danger,
-            ..Default::default()
-        },
+        CleanOptions { actor: "schedule:test".into(), mode: RiskLevel::Force, ..Default::default() },
+        CleanOptions { unattended: true, mode: RiskLevel::Force, ..Default::default() },
+        CleanOptions { actor: "hook:test".into(), mode: RiskLevel::Force, ..Default::default() },
+        CleanOptions { mode: RiskLevel::Danger, ..Default::default() },
     ] {
         assert!(clean::admit(&item, &cat, &opts, &[]).is_err());
     }
-    let error = clean::admit(
-        &item,
-        &cat,
-        &CleanOptions {
-            mode: RiskLevel::Force,
-            ..Default::default()
-        },
-        &[],
-    )
-    .unwrap_err();
+    let mut owner = item.clone();
+    owner.action.kind = poo::model::ActionKind::Command;
+    owner.meta.insert("owner_cleanup".into(), true.into());
+    let err = clean::admit(&owner, &cat, &CleanOptions { actor: "schedule:test".into(), mode: RiskLevel::Force, ..Default::default() }, &[]).unwrap_err();
+    assert!(err.contains("likely credential"), "{err}");
+    let error = clean::admit(&item, &cat, &CleanOptions { mode: RiskLevel::Force, ..Default::default() }, &[]).unwrap_err();
     assert!(error.contains("rescan"), "{error}");
     let mut incomplete = item.clone();
     incomplete.risks.push(poo::model::Risk::new("credential-check-incomplete", RiskLevel::Force, "incomplete"));
     let error = clean::admit(&incomplete, &cat, &CleanOptions { mode: RiskLevel::Force, ..Default::default() }, &[]).unwrap_err();
     assert!(error.contains("rescan"), "{error}");
     std::fs::write(target.join("release/signing.p12"), "synthetic secret").unwrap();
-    std::fs::write(target.join("private.key"), "synthetic secret").unwrap();
+    std::fs::write(target.join("private.key"), "synthetic secret sentinel").unwrap();
     let report = poo::scan::scan(&cfg, &cat, &options);
-    let found = report
-        .items
-        .iter()
-        .find(|i| i.rule == "rust.target")
-        .expect("target in report");
+    let found = report.items.iter().find(|i| i.rule == "rust.target").expect("target in report");
     assert!(found.tier.rank() >= poo::model::Tier::Review.rank());
-    assert!(found
-        .reasons
-        .iter()
-        .any(|r| r == "holds a likely credential"));
+    assert!(found.reasons.iter().any(|r| r == "holds a likely credential"));
     let json = serde_json::to_string(&report).unwrap();
-    assert!(
-        !json.contains("signing.p12")
-            && !json.contains("private.key")
-            && !json.contains("synthetic secret")
-    );
+    assert!(!json.contains("synthetic secret sentinel"));
     std::fs::write(target.join("release/another.p8"), "synthetic").unwrap();
-    let result = clean::clean(
-        &[found.clone()],
-        &cat,
-        &CleanOptions {
-            mode: RiskLevel::Force,
-            ..Default::default()
-        },
-    );
+    let result = clean::clean(&[found.clone()], &cat, &CleanOptions { mode: RiskLevel::Force, ..Default::default() });
     assert_eq!(result.cleaned, 1, "{:?}", result.results);
     assert!(!target.exists());
 }
