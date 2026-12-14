@@ -285,7 +285,7 @@ fn agent_owner_conflict() -> Option<String> {
     #[cfg(target_os = "linux")]
     let paths = {
         let manager = systemd::Manager::default();
-        if systemd::manager_available(&manager) && systemd::has_overrides(&manager) { return Some("scheduler unit drop-ins exist or could not be checked; scheduler not touched".into()); }
+        if systemd::manager_available(&manager) && systemd::has_overrides(&manager, &systemd::agent_dir()) { return Some("scheduler unit drop-ins exist or could not be checked; scheduler not touched".into()); }
         systemd::unit_paths(&manager, &systemd::agent_dir())
     };
     #[cfg(not(target_os = "linux"))]
