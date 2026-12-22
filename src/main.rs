@@ -1925,10 +1925,10 @@ fn real_main(cli: Cli) -> R {
                 } else {
                     for t in st {
                         println!(
-                            "{:<16} {:<9} skill: {:<10} mcp: {}",
+                            "{:<16} {:<9} skill: {:<17} mcp: {}",
                             t.id,
                             if t.detected { "found" } else { "-" },
-                            if t.skill_current { "current" } else if t.skill_installed { "outdated" } else { "-" },
+                            if t.skill_external { "managed elsewhere" } else if t.skill_current { "current" } else if t.skill_installed { "outdated" } else { "-" },
                             if t.mcp_registered { "registered" } else { "-" }
                         );
                     }
@@ -1946,15 +1946,18 @@ fn real_main(cli: Cli) -> R {
                 } else {
                     vec![agent]
                 };
-                let mut log = vec![];
+                // The app shows only the error, so it carries the reasons.
+                let (mut log, mut failed) = (vec![], vec![]);
                 for id in ids {
                     match poo::agent::install(&id, !mcp_only, !skill_only) {
                         Ok(done) => log.extend(done.into_iter().map(|d| format!("{}: {}", id, d))),
-                        Err(e) => log.push(format!("{}: failed: {}", id, e)),
+                        Err(e) => {
+                            let line = format!("{}: failed: {}", id, e);
+                            failed.push(line.clone());
+                            log.push(line);
+                        }
                     }
                 }
-                // The app shows only the error, so it carries the reasons.
-                let failed: Vec<String> = log.iter().filter(|l| l.contains(": failed: ")).cloned().collect();
                 if out.json {
                     emit(&out, &json!({"done": log}));
                 } else {
@@ -1981,7 +1984,7 @@ fn real_main(cli: Cli) -> R {
         },
         Cmd::Update { background: true, .. } => {
             if let Ok(Some(_)) = poo::update::background_run(ctx.cfg.updates.auto) {
-                refresh_skills();
+                refresh_skills(false);
             }
         }
         Cmd::Update { check, quiet, force, .. } => {
@@ -1999,7 +2002,7 @@ fn real_main(cli: Cli) -> R {
                 }
             } else {
                 let v = poo::update::run(force).map_err(|e| CliError::new("update_failed", 7, e.to_string()))?;
-                refresh_skills();
+                refresh_skills(!out.json && !quiet);
                 if out.json {
                     emit(&out, &json!({"version": v}));
                 } else if v == poo::VERSION {
@@ -2322,11 +2325,12 @@ fn print_doctor(ctx: &Ctx, roots: &[std::path::PathBuf], detected: bool, integra
     for t in found {
         let skill = match (t.skill_path.is_some(), t.skill_installed, t.skill_current) {
             (false, _, _) => None,
+            _ if t.skill_external => Some((true, "skill managed elsewhere")),
             (true, true, true) => Some((true, "skill current")),
             (true, true, false) => Some((false, "skill outdated")),
             (true, false, _) => Some((false, "no skill")),
         };
-        let mcp = t.mcp_config.is_some().then_some(if t.mcp_registered { (true, "MCP installed") } else { (false, "no MCP server") });
+        let mcp = t.mcp_config.is_some().then_some(if t.mcp_registered { (true, "MCP installed") } else if t.skill_installed { (true, "MCP optional") } else { (false, "no MCP server") });
         let parts: Vec<(bool, &str)> = skill.into_iter().chain(mcp).collect();
         let ok = parts.iter().all(|(ok, _)| *ok);
         let text = parts.iter().map(|(_, s)| *s).collect::<Vec<_>>().join(", ");
@@ -2769,9 +2773,15 @@ mod contrib_cmd;
 
 
 /// Refreshes skills poo installed so they match the new binary.
-fn refresh_skills() {
-    for t in poo::agent::status().into_iter().filter(|t| t.skill_installed && !t.skill_current) {
-        let _ = poo::agent::install(t.id, true, false);
+fn refresh_skills(verbose: bool) {
+    for t in poo::agent::status().into_iter().filter(|t| t.skill_installed) {
+        if t.skill_external && verbose {
+            if let Some(file) = &t.skill_path {
+                println!("{}: {}", t.name, poo::agent::external_note(file));
+            }
+        } else if !t.skill_current {
+            let _ = poo::agent::install(t.id, true, false);
+        }
     }
 }
 
