@@ -72,7 +72,11 @@ fn failed_bootstrap_keeps_new_program() {
     let home = setup("failure");
     upgrade(&home);
     fs::write(home.join("launchctl"), "#!/bin/sh\n[ \"$1\" = bootout ]\n").unwrap();
-    poo(&home, &["history"]);
+    let out = command(&home, &["history"]).output().unwrap();
+    assert!(out.status.success());
+    let warning = String::from_utf8(out.stderr).unwrap();
+    assert!(warning.contains("launchctl bootstrap failed"), "{warning:?}");
+    assert!(warning.contains("run `poo schedule install`"), "{warning}");
     assert!(agent(&home).contains("0.1.29/bin/poo"));
     check_status(&home, Some("installed, not loaded"));
     fs::remove_dir_all(home).unwrap();
@@ -130,9 +134,12 @@ fn stale_tick_is_reported_without_reinstalling() {
     let mut state: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     fs::create_dir(home.join("other")).unwrap();
     fs::copy(&path, home.join("other/schedules.json")).unwrap();
+    let reason = "no check in the last day";
+    state["last_tick"] = (poo::util::now() + 86_400).into();
+    fs::write(&path, state.to_string()).unwrap();
+    check_status(&home, Some(reason));
     state["last_tick"] = (poo::util::now() - 3 * 86_400).into();
     fs::write(path, state.to_string()).unwrap();
-    let reason = "no check in the last day";
     check_status(&home, Some(reason));
     for cmd in ["doctor", "schedule"] {
         let out = command(&home, &[cmd, "--text"]).env("POO_STATE_DIR", home.join("other")).output().unwrap();

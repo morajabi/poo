@@ -260,7 +260,7 @@ pub fn agent_stopped(loaded: bool) -> Option<&'static str> {
     // Follow the installed job's state directory, allowing for a night asleep.
     let log = agent?.get("StandardOutPath")?.as_string()?;
     let state = read_state(std::path::Path::new(log).with_file_name("schedules.json"));
-    (now().saturating_sub(state.last_tick) > 86_400).then_some("no check in the last day")
+    (!(0..=86_400).contains(&now().saturating_sub(state.last_tick))).then_some("no check in the last day")
 }
 
 /// Ordinary commands can run with a thinner PATH than the original installer.
@@ -274,7 +274,7 @@ pub fn repair_agent() {
         return;
     }
     if let Some(path) = agent.get("EnvironmentVariables").and_then(|v| v.as_dictionary()).and_then(|env| env.get("PATH")).and_then(|v| v.as_string()) {
-        let _ = install_with(Some(path));
+        let _ = install_with(Some(path)).inspect_err(|e| eprintln!("could not restart the scheduler: {e}; run `poo schedule install`"));
     }
 }
 
