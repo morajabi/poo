@@ -62,6 +62,7 @@ pub struct Target {
     pub skill_path: Option<String>,
     pub skill_installed: bool,
     pub skill_current: bool,
+    pub skill_external: bool,
     pub mcp_config: Option<String>,
     pub mcp_registered: bool,
 }
@@ -149,21 +150,74 @@ fn mcp_path(spec: &Spec) -> Option<String> {
     }
 }
 
+struct Skill {
+    file: PathBuf,
+    external: bool,
+    current: bool,
+}
+
+fn linked_skill(dir: &Path) -> bool {
+    dir.is_symlink() || dir.join("SKILL.md").is_symlink()
+}
+
+fn read_skill(dir: &Path) -> Option<Skill> {
+    let file = dir.join("SKILL.md");
+    if !file.is_file() {
+        return None;
+    }
+    let text = std::fs::read_to_string(&file).ok()?;
+    let mut lines = text.strip_prefix('\u{feff}').unwrap_or(&text).lines();
+    if lines.next()?.trim() != "---" {
+        return None;
+    }
+    let mut named = false;
+    loop {
+        let line = lines.next()?;
+        if line.trim() == "---" {
+            break;
+        }
+        if let Some((_, name)) = line.split_once(':').filter(|(key, value)| key.trim_end() == "name" && value.starts_with(char::is_whitespace)) {
+            let name = name.split_once(" #").map_or(name, |(value, _)| value);
+            named = matches!(name.trim(), "poo" | "'poo'" | "\"poo\"");
+        }
+    }
+    if !named {
+        return None;
+    }
+    let managed = lines.find(|line| !line.trim().is_empty())
+        .is_some_and(|line| line.starts_with("<!-- managed by poo;"));
+    let external = linked_skill(dir) || !managed;
+    let current = external || text.contains(&format!("POO_INTEGRATION_VERSION={} ", INTEGRATION_VERSION));
+    Some(Skill { file, external, current })
+}
+
+fn find_skill(default: &Path) -> Option<Skill> {
+    read_skill(default).or_else(|| {
+        let mut dirs: Vec<_> = std::fs::read_dir(default.parent()?).ok()?.flatten()
+            .map(|entry| entry.path()).collect();
+        dirs.sort();
+        dirs.iter().find_map(|dir| read_skill(dir))
+    })
+}
+
+pub fn external_note(file: &str) -> String {
+    format!("skill at {} managed elsewhere; update it with your skill manager or dotfiles", file)
+}
+
 pub fn status() -> Vec<Target> {
     specs()
         .into_iter()
         .map(|s| {
-            let skill_file = s.skill_dir.as_ref().map(|d| d.join("SKILL.md"));
-            let text = skill_file.as_ref().and_then(|f| std::fs::read_to_string(f).ok());
+            let skill = s.skill_dir.as_deref().and_then(find_skill);
             Target {
                 id: s.id,
                 name: s.name,
                 detected: s.dir.is_dir() || s.also.iter().any(|d| d.exists()) || (!s.bin.is_empty() && which(s.bin).is_some()),
-                skill_path: skill_file.as_ref().map(|f| tilde(f)),
-                skill_installed: text.is_some(),
-                skill_current: text
-                    .map(|t| t.contains(&format!("POO_INTEGRATION_VERSION={}", INTEGRATION_VERSION)))
-                    .unwrap_or(false),
+                skill_path: skill.as_ref().map(|k| tilde(&k.file))
+                    .or_else(|| s.skill_dir.as_ref().map(|d| tilde(&d.join("SKILL.md")))),
+                skill_installed: skill.is_some(),
+                skill_current: skill.as_ref().is_some_and(|k| k.current),
+                skill_external: skill.as_ref().is_some_and(|k| k.external),
                 mcp_config: mcp_path(&s),
                 mcp_registered: mcp_registered(&s),
             }
@@ -215,8 +269,15 @@ pub fn install(id: &str, skill: bool, mcp: bool) -> Result<Vec<String>> {
     let bin = poo_bin();
     if skill {
         if let Some(dir) = &spec.skill_dir {
-            write_atomic(&dir.join("SKILL.md"), &skill_stub())?;
-            done.push(format!("skill → {}", tilde(&dir.join("SKILL.md"))));
+            match find_skill(dir) {
+                Some(k) if k.external => done.push(external_note(&tilde(&k.file))),
+                found => {
+                    let file = dir.join("SKILL.md");
+                    let file = found.map_or(file, |k| k.file);
+                    write_atomic(&file, &skill_stub())?;
+                    done.push(format!("skill → {}", tilde(&file)));
+                }
+            }
         }
     }
     if mcp {
@@ -276,12 +337,13 @@ pub fn uninstall(id: &str) -> Result<Vec<String>> {
     let id = canonical_id(id);
     let spec = specs().into_iter().find(|s| s.id == id).with_context(|| format!("unknown agent `{}`", id))?;
     let mut done = vec![];
-    if let Some(dir) = &spec.skill_dir {
-        let f = dir.join("SKILL.md");
-        if std::fs::read_to_string(&f).map(|t| t.contains("managed by poo")).unwrap_or(false) {
-            std::fs::remove_file(&f)?;
-            let _ = std::fs::remove_dir(dir);
-            done.push(format!("removed {}", tilde(&f)));
+    if let Some(k) = spec.skill_dir.as_deref().and_then(find_skill) {
+        if k.external {
+            done.push(external_note(&tilde(&k.file)));
+        } else {
+            std::fs::remove_file(&k.file)?;
+            let _ = std::fs::remove_dir(k.file.parent().unwrap());
+            done.push(format!("removed {}", tilde(&k.file)));
         }
     }
     match &spec.mcp {
