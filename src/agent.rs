@@ -42,14 +42,6 @@ pub fn skill_stub() -> String {
     )
 }
 
-fn poo_bin() -> String {
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| std::fs::canonicalize(p).ok())
-        .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_else(|| "poo".into())
-}
-
 fn env_dir(var: &str, default: &str) -> PathBuf {
     std::env::var_os(var).map(PathBuf::from).unwrap_or_else(|| home().join(default))
 }
@@ -212,7 +204,7 @@ pub fn install(id: &str, skill: bool, mcp: bool) -> Result<Vec<String>> {
     let id = canonical_id(id);
     let spec = specs().into_iter().find(|s| s.id == id).with_context(|| format!("unknown agent `{}`", id))?;
     let mut done = vec![];
-    let bin = poo_bin();
+    let bin = crate::util::poo_command();
     if skill {
         if let Some(dir) = &spec.skill_dir {
             write_atomic(&dir.join("SKILL.md"), &skill_stub())?;

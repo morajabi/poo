@@ -284,7 +284,7 @@ pub fn install_agent() -> Result<PathBuf> {
     if !cfg!(target_os = "macos") {
         bail!("{}", NO_LAUNCHD);
     }
-    let bin = std::fs::canonicalize(std::env::current_exe()?)?;
+    let bin = crate::util::poo_bin()?;
     let log = state_dir().join("scheduler.log");
     std::fs::create_dir_all(state_dir())?;
     let path = std::env::var("PATH").unwrap_or_default();
