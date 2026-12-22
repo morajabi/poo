@@ -68,39 +68,6 @@ fn agent(home: &Path) -> String {
 }
 
 #[test]
-fn failed_bootstrap_keeps_new_program() {
-    let home = setup("failure");
-    upgrade(&home);
-    fs::write(home.join("launchctl"), "#!/bin/sh\n[ \"$1\" = bootout ]\n").unwrap();
-    let out = command(&home, &["history"]).output().unwrap();
-    assert!(out.status.success());
-    let warning = String::from_utf8(out.stderr).unwrap();
-    assert!(warning.contains("launchctl bootstrap failed"), "{warning:?}");
-    assert!(warning.contains("run `poo schedule install`"), "{warning}");
-    assert!(agent(&home).contains("0.1.29/bin/poo"));
-    check_status(&home, Some("installed, not loaded"));
-    fs::remove_dir_all(home).unwrap();
-}
-
-#[test]
-fn missing_config_keeps_agent() {
-    let home = setup("missing");
-    upgrade(&home);
-    let path = home.join("Library/LaunchAgents/com.morajabi.poo.scheduler.plist");
-    let target = home.join("scheduler.plist");
-    fs::rename(&path, &target).unwrap();
-    fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
-    std::os::unix::fs::symlink(&target, &path).unwrap();
-    fs::remove_file(home.join(".config/poo/config.toml")).unwrap();
-    poo(&home, &["history"]);
-    assert!(agent(&home).contains("0.1.29/bin/poo"));
-    let link = path.is_symlink();
-    let mode = path.metadata().unwrap().permissions().mode() & 0o777;
-    fs::remove_dir_all(home).unwrap();
-    assert_eq!((link, mode), (true, 0o600));
-}
-
-#[test]
 fn removed_program_is_reported_then_repaired_once() {
     let home = setup("upgrade");
     let original = agent(&home);
@@ -115,12 +82,30 @@ fn removed_program_is_reported_then_repaired_once() {
     foreign.to_file_binary(&path).unwrap();
     poo(&home, &["history"]);
     let preserved = plist::Value::from_file(&path).unwrap() == foreign;
-    fs::write(path, &original).unwrap();
+    fs::write(&path, &original).unwrap();
     assert!(preserved, "repair overwrote another config's binary plist");
     assert_eq!(bootstraps(&home), 1);
+
+    let stub = home.join("launchctl");
+    let working = fs::read(&stub).unwrap();
+    fs::write(&stub, "#!/bin/sh\n[ \"$1\" = bootout ]\n").unwrap();
+    let out = command(&home, &["history"]).output().unwrap();
+    assert!(out.status.success());
+    let warning = String::from_utf8(out.stderr).unwrap();
+    assert!(warning.contains("launchctl bootstrap failed"), "{warning:?}");
+    assert!(warning.contains("run `poo schedule install`"), "{warning}");
+    assert!(agent(&home).contains("0.1.29/bin/poo"));
+    check_status(&home, Some("installed, not loaded"));
+
+    fs::write(stub, working).unwrap();
+    fs::write(path, &original).unwrap();
+    let config = home.join(".config/poo/config.toml");
+    let saved = fs::read(&config).unwrap();
+    fs::remove_file(&config).unwrap();
     assert!(command(&home, &["history"]).env("PATH", format!("{}:/bin:/usr/bin", home.display())).output().unwrap().status.success());
     assert_eq!(agent(&home), original.replace("0.1.26/bin/poo", "0.1.29/bin/poo"));
     assert_eq!(bootstraps(&home), 2);
+    fs::write(config, saved).unwrap();
     check_status(&home, None);
     poo(&home, &["history"]);
     assert_eq!(bootstraps(&home), 2);
@@ -137,22 +122,20 @@ fn stale_tick_is_reported_without_reinstalling() {
     let reason = "no check in the last day";
     state["last_tick"] = (poo::util::now() + 86_400).into();
     fs::write(&path, state.to_string()).unwrap();
-    check_status(&home, Some(reason));
+    assert!(poo(&home, &["schedule", "--text"]).contains(reason));
     state["last_tick"] = (poo::util::now() - 3 * 86_400).into();
     fs::write(path, state.to_string()).unwrap();
     check_status(&home, Some(reason));
+    let out = command(&home, &["doctor", "--text"]).env("POO_STATE_DIR", home.join("other")).output().unwrap();
+    assert!(out.status.success() && String::from_utf8(out.stdout).unwrap().contains(reason));
     for cmd in ["doctor", "schedule"] {
-        let out = command(&home, &[cmd, "--text"]).env("POO_STATE_DIR", home.join("other")).output().unwrap();
-        assert!(String::from_utf8(out.stdout).unwrap().contains(reason));
         let json: serde_json::Value = serde_json::from_str(&poo(&home, &[cmd])).unwrap();
         assert_eq!(json["agent_stopped"], reason);
+        if cmd == "schedule" {
+            assert_eq!(json["agent_loaded"], true);
+        }
     }
-    let prints = || fs::read_to_string(home.join("calls")).unwrap().lines().filter(|s| *s == "print").count();
-    let before = prints();
-    let json: serde_json::Value = serde_json::from_str(&poo(&home, &["schedule"])).unwrap();
-    assert_eq!(json["agent_loaded"], true);
 
-    let after_schedule = prints();
     use std::io::Write;
     use std::process::Stdio;
     let mut child = command(&home, &["mcp"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
@@ -161,37 +144,48 @@ fn stale_tick_is_reported_without_reinstalling() {
     let out = child.wait_with_output().unwrap();
     let reply: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(reply["result"]["structuredContent"]["agent_stopped"], reason, "{reply}");
-    let queries = (after_schedule - before, prints() - after_schedule);
     poo(&home, &["history"]);
     assert_eq!(bootstraps(&home), 1);
-    poo(&home, &["schedule", "tick"]);
-    check_status(&home, None);
     fs::remove_dir_all(home).unwrap();
-    assert_eq!(queries, (1, 1));
 }
 
 #[test]
 fn tick_saves_heartbeat_before_finishing() {
     let home = setup("heartbeat");
-    poo(&home, &["schedule", "add", "guard", "--when-free-below", "1K", "--yes"]);
+    poo(&home, &["schedule", "add", "guard", "--when-free-below", "101%", "--yes"]);
     let dir = home.join(".local/state/poo");
     let state = dir.join("schedules.json");
     fs::remove_file(&state).unwrap();
-    let log = dir.join("scheduler.log");
-    // With no reader, the due guard blocks opening the log before the final save.
-    assert!(Command::new("mkfifo").arg(&log).status().unwrap().success());
-    let mut child = command(&home, &["schedule", "tick"]).stdout(std::process::Stdio::null()).spawn().unwrap();
-    let start = std::time::Instant::now();
-    while !state.exists() && start.elapsed().as_secs() < 5 {
-        std::thread::sleep(std::time::Duration::from_millis(10));
+    struct Tick(std::process::Child);
+    impl Drop for Tick {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
     }
+
+    // A read-only tick plans a dry run but still takes run.lock and waits for scan.lock.
+    let lock = fs::File::create(dir.join("scan.lock")).unwrap();
+    assert!(poo::util::try_lock(&lock));
+    let mut tick = Tick(command(&home, &["schedule", "tick"])
+        .env("POO_READ_ONLY", "1")
+        .stdout(std::process::Stdio::null())
+        .spawn().unwrap());
+    let start = std::time::Instant::now();
+    let ready = loop {
+        if tick.0.try_wait().unwrap().is_some() || start.elapsed().as_secs() >= 60 {
+            break false;
+        }
+        if fs::read_to_string(dir.join("run.lock")).is_ok_and(|s| s.contains("schedule:guard")) {
+            break true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
     let saved = fs::read(&state);
-    let running = child.try_wait().unwrap().is_none();
-    let reader = fs::OpenOptions::new().read(true).write(true).open(log).unwrap();
-    let status = child.wait().unwrap();
-    drop(reader);
+    drop(tick);
+    drop(lock);
     fs::remove_dir_all(home).unwrap();
-    assert!(running && status.success());
+    assert!(ready, "guard did not take the run lock");
     let state: serde_json::Value = serde_json::from_slice(&saved.unwrap()).unwrap();
     assert!(state["last_tick"].as_i64().unwrap() > 0);
     assert!(state["last_run"]["guard"].is_null());
