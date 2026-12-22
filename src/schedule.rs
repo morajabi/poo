@@ -245,11 +245,11 @@ fn agent_program(agent: &plist::Dictionary) -> Option<&std::path::Path> {
 }
 
 /// launchd can know the job even when it cannot start it.
-pub fn agent_stopped() -> Option<&'static str> {
+pub fn agent_stopped(loaded: bool) -> Option<&'static str> {
     if !cfg!(target_os = "macos") || !agent_installed() {
         return None;
     }
-    if !agent_loaded() {
+    if !loaded {
         return Some("installed, not loaded");
     }
     let plist = plist::Value::from_file(plist_path()).ok();
@@ -265,7 +265,7 @@ pub fn agent_stopped() -> Option<&'static str> {
 
 /// Ordinary commands can run with a thinner PATH than the original installer.
 pub fn repair_agent() {
-    if !cfg!(target_os = "macos") || std::env::var_os("POO_NO_LAUNCHD").is_some() {
+    if std::env::var_os("POO_NO_LAUNCHD").is_some() {
         return;
     }
     let Ok(plist) = plist::Value::from_file(plist_path()) else { return };
@@ -286,16 +286,9 @@ fn home_vars() -> Vec<(&'static str, String)> {
 }
 
 /// The same variables as written into an installed agent's plist.
-fn plist_home_vars(text: &str) -> Vec<(&'static str, String)> {
-    HOME_VARS
-        .iter()
-        .filter_map(|v| {
-            let key = format!("<key>{}</key><string>", v);
-            let rest = &text[text.find(&key)? + key.len()..];
-            let val = &rest[..rest.find("</string>")?];
-            Some((*v, val.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")))
-        })
-        .collect()
+fn plist_home_vars(plist: &plist::Value) -> Vec<(&'static str, String)> {
+    let env = plist.as_dictionary().and_then(|d| d.get("EnvironmentVariables")).and_then(|v| v.as_dictionary());
+    HOME_VARS.iter().filter_map(|&key| Some((key, env?.get(key)?.as_string()?.to_owned()))).collect()
 }
 
 /// There is one scheduler agent per user. A run with another config (a test sandbox under
@@ -303,8 +296,8 @@ fn plist_home_vars(text: &str) -> Vec<(&'static str, String)> {
 /// install one that would clean the real disk on a throwaway config.
 fn agent_conflict() -> Option<String> {
     let ours = home_vars();
-    if let Ok(text) = std::fs::read_to_string(plist_path()) {
-        if plist_home_vars(&text) != ours {
+    if let Ok(plist) = plist::Value::from_file(plist_path()) {
+        if plist_home_vars(&plist) != ours {
             return Some("the scheduler agent belongs to another poo config; not touched (run `poo schedule install` to take it over)".into());
         }
     }
@@ -368,9 +361,7 @@ fn install_with(saved_path: Option<&str>) -> Result<PathBuf> {
     );
     let p = plist_path();
     std::fs::create_dir_all(p.parent().unwrap())?;
-    let tmp = p.with_extension(format!("plist.tmp-{}", std::process::id()));
-    std::fs::write(&tmp, plist)?;
-    std::fs::rename(&tmp, &p)?;
+    std::fs::write(&p, plist)?;
     let domain = format!("gui/{}", uid());
     let _ = std::process::Command::new("launchctl").args(["bootout", &format!("{}/{}", domain, LABEL)]).output();
     let out = std::process::Command::new("launchctl").args(["bootstrap", &domain, &p.to_string_lossy()]).output()?;

@@ -82,10 +82,18 @@ fn failed_bootstrap_keeps_new_program() {
 fn missing_config_keeps_agent() {
     let home = setup("missing");
     upgrade(&home);
+    let path = home.join("Library/LaunchAgents/com.morajabi.poo.scheduler.plist");
+    let target = home.join("scheduler.plist");
+    fs::rename(&path, &target).unwrap();
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+    std::os::unix::fs::symlink(&target, &path).unwrap();
     fs::remove_file(home.join(".config/poo/config.toml")).unwrap();
     poo(&home, &["history"]);
     assert!(agent(&home).contains("0.1.29/bin/poo"));
+    let link = path.is_symlink();
+    let mode = path.metadata().unwrap().permissions().mode() & 0o777;
     fs::remove_dir_all(home).unwrap();
+    assert_eq!((link, mode), (true, 0o600));
 }
 
 #[test]
@@ -96,6 +104,15 @@ fn removed_program_is_reported_then_repaired_once() {
     check_status(&home, Some("its program is gone"));
     assert!(command(&home, &["history"]).env("XDG_CONFIG_HOME", home.join("other")).output().unwrap().status.success());
     assert_eq!(agent(&home), original);
+    let path = home.join("Library/LaunchAgents/com.morajabi.poo.scheduler.plist");
+    let mut foreign = plist::Value::from_file(&path).unwrap();
+    foreign.as_dictionary_mut().unwrap()["EnvironmentVariables"].as_dictionary_mut().unwrap()
+        .insert("XDG_CONFIG_HOME".into(), "/other".into());
+    foreign.to_file_binary(&path).unwrap();
+    poo(&home, &["history"]);
+    let preserved = plist::Value::from_file(&path).unwrap() == foreign;
+    fs::write(path, &original).unwrap();
+    assert!(preserved, "repair overwrote another config's binary plist");
     assert_eq!(bootstraps(&home), 1);
     assert!(command(&home, &["history"]).env("PATH", format!("{}:/bin:/usr/bin", home.display())).output().unwrap().status.success());
     assert_eq!(agent(&home), original.replace("0.1.26/bin/poo", "0.1.29/bin/poo"));
@@ -123,9 +140,12 @@ fn stale_tick_is_reported_without_reinstalling() {
         let json: serde_json::Value = serde_json::from_str(&poo(&home, &[cmd])).unwrap();
         assert_eq!(json["agent_stopped"], reason);
     }
+    let prints = || fs::read_to_string(home.join("calls")).unwrap().lines().filter(|s| *s == "print").count();
+    let before = prints();
     let json: serde_json::Value = serde_json::from_str(&poo(&home, &["schedule"])).unwrap();
     assert_eq!(json["agent_loaded"], true);
 
+    let after_schedule = prints();
     use std::io::Write;
     use std::process::Stdio;
     let mut child = command(&home, &["mcp"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
@@ -134,11 +154,13 @@ fn stale_tick_is_reported_without_reinstalling() {
     let out = child.wait_with_output().unwrap();
     let reply: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(reply["result"]["structuredContent"]["agent_stopped"], reason, "{reply}");
+    let queries = (after_schedule - before, prints() - after_schedule);
     poo(&home, &["history"]);
     assert_eq!(bootstraps(&home), 1);
     poo(&home, &["schedule", "tick"]);
     check_status(&home, None);
     fs::remove_dir_all(home).unwrap();
+    assert_eq!(queries, (1, 1));
 }
 
 #[test]

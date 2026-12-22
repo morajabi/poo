@@ -580,10 +580,10 @@ fn schedules_tool(ctx: &mut Ctx, a: &Value) -> Result<Value> {
     match action.as_str() {
         "list" => {
             let state = sch::load_state();
+            let loaded = sch::agent_loaded();
             Ok(json!({"schedules": ctx.cfg.schedule.iter().map(|x| {
-                let last = state.last_run.get(&x.id);
-                json!({"schedule": x, "last_run": last, "next_run": sch::next_run(x, &state)})
-            }).collect::<Vec<_>>(), "agent_loaded": sch::agent_loaded(), "agent_stopped": sch::agent_stopped()}))
+                json!({"schedule": x, "last_run": state.last_run.get(&x.id), "next_run": sch::next_run(x, &state)})
+            }).collect::<Vec<_>>(), "agent_loaded": loaded, "agent_stopped": sch::agent_stopped(loaded)}))
         }
         "presets" => Ok(json!({"presets": sch::presets().into_iter().map(|(id, d, x)| json!({"id": id, "description": d, "schedule": x})).collect::<Vec<_>>()})),
         "add" => {
