@@ -246,7 +246,7 @@ fn agent_program(agent: &plist::Dictionary) -> Option<&std::path::Path> {
 
 /// launchd can know the job even when it cannot start it.
 pub fn agent_stopped(loaded: bool) -> Option<&'static str> {
-    if !cfg!(target_os = "macos") || !agent_installed() {
+    if !agent_installed() {
         return None;
     }
     if !loaded {

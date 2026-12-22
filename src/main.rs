@@ -2112,7 +2112,7 @@ fn real_main(cli: Cli) -> R {
             )?;
         }
         Cmd::Doctor => {
-            let stopped = poo::schedule::agent_stopped(poo::schedule::agent_installed() && poo::schedule::agent_loaded());
+            let stopped = poo::schedule::agent_stopped(poo::schedule::agent_loaded());
             let (roots, detected) = ctx.cfg.effective_roots();
             let st = poo::agent::status();
             let tools: std::collections::BTreeMap<String, bool> = ["git", "xcrun", "docker", "brew", "claude", "codex", "agy"]
@@ -2409,7 +2409,7 @@ fn schedule_cmd(ctx: &mut Ctx, out: &Out, cmd: ScheduleCmd) -> R {
                 println!("No schedules. Try `poo schedule add nightly` (see `poo schedule presets`).");
             } else {
                 let stopped;
-                let agent = if let Some(reason) = sch::agent_stopped(sch::agent_installed() && sch::agent_loaded()) {
+                let agent = if let Some(reason) = sch::agent_stopped(sch::agent_loaded()) {
                     stopped = format!("stopped: {}; run `poo schedule install`", reason);
                     &stopped
                 } else if sch::agent_installed() {
