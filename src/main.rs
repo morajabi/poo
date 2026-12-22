@@ -1343,6 +1343,9 @@ fn real_main(cli: Cli) -> R {
     }
     let interactive = !cli.json && !cli.text && is_tty(0) && is_tty(1) && std::env::var("TERM").map_or(true, |t| t != "dumb");
     let cmd = cli.cmd.unwrap_or(if interactive { Cmd::Ui } else { Cmd::Overview { rescan: false } });
+    if !matches!(cmd, Cmd::Doctor | Cmd::Schedule { .. } | Cmd::Update { .. }) {
+        poo::schedule::repair_agent();
+    }
     if matches!(cmd, Cmd::Ui) {
         if !is_tty(0) || !is_tty(1) {
             return Err(CliError::new("usage", 2, "poo ui needs an interactive terminal").hint("use `poo --text` or `poo --json` when piping"));
@@ -2109,6 +2112,7 @@ fn real_main(cli: Cli) -> R {
             )?;
         }
         Cmd::Doctor => {
+            let stopped = poo::schedule::agent_stopped(poo::schedule::agent_loaded());
             let (roots, detected) = ctx.cfg.effective_roots();
             let st = poo::agent::status();
             let tools: std::collections::BTreeMap<String, bool> = ["git", "xcrun", "docker", "brew", "claude", "codex", "agy"]
@@ -2127,13 +2131,14 @@ fn real_main(cli: Cli) -> R {
                 "staging_leftovers": poo::delete::staging_leftovers(),
                 "tools": tools,
                 "integrations": st,
+                "agent_stopped": stopped,
                 "managed_by": poo::update::manager(),
                 "release_build": poo::update::is_release_build(),
             });
             if out.json {
                 emit(&out, &v);
             } else {
-                print_doctor(&ctx, &roots, detected, &st);
+                print_doctor(&ctx, &roots, detected, &st, stopped);
             }
         }
         Cmd::Hint { path, checkout, registry, owner, by, session, kind, rebuild, cost, pid, process, expires, idle_hours, keep_until, keep, task, status, pr, outputs, keep_paths } => {
@@ -2201,7 +2206,7 @@ fn real_main(cli: Cli) -> R {
 }
 
 /// `poo doctor` for people: one line per check, with what to do when it fails.
-fn print_doctor(ctx: &Ctx, roots: &[std::path::PathBuf], detected: bool, integrations: &[poo::agent::Target]) {
+fn print_doctor(ctx: &Ctx, roots: &[std::path::PathBuf], detected: bool, integrations: &[poo::agent::Target], stopped: Option<&str>) {
     let st = render::Style::new();
     let line = |ok: Option<bool>, what: String, hint: Option<String>| {
         let mark = match ok {
@@ -2339,12 +2344,14 @@ fn print_doctor(ctx: &Ctx, roots: &[std::path::PathBuf], detected: bool, integra
         line(None, "no schedules".into(), Some("see `poo schedule presets`".into()));
     } else if !cfg!(target_os = "macos") {
         line(None, format!("{} schedule{} on", enabled, if enabled == 1 { "" } else { "s" }), Some(poo::schedule::NO_LAUNCHD.into()));
-    } else if poo::schedule::agent_loaded() {
+    } else if let Some(reason) = stopped {
+        line(Some(false), format!("{} schedule{} on, but the scheduler stopped: {}", enabled, if enabled == 1 { "" } else { "s" }, reason), Some("run `poo schedule install`".into()));
+    } else if poo::schedule::agent_installed() {
         line(Some(true), format!("scheduler running for {} schedule{}", enabled, if enabled == 1 { "" } else { "s" }), None);
     } else {
         line(
             Some(false),
-            format!("{} schedule{} on, but the scheduler is not {}", enabled, if enabled == 1 { "" } else { "s" }, if poo::schedule::agent_installed() { "loaded" } else { "installed" }),
+            format!("{} schedule{} on, but the scheduler is not installed", enabled, if enabled == 1 { "" } else { "s" }),
             Some("run `poo schedule install`".into()),
         );
     }
@@ -2396,11 +2403,20 @@ fn schedule_cmd(ctx: &mut Ctx, out: &Out, cmd: ScheduleCmd) -> R {
                 })
                 .collect();
             if out.json {
-                emit(out, &json!({"schedules": list, "agent_installed": sch::agent_installed(), "agent_loaded": sch::agent_loaded(), "last_tick": state.last_tick}));
+                let loaded = sch::agent_loaded();
+                emit(out, &json!({"schedules": list, "agent_installed": sch::agent_installed(), "agent_loaded": loaded, "agent_stopped": sch::agent_stopped(loaded), "last_tick": state.last_tick}));
             } else if ctx.cfg.schedule.is_empty() {
                 println!("No schedules. Try `poo schedule add nightly` (see `poo schedule presets`).");
             } else {
-                let agent = if sch::agent_loaded() { "running" } else if sch::agent_installed() { "installed, not loaded" } else { "not installed" };
+                let stopped;
+                let agent = if let Some(reason) = sch::agent_stopped(sch::agent_loaded()) {
+                    stopped = format!("stopped: {}; run `poo schedule install`", reason);
+                    &stopped
+                } else if sch::agent_installed() {
+                    "running"
+                } else {
+                    "not installed"
+                };
                 render::schedules(&ctx.cfg.schedule, &state, agent);
             }
             Ok(())

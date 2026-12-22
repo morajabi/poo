@@ -51,7 +51,11 @@ fn state_path() -> PathBuf {
 }
 
 pub fn load_state() -> ScheduleState {
-    std::fs::read(state_path()).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default()
+    read_state(state_path())
+}
+
+fn read_state(path: PathBuf) -> ScheduleState {
+    std::fs::read(path).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default()
 }
 
 fn save_state(s: &ScheduleState) {
@@ -235,6 +239,45 @@ pub fn agent_loaded() -> bool {
     crate::util::run_capture(&["launchctl", "print", &format!("gui/{}/{}", uid(), LABEL)], 5).is_some()
 }
 
+fn agent_program(agent: &plist::Dictionary) -> Option<&std::path::Path> {
+    let args = agent.get("ProgramArguments")?.as_array()?;
+    Some(std::path::Path::new(args.first()?.as_string()?))
+}
+
+/// launchd can know the job even when it cannot start it.
+pub fn agent_stopped(loaded: bool) -> Option<&'static str> {
+    if !agent_installed() {
+        return None;
+    }
+    if !loaded {
+        return Some("installed, not loaded");
+    }
+    let plist = plist::Value::from_file(plist_path()).ok();
+    let agent = plist.as_ref().and_then(|v| v.as_dictionary());
+    if !agent.and_then(agent_program).is_some_and(|p| p.is_file()) {
+        return Some("its program is gone");
+    }
+    // Follow the installed job's state directory, allowing for a night asleep.
+    let log = agent?.get("StandardOutPath")?.as_string()?;
+    let state = read_state(std::path::Path::new(log).with_file_name("schedules.json"));
+    (!(0..=86_400).contains(&now().saturating_sub(state.last_tick))).then_some("no check in the last day")
+}
+
+/// Ordinary commands can run with a thinner PATH than the original installer.
+pub fn repair_agent() {
+    if std::env::var_os("POO_NO_LAUNCHD").is_some() || crate::clean::read_only() {
+        return;
+    }
+    // Locked until the reload is done, so commands started together cannot reload over each other.
+    let Some(file) = std::fs::File::open(plist_path()).ok().filter(crate::util::try_lock) else { return };
+    let Ok(plist) = plist::Value::from_reader(&file) else { return };
+    let Some(agent) = plist.as_dictionary() else { return };
+    let path = agent.get("EnvironmentVariables").and_then(|v| v.as_dictionary()?.get("PATH")?.as_string());
+    if path.is_some() && agent_program(agent).is_some_and(|p| !p.is_file()) && agent_conflict().is_none() {
+        let _ = install_with(path).inspect_err(|e| eprintln!("could not restart the scheduler: {e}; run `poo schedule install`"));
+    }
+}
+
 const HOME_VARS: [&str; 5] = ["POO_HOME", "POO_CONFIG_DIR", "POO_STATE_DIR", "XDG_CONFIG_HOME", "XDG_STATE_HOME"];
 
 /// The variables that pick which config and state a poo run uses.
@@ -243,16 +286,9 @@ fn home_vars() -> Vec<(&'static str, String)> {
 }
 
 /// The same variables as written into an installed agent's plist.
-fn plist_home_vars(text: &str) -> Vec<(&'static str, String)> {
-    HOME_VARS
-        .iter()
-        .filter_map(|v| {
-            let key = format!("<key>{}</key><string>", v);
-            let rest = &text[text.find(&key)? + key.len()..];
-            let val = &rest[..rest.find("</string>")?];
-            Some((*v, val.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")))
-        })
-        .collect()
+fn plist_home_vars(plist: &plist::Value) -> Vec<(&'static str, String)> {
+    let env = plist.as_dictionary().and_then(|d| d.get("EnvironmentVariables")).and_then(|v| v.as_dictionary());
+    HOME_VARS.iter().filter_map(|&key| Some((key, env?.get(key)?.as_string()?.to_owned()))).collect()
 }
 
 /// There is one scheduler agent per user. A run with another config (a test sandbox under
@@ -260,8 +296,8 @@ fn plist_home_vars(text: &str) -> Vec<(&'static str, String)> {
 /// install one that would clean the real disk on a throwaway config.
 fn agent_conflict() -> Option<String> {
     let ours = home_vars();
-    if let Ok(text) = std::fs::read_to_string(plist_path()) {
-        if plist_home_vars(&text) != ours {
+    if let Ok(plist) = plist::Value::from_file(plist_path()) {
+        if plist_home_vars(&plist) != ours {
             return Some("the scheduler agent belongs to another poo config; not touched (run `poo schedule install` to take it over)".into());
         }
     }
@@ -278,6 +314,10 @@ pub const NO_LAUNCHD: &str = "poo installs its scheduler with launchd, which thi
 
 /// Installs (or refreshes) the launchd agent that runs `poo schedule tick`.
 pub fn install_agent() -> Result<PathBuf> {
+    install_with(None)
+}
+
+fn install_with(saved_path: Option<&str>) -> Result<PathBuf> {
     if crate::clean::read_only() {
         bail!("POO_READ_ONLY set: the launchd agent was not installed");
     }
@@ -287,8 +327,10 @@ pub fn install_agent() -> Result<PathBuf> {
     let bin = std::fs::canonicalize(std::env::current_exe()?)?;
     let log = state_dir().join("scheduler.log");
     std::fs::create_dir_all(state_dir())?;
-    let path = std::env::var("PATH").unwrap_or_default();
-    let path = format!("{}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", path);
+    let path = saved_path.map(str::to_owned).unwrap_or_else(|| {
+        let path = std::env::var("PATH").unwrap_or_default();
+        format!("{}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", path)
+    });
     let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
     let mut env = format!("<key>PATH</key><string>{}</string><key>HOME</key><string>{}</string>", esc(&path), esc(&crate::util::home().to_string_lossy()));
     for (var, v) in home_vars() {
@@ -661,6 +703,7 @@ pub fn tick() -> Result<Vec<(String, RunRecord)>> {
     let mut state = load_state();
     let t = now();
     state.last_tick = t;
+    save_state(&state);
     // Only enabled schedules that have not run yet keep a first-seen time.
     let waiting: Vec<&str> = ctx.cfg.schedule.iter().filter(|s| s.enabled && !state.last_run.contains_key(&s.id)).map(|s| s.id.as_str()).collect();
     state.first_seen.retain(|id, _| waiting.contains(&id.as_str()));
