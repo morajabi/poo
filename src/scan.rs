@@ -3386,9 +3386,14 @@ mod priority_tests {
 
     #[test]
     fn what_a_background_scan_starts_runs_in_the_background() {
-        // The child looks after a pause, once the priority set right after its spawn is in place;
-        // 4 is the scheduling priority of background work.
-        let pri = || crate::util::run_capture(&["/bin/sh", "-c", "sleep 0.3; ps -o pri= -p $$"], 10).map(|s| s.trim().to_string());
+        // The parent lowers priority after spawn. Poll until the child sees background
+        // priority (4) or run_capture times out.
+        let script = r#"while pri=$(ps -o pri= -p $$); do
+            if [ "$pri" -eq 4 ]; then echo "$pri"; exit 0; fi
+            sleep 0.05
+        done
+        exit 1"#;
+        let pri = || crate::util::run_capture(&["/bin/sh", "-c", script], 10).map(|s| s.trim().to_string());
         assert_eq!(in_scan_pool(&Config::default(), &opts(true), pri).as_deref(), Some("4"));
     }
 }
