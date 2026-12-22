@@ -28,7 +28,7 @@ fn setup(name: &str) -> PathBuf {
     let home = std::env::temp_dir().join(format!("poo-scheduler-{name}-{}", std::process::id()));
     fs::create_dir(&home).unwrap();
     let home = home.canonicalize().unwrap();
-    let bin = home.join("Cellar/poo/0.1.26/bin");
+    let bin = home.join("versions/poo/0.1.26/bin");
     fs::create_dir_all(&bin).unwrap();
     fs::copy(env!("CARGO_BIN_EXE_poo"), bin.join("poo")).unwrap();
     std::os::unix::fs::symlink(bin, home.join("bin")).unwrap();
@@ -57,8 +57,8 @@ fn check_status(home: &Path, reason: Option<&str>) {
 }
 
 fn upgrade(home: &Path) {
-    let new = home.join("Cellar/poo/0.1.29");
-    fs::rename(home.join("Cellar/poo/0.1.26"), &new).unwrap();
+    let new = home.join("versions/poo/0.1.29");
+    fs::rename(home.join("versions/poo/0.1.26"), &new).unwrap();
     fs::remove_file(home.join("bin")).unwrap();
     std::os::unix::fs::symlink(new.join("bin"), home.join("bin")).unwrap();
 }
@@ -76,6 +76,21 @@ fn removed_program_is_reported_then_repaired_once() {
     assert!(command(&home, &["history"]).env("XDG_CONFIG_HOME", home.join("other")).output().unwrap().status.success());
     assert_eq!(agent(&home), original);
     let path = home.join("Library/LaunchAgents/com.morajabi.poo.scheduler.plist");
+    let calls = fs::read(home.join("calls")).unwrap();
+    let check_skipped = |cmd: &mut Command| {
+        let out = cmd.output().unwrap();
+        assert!(out.status.success());
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(!stderr.contains("scheduler"), "{stderr}");
+        assert!(agent(&home) == original, "history rewrote the plist");
+        assert_eq!(fs::read(home.join("calls")).unwrap(), calls);
+    };
+    check_skipped(command(&home, &["history"]).env("POO_READ_ONLY", "1"));
+    let lock = fs::File::open(&path).unwrap();
+    assert!(poo::util::try_lock(&lock));
+    check_skipped(&mut command(&home, &["history"]));
+    drop(lock);
+
     let mut foreign = plist::Value::from_file(&path).unwrap();
     foreign.as_dictionary_mut().unwrap()["EnvironmentVariables"].as_dictionary_mut().unwrap()
         .insert("XDG_CONFIG_HOME".into(), "/other".into());

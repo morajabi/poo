@@ -265,16 +265,16 @@ pub fn agent_stopped(loaded: bool) -> Option<&'static str> {
 
 /// Ordinary commands can run with a thinner PATH than the original installer.
 pub fn repair_agent() {
-    if std::env::var_os("POO_NO_LAUNCHD").is_some() {
+    if std::env::var_os("POO_NO_LAUNCHD").is_some() || crate::clean::read_only() {
         return;
     }
-    let Ok(plist) = plist::Value::from_file(plist_path()) else { return };
+    // Locked until the reload is done, so commands started together cannot reload over each other.
+    let Some(file) = std::fs::File::open(plist_path()).ok().filter(crate::util::try_lock) else { return };
+    let Ok(plist) = plist::Value::from_reader(&file) else { return };
     let Some(agent) = plist.as_dictionary() else { return };
-    if !agent_program(agent).is_some_and(|p| !p.is_file()) || agent_conflict().is_some() {
-        return;
-    }
-    if let Some(path) = agent.get("EnvironmentVariables").and_then(|v| v.as_dictionary()).and_then(|env| env.get("PATH")).and_then(|v| v.as_string()) {
-        let _ = install_with(Some(path)).inspect_err(|e| eprintln!("could not restart the scheduler: {e}; run `poo schedule install`"));
+    let path = agent.get("EnvironmentVariables").and_then(|v| v.as_dictionary()?.get("PATH")?.as_string());
+    if path.is_some() && agent_program(agent).is_some_and(|p| !p.is_file()) && agent_conflict().is_none() {
+        let _ = install_with(path).inspect_err(|e| eprintln!("could not restart the scheduler: {e}; run `poo schedule install`"));
     }
 }
 
