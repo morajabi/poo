@@ -2,6 +2,29 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// Persist Homebrew's upgrade-stable link only if it selects this installation.
+pub(crate) fn poo_bin() -> std::io::Result<PathBuf> {
+    Ok(stable_bin(std::env::current_exe()?.canonicalize()?))
+}
+
+pub(crate) fn poo_command() -> String {
+    poo_bin()
+        .ok()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|| "poo".into())
+}
+
+fn stable_bin(exe: PathBuf) -> PathBuf {
+    let mut parents = exe.ancestors();
+    let Some(formula) = parents.nth(3) else { return exe };
+    if !exe.ends_with("bin/poo") || !formula.ends_with("Cellar/poo") {
+        return exe;
+    }
+    let Some(prefix) = parents.nth(1) else { return exe };
+    let link = prefix.join("bin/poo");
+    if link.canonicalize().ok().as_ref() == Some(&exe) { link } else { exe }
+}
+
 /// "1 item", "3 items".
 pub fn plural(n: u64, one: &str) -> String {
     format!("{} {}{}", n, one, if n == 1 { "" } else { "s" })

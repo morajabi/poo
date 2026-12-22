@@ -164,11 +164,7 @@ fn add_ours(v: &mut Value, event: &str, command: String) {
 }
 
 fn command(agent: &str) -> String {
-    let bin = std::env::current_exe()
-        .ok()
-        .and_then(|p| std::fs::canonicalize(p).ok())
-        .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_else(|| "poo".into());
+    let bin = crate::util::poo_command();
     format!("\"{}\"{} --agent {}", bin, MARK, agent)
 }
 

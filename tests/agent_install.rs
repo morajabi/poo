@@ -8,10 +8,14 @@ use std::path::Path;
 use std::process::Command;
 
 fn poo(home: &Path, args: &[&str]) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_poo"))
+    run_poo(home, Path::new(env!("CARGO_BIN_EXE_poo")), "/usr/bin:/bin:/usr/sbin:/sbin", args)
+}
+
+fn run_poo(home: &Path, exe: &Path, path: &str, args: &[&str]) -> std::process::Output {
+    Command::new(exe)
         .args(args)
         .env_clear()
-        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+        .env("PATH", path)
         .env("HOME", home)
         .env("POO_HOME", home.join(".poo"))
         .env("POO_NO_UPDATE_CHECK", "1")
@@ -80,4 +84,52 @@ fn registration_is_read_from_the_servers_key() {
     assert!(!registered(r#"{"projects":{"/x/poo":{"allowedTools":["poo"]}},"tip":"\"poo\""}"#));
     assert!(registered(r#"{"mcpServers":{"poo":{"command":"poo","args":["mcp"]}}}"#));
     let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn homebrew_installs_save_the_prefix_link_only_for_the_active_version() {
+    use std::fs;
+
+    let (home, bin) = home_with_claude("homebrew", "exit 0");
+    fs::create_dir(home.join(".cursor")).unwrap();
+    let launchctl = bin.join("launchctl");
+    fs::write(&launchctl, "#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&launchctl, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let cellar = home.join("brew/Cellar/poo/0.1.26/bin/poo");
+    let link = home.join("brew/bin/poo");
+    fs::create_dir_all(cellar.parent().unwrap()).unwrap();
+    fs::create_dir_all(link.parent().unwrap()).unwrap();
+    fs::copy(env!("CARGO_BIN_EXE_poo"), &cellar).unwrap();
+    std::os::unix::fs::symlink("../Cellar/poo/0.1.26/bin/poo", &link).unwrap();
+
+    let path = format!("{}:/usr/bin:/bin", bin.display());
+    let install = |exe: &Path, args: &[&str]| {
+        let out = run_poo(&home, exe, &path, args);
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    };
+    let json = |path: &str| serde_json::from_slice::<serde_json::Value>(&fs::read(home.join(path)).unwrap()).unwrap();
+    let cursor = &["integration", "install", "cursor", "--yes"];
+    install(&link, cursor);
+    assert_eq!(json(".cursor/mcp.json")["mcpServers"]["poo"]["command"], link.to_str().unwrap());
+
+    install(&link, &["hooks", "install", "claude", "--yes"]);
+    let settings = json(".claude/settings.json");
+    let command = settings["hooks"]["SessionEnd"][0]["hooks"][0]["command"].as_str().unwrap();
+    assert!(command.starts_with(&format!("\"{}\" ", link.display())), "{command}");
+
+    #[cfg(target_os = "macos")]
+    {
+        install(&link, &["schedule", "install"]);
+        let plist = plist::Value::from_file(home.join("Library/LaunchAgents/com.morajabi.poo.scheduler.plist")).unwrap();
+        let args = plist.as_dictionary().unwrap()["ProgramArguments"].as_array().unwrap();
+        assert_eq!(args[0].as_string(), link.to_str());
+    }
+
+    let inactive = home.join("brew/Cellar/poo/0.1.25/bin/poo");
+    fs::create_dir_all(inactive.parent().unwrap()).unwrap();
+    fs::copy(&cellar, &inactive).unwrap();
+    install(&inactive, cursor);
+    assert_eq!(json(".cursor/mcp.json")["mcpServers"]["poo"]["command"], inactive.to_str().unwrap());
+    fs::remove_dir_all(home).unwrap();
 }
