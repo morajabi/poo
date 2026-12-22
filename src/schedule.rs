@@ -51,7 +51,11 @@ fn state_path() -> PathBuf {
 }
 
 pub fn load_state() -> ScheduleState {
-    std::fs::read(state_path()).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default()
+    read_state(state_path())
+}
+
+fn read_state(path: PathBuf) -> ScheduleState {
+    std::fs::read(path).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default()
 }
 
 fn save_state(s: &ScheduleState) {
@@ -235,6 +239,45 @@ pub fn agent_loaded() -> bool {
     crate::util::run_capture(&["launchctl", "print", &format!("gui/{}/{}", uid(), LABEL)], 5).is_some()
 }
 
+fn agent_program(agent: &plist::Dictionary) -> Option<&std::path::Path> {
+    let args = agent.get("ProgramArguments")?.as_array()?;
+    Some(std::path::Path::new(args.first()?.as_string()?))
+}
+
+/// launchd can know the job even when it cannot start it.
+pub fn agent_stopped() -> Option<&'static str> {
+    if !cfg!(target_os = "macos") || !agent_installed() {
+        return None;
+    }
+    if !agent_loaded() {
+        return Some("installed, not loaded");
+    }
+    let plist = plist::Value::from_file(plist_path()).ok();
+    let agent = plist.as_ref().and_then(|v| v.as_dictionary());
+    if !agent.and_then(agent_program).is_some_and(|p| p.is_file()) {
+        return Some("its program is gone");
+    }
+    // Follow the installed job's state directory, allowing for a night asleep.
+    let log = agent?.get("StandardOutPath")?.as_string()?;
+    let state = read_state(std::path::Path::new(log).with_file_name("schedules.json"));
+    (now().saturating_sub(state.last_tick) > 86_400).then_some("no check in the last day")
+}
+
+/// Ordinary commands can run with a thinner PATH than the original installer.
+pub fn repair_agent() {
+    if !cfg!(target_os = "macos") || std::env::var_os("POO_NO_LAUNCHD").is_some() {
+        return;
+    }
+    let Ok(plist) = plist::Value::from_file(plist_path()) else { return };
+    let Some(agent) = plist.as_dictionary() else { return };
+    if !agent_program(agent).is_some_and(|p| !p.is_file()) || agent_conflict().is_some() {
+        return;
+    }
+    if let Some(path) = agent.get("EnvironmentVariables").and_then(|v| v.as_dictionary()).and_then(|env| env.get("PATH")).and_then(|v| v.as_string()) {
+        let _ = install_with(Some(path));
+    }
+}
+
 const HOME_VARS: [&str; 5] = ["POO_HOME", "POO_CONFIG_DIR", "POO_STATE_DIR", "XDG_CONFIG_HOME", "XDG_STATE_HOME"];
 
 /// The variables that pick which config and state a poo run uses.
@@ -278,6 +321,10 @@ pub const NO_LAUNCHD: &str = "poo installs its scheduler with launchd, which thi
 
 /// Installs (or refreshes) the launchd agent that runs `poo schedule tick`.
 pub fn install_agent() -> Result<PathBuf> {
+    install_with(None)
+}
+
+fn install_with(saved_path: Option<&str>) -> Result<PathBuf> {
     if crate::clean::read_only() {
         bail!("POO_READ_ONLY set: the launchd agent was not installed");
     }
@@ -287,8 +334,10 @@ pub fn install_agent() -> Result<PathBuf> {
     let bin = std::fs::canonicalize(std::env::current_exe()?)?;
     let log = state_dir().join("scheduler.log");
     std::fs::create_dir_all(state_dir())?;
-    let path = std::env::var("PATH").unwrap_or_default();
-    let path = format!("{}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", path);
+    let path = saved_path.map(str::to_owned).unwrap_or_else(|| {
+        let path = std::env::var("PATH").unwrap_or_default();
+        format!("{}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", path)
+    });
     let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
     let mut env = format!("<key>PATH</key><string>{}</string><key>HOME</key><string>{}</string>", esc(&path), esc(&crate::util::home().to_string_lossy()));
     for (var, v) in home_vars() {
@@ -319,7 +368,9 @@ pub fn install_agent() -> Result<PathBuf> {
     );
     let p = plist_path();
     std::fs::create_dir_all(p.parent().unwrap())?;
-    std::fs::write(&p, plist)?;
+    let tmp = p.with_extension(format!("plist.tmp-{}", std::process::id()));
+    std::fs::write(&tmp, plist)?;
+    std::fs::rename(&tmp, &p)?;
     let domain = format!("gui/{}", uid());
     let _ = std::process::Command::new("launchctl").args(["bootout", &format!("{}/{}", domain, LABEL)]).output();
     let out = std::process::Command::new("launchctl").args(["bootstrap", &domain, &p.to_string_lossy()]).output()?;
@@ -661,6 +712,7 @@ pub fn tick() -> Result<Vec<(String, RunRecord)>> {
     let mut state = load_state();
     let t = now();
     state.last_tick = t;
+    save_state(&state);
     // Only enabled schedules that have not run yet keep a first-seen time.
     let waiting: Vec<&str> = ctx.cfg.schedule.iter().filter(|s| s.enabled && !state.last_run.contains_key(&s.id)).map(|s| s.id.as_str()).collect();
     state.first_seen.retain(|id, _| waiting.contains(&id.as_str()));
