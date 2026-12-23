@@ -160,6 +160,9 @@ Schedules and the low-disk guard stop at `idle` by default. Nothing automatic ev
 - Nothing is deleted until you confirm it or turn on a schedule or hook.
 - A worktree with a Git bisect, rebase, merge, cherry-pick or revert in progress is kept,
   checked again right before removal; only `--dangerously-include-protected` removes it.
+- A worktree with another volume mounted inside it (a disk image at `build/`, an sshfs mount)
+  is kept in every mode, since removing it would erase that volume's files: unmount it and
+  clean again. Nothing else poo deletes crosses into another volume either.
 - Worktrees are backed up first: uncommitted work is stashed, detached commits saved to a
   branch, small ignored files like `.env` copied aside. `poo backups` restores them.
   Other ignored files go with the worktree; `backup.ignored_data = true` backs up the ones

@@ -301,6 +301,105 @@ fn browsable_mount(p: &Path) -> bool {
     unsafe { libc::statfs(c.as_ptr(), &mut st) == 0 && st.f_flags & libc::MNT_DONTBROWSE as u32 == 0 }
 }
 
+/// Volumes mounted somewhere inside `dir` (a disk image at build/, an sshfs mount at data/),
+/// from one read of the mount table. `git worktree remove` does not stop at them: it erases
+/// what is on them, then fails on the mount point. An error when the table cannot be read.
+pub fn mounts_inside(dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let dir = std::fs::canonicalize(dir).map_err(|e| format!("could not resolve {}: {}", dir.display(), e))?;
+    // Paths in the table are resolved already; reading each one could hang on a dead mount.
+    let key = |p: &Path| {
+        let p = p.strip_prefix("/System/Volumes/Data").map(|r| Path::new("/").join(r)).unwrap_or_else(|_| p.to_path_buf());
+        // APFS and HFS+ ignore case by default: a near match is kept rather than erased.
+        if cfg!(target_os = "macos") { PathBuf::from(p.to_string_lossy().to_lowercase()) } else { p }
+    };
+    let inside = key(&dir);
+    Ok(mount_points()?.into_iter().filter(|m| {
+        let k = key(m);
+        k != inside && k.starts_with(&inside)
+    }).collect())
+}
+
+#[cfg(target_os = "macos")]
+fn mount_points() -> Result<Vec<PathBuf>, String> {
+    use std::os::unix::ffi::OsStrExt;
+    // getfsstat into a buffer of our own: getmntinfo's is shared by every thread.
+    for _ in 0..3 {
+        let n = unsafe { libc::getfsstat(std::ptr::null_mut(), 0, libc::MNT_NOWAIT) };
+        if n < 0 {
+            break;
+        }
+        let cap = n as usize + 8;
+        let mut buf: Vec<libc::statfs> = Vec::with_capacity(cap);
+        let size = (cap * std::mem::size_of::<libc::statfs>()) as libc::c_int;
+        let got = unsafe { libc::getfsstat(buf.as_mut_ptr(), size, libc::MNT_NOWAIT) };
+        if got < 0 {
+            break;
+        }
+        // A full buffer may mean more mounts arrived since the count: ask again.
+        if got as usize == cap {
+            continue;
+        }
+        unsafe { buf.set_len(got as usize) };
+        return Ok(buf
+            .iter()
+            .map(|st| {
+                let name = unsafe { std::ffi::CStr::from_ptr(st.f_mntonname.as_ptr()) };
+                PathBuf::from(std::ffi::OsStr::from_bytes(name.to_bytes()))
+            })
+            .collect());
+    }
+    Err(format!("could not read the mount table: {}", std::io::Error::last_os_error()))
+}
+
+#[cfg(target_os = "linux")]
+fn mount_points() -> Result<Vec<PathBuf>, String> {
+    let text = std::fs::read_to_string("/proc/self/mounts").map_err(|e| format!("could not read the mount table: {}", e))?;
+    Ok(text.lines().filter_map(|l| l.split(' ').nth(1)).map(|m| PathBuf::from(unescape_mount(m))).collect())
+}
+
+/// /proc/self/mounts writes space, tab, newline and backslash as octal escapes (\040).
+#[cfg(any(target_os = "linux", test))]
+fn unescape_mount(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let octal = (b[i] == b'\\' && i + 3 < b.len() && b[i + 1..i + 4].iter().all(|c| (b'0'..=b'7').contains(c)))
+            .then(|| b[i + 1..i + 4].iter().fold(0u32, |n, c| n * 8 + (c - b'0') as u32))
+            .filter(|n| *n < 256);
+        if let Some(n) = octal {
+            out.push(n as u8);
+            i += 4;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn mount_points() -> Result<Vec<PathBuf>, String> {
+    Err("could not read the mount table on this system".into())
+}
+
+/// Refuses a worktree with another volume mounted inside it, in every mode: removing it
+/// would erase that volume's files, which poo's own deleter never crosses into either.
+fn mount_check(wt: &Path) -> Result<(), String> {
+    let mounts = mounts_inside(wt).map_err(|e| format!("{}; left the worktree, since another volume mounted inside it would be erased", e))?;
+    if mounts.is_empty() {
+        return Ok(());
+    }
+    let shown: Vec<String> = mounts.iter().map(|m| {
+        let rel = std::fs::canonicalize(wt).ok().and_then(|w| m.strip_prefix(&w).ok().map(Path::to_path_buf)).unwrap_or_else(|| m.clone());
+        format!("{}/", rel.display())
+    }).collect();
+    Err(format!(
+        "another volume is mounted at {} inside it, and removing the worktree would erase its files; unmount it and clean again",
+        shown.join(", ")
+    ))
+}
+
 /// The user's own `config.roots` that sit on an external volume (see `on_external_volume`),
 /// canonicalized: the single place outside home and temp that standard mode cleans in. Only
 /// pass the config file's roots, never mod or detected ones. Computed once per scan, plan or
@@ -859,6 +958,7 @@ fn worktree_admit(item: &Item, cat: &Catalog, opts: &CleanOptions, procs_list: &
     // or rebase in the last scan.hot_minutes. Same level as the scan's risks.
     let wt = Path::new(&item.path);
     operation_check(wt, mode)?;
+    mount_check(wt)?;
     let present = procs::presence_inside(procs_list, wt);
     if !present.is_empty() {
         let e = format!("{} is open here; cleaning costs it a rebuild", present.join(", "));
@@ -1161,8 +1261,9 @@ fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes:
     let staged = stage_ignored(wt, ignored.as_deref());
     // 5. Remove. What is left is committed, stashed, ignored or known build output, so
     // --force only skips git's refusal over untracked build folders.
-    // A bisect, rebase or merge paused since the clean began: nothing was removed yet.
-    if let Err(e) = operation_check(wt, mode) {
+    // A bisect, rebase or merge paused since the clean began, or a volume mounted inside it
+    // since: nothing was removed yet.
+    if let Err(e) = operation_check(wt, mode).and_then(|_| mount_check(wt)) {
         return match staged.map(|s| s.undo()) {
             Some(Err(stuck)) => Err(format!("{}; {}", e, stuck)),
             _ => Err(e),
@@ -1924,4 +2025,16 @@ pub fn history(limit: usize) -> Vec<serde_json::Value> {
     v.reverse();
     v.truncate(limit);
     v
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn mount_table_escapes_are_read() {
+        assert_eq!(super::unescape_mount("/home/a\\040b/c\\011d"), "/home/a b/c\td");
+        assert_eq!(super::unescape_mount("/x\\134y"), "/x\\y");
+        // Not an escape: kept as written.
+        assert_eq!(super::unescape_mount("/x\\9y\\04"), "/x\\9y\\04");
+        assert_eq!(super::unescape_mount("/x\\777"), "/x\\777");
+    }
 }
