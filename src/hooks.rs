@@ -6,7 +6,7 @@ use crate::config::state_dir;
 use crate::model::{ActionKind, RiskLevel};
 use crate::ops::Ctx;
 use crate::scan::ScanOptions;
-use crate::util::{bytes, home, now, tilde, which};
+use crate::util::{bytes, home, tilde, which};
 use anyhow::{anyhow, Context, Result};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -275,11 +275,7 @@ pub fn uninstall(id: &str) -> Result<String> {
 }
 
 fn log(line: &str) {
-    let p = state_dir().join("hooks.log");
-    let _ = std::fs::create_dir_all(state_dir());
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
-        let _ = writeln!(f, "{} {}", crate::util::iso8601(now()), line);
-    }
+    crate::util::append_log(&state_dir().join("hooks.log"), line);
 }
 
 /// How long a hook waits for another clean to finish before it gives up on its worktree.

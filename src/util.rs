@@ -225,6 +225,26 @@ pub fn replace_file(path: &Path, data: impl AsRef<[u8]>) -> std::io::Result<()> 
     res
 }
 
+/// Appends one timestamped line to a log in poo's state folder. A log past 512 KB keeps its
+/// newest half first, so a schedule ticking every 15 minutes never grows it without end.
+pub fn append_log(path: &Path, line: &str) {
+    use std::io::Write;
+    const MAX: u64 = 512 * 1024;
+    if std::fs::metadata(path).is_ok_and(|m| m.len() > MAX) {
+        if let Ok(text) = std::fs::read(path) {
+            let cut = text.len().saturating_sub(MAX as usize / 2);
+            let start = text[cut..].iter().position(|&b| b == b'\n').map_or(text.len(), |i| cut + i + 1);
+            let _ = replace_file(path, &text[start..]);
+        }
+    }
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(f, "{} {}", iso8601(now()), line);
+    }
+}
+
 pub fn days_since(secs: i64) -> i64 {
     ((now() - secs).max(0)) / 86400
 }
@@ -745,6 +765,25 @@ pub fn tool_command(bin: &str) -> Option<std::process::Command> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn logs_keep_their_newest_half() {
+        let dir = std::env::temp_dir().join(format!("poo-log-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let log = dir.join("scheduler.log");
+        append_log(&log, "first");
+        assert!(std::fs::read_to_string(&log).unwrap().ends_with(" first\n"));
+        // 600 KB of numbered lines, then one more append.
+        let old: String = (0..10_000).map(|i| format!("{:059}\n", i)).collect();
+        std::fs::write(&log, &old).unwrap();
+        append_log(&log, "newest");
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert!(text.len() < 300 * 1024, "trimmed to about half of 512 KB: {}", text.len());
+        assert!(text.lines().next().unwrap().len() == 59, "cut at a line, not inside one");
+        assert!(text.contains(&format!("{:059}\n", 9_999)) && text.ends_with(" newest\n"));
+        assert!(!dir.join(format!("scheduler.log.tmp-{}", std::process::id())).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn parses_sizes() {

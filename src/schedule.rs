@@ -13,7 +13,6 @@ use crate::util::{bytes, now, parse_bytes};
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::io::Write;
 use std::path::PathBuf;
 
 pub const LABEL: &str = "com.morajabi.poo.scheduler";
@@ -432,10 +431,7 @@ fn notify_via_app(app: &std::path::Path, title: &str, body: &str) -> bool {
 }
 
 fn log_line(line: &str) {
-    let p = state_dir().join("scheduler.log");
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
-        let _ = writeln!(f, "{} {}", crate::util::iso8601(now()), line);
-    }
+    crate::util::append_log(&state_dir().join("scheduler.log"), line);
 }
 
 /// One exclusive runner at a time (scheduler, app and CLI cleans). The holder writes who it

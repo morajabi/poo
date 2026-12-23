@@ -811,6 +811,8 @@ enum IntegrationCmd {
 
 struct Out {
     json: bool,
+    /// `--json` was passed, rather than JSON chosen because stdout is not a terminal.
+    asked: bool,
 }
 
 #[derive(Debug)]
@@ -1335,7 +1337,7 @@ fn lock_wait() -> std::time::Duration {
 }
 
 fn real_main(cli: Cli) -> R {
-    let out = Out { json: cli.json || (!cli.text && !is_tty(1)) };
+    let out = Out { json: cli.json || (!cli.text && !is_tty(1)), asked: cli.json };
     let explicit_json = cli.json;
     if cli.skill {
         print!("{}", poo::agent::SKILL);
@@ -2494,7 +2496,9 @@ fn schedule_cmd(ctx: &mut Ctx, out: &Out, cmd: ScheduleCmd) -> R {
         }
         ScheduleCmd::Tick => {
             let done = sch::tick()?;
-            if out.json {
+            // launchd runs ticks with stdout appended to scheduler.log, where tick() has
+            // logged each run in one line already: JSON only when asked for.
+            if out.asked {
                 emit(out, &json!({"ran": done.iter().map(|(id, r)| json!({"id": id, "record": r})).collect::<Vec<_>>()}));
             }
             Ok(())
@@ -2512,7 +2516,10 @@ fn schedule_cmd(ctx: &mut Ctx, out: &Out, cmd: ScheduleCmd) -> R {
         }
         ScheduleCmd::Log { limit } => {
             let text = std::fs::read_to_string(poo::config::state_dir().join("scheduler.log")).unwrap_or_default();
-            let lines: Vec<&str> = text.lines().rev().take(limit).collect();
+            // Before 0.1.30 each tick also wrote its JSON here, over many lines: those are not
+            // log lines (a one-line error or a panic's first line still are).
+            let fragment = |l: &str| l == "{" || l == "}" || l.starts_with(' ');
+            let lines: Vec<&str> = text.lines().filter(|l| !fragment(l)).rev().take(limit).collect();
             if out.json {
                 emit(out, &json!({"log": lines}));
             } else {
@@ -2676,7 +2683,7 @@ fn human_setup(ctx: &mut Ctx) -> R {
     cfg.save()?;
     ctx.reload()?;
     println!("\nSaved. Scanning…");
-    let out = Out { json: false };
+    let out = Out { json: false, asked: false };
     let r = ops::report(ctx, true, scan_opts(&out, false))?;
     clear_progress(&out);
     render::overview(&r);
