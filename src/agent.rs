@@ -188,12 +188,17 @@ fn write_atomic(path: &Path, content: &str) -> Result<()> {
     let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     std::fs::create_dir_all(real.parent().unwrap())?;
     let tmp = real.with_file_name(format!(".poo-config-{}.tmp", std::process::id()));
-    std::fs::write(&tmp, content)?;
-    if let Ok(md) = std::fs::metadata(&real) {
-        let _ = std::fs::set_permissions(&tmp, md.permissions());
+    let res = std::fs::write(&tmp, content).and_then(|_| {
+        if let Ok(md) = std::fs::metadata(&real) {
+            let _ = std::fs::set_permissions(&tmp, md.permissions());
+        }
+        std::fs::rename(&tmp, &real)
+    });
+    // A full disk must not leave a stray file in the tool's config folder.
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
-    std::fs::rename(&tmp, &real)?;
-    Ok(())
+    Ok(res?)
 }
 
 fn merge_json(path: &Path, f: impl FnOnce(&mut serde_json::Value)) -> Result<()> {

@@ -1581,10 +1581,7 @@ fn pack_garbage_items(rule: &Rule, found: &[FoundProject], roots: Option<&[PathB
     let remember: HashMap<&PathBuf, &git::PackGarbageSeen> = answers.iter().filter_map(|(c, _, _, k)| Some((c, k.as_ref()?))).collect();
     if let Ok(bytes) = serde_json::to_vec(&remember) {
         let _ = std::fs::create_dir_all(crate::config::state_dir());
-        let tmp = cache_path.with_extension(format!("json.tmp-{}", std::process::id()));
-        if std::fs::write(&tmp, bytes).is_ok() {
-            let _ = std::fs::rename(tmp, &cache_path);
-        }
+        let _ = crate::util::replace_file(&cache_path, bytes);
     }
     answers.into_iter().filter_map(|(common, project, files, _)| {
         let files = files?;
@@ -2238,10 +2235,17 @@ pub fn save_report(r: &Report) -> anyhow::Result<()> {
         }
         None => r,
     };
-    let tmp = p.with_extension(format!("json.tmp-{}", std::process::id()));
-    std::fs::write(&tmp, serde_json::to_vec(r)?)?;
-    std::fs::rename(tmp, p)?;
+    crate::util::replace_file(&p, serde_json::to_vec(r)?)?;
     Ok(())
+}
+
+/// Saves the report; when that fails (a full disk, most often) the report says so in its
+/// warnings instead. The scan still answers and a guard still cleans: failing here would
+/// stop poo when the disk is full, the moment it is needed most.
+pub fn save_or_warn(r: &mut Report) {
+    if let Err(e) = save_report(r) {
+        r.warnings.push(format!("Could not save this scan ({}); poo works from it, and the next scan saves again", e));
+    }
 }
 
 pub fn load_report() -> Option<Report> {
@@ -2550,11 +2554,8 @@ fn index_path() -> PathBuf {
 pub fn save_index(idx: &Index) {
     let p = index_path();
     let _ = std::fs::create_dir_all(p.parent().unwrap());
-    let tmp = p.with_extension(format!("json.tmp-{}", std::process::id()));
     if let Ok(data) = serde_json::to_vec(idx) {
-        if std::fs::write(&tmp, data).is_ok() {
-            let _ = std::fs::rename(tmp, p);
-        }
+        let _ = crate::util::replace_file(&p, data);
     }
 }
 
@@ -3147,8 +3148,8 @@ pub fn scan_auto_saved(cfg: &Config, cat: &Catalog, opts: &ScanOptions) -> anyho
         ScanTurn::Done(r) => return Ok(r),
         ScanTurn::Go(lock) => lock,
     };
-    let r = scan_auto(cfg, cat, opts);
-    save_report(&r)?;
+    let mut r = scan_auto(cfg, cat, opts);
+    save_or_warn(&mut r);
     Ok(r)
 }
 

@@ -57,10 +57,7 @@ pub fn load_state() -> ScheduleState {
 fn save_state(s: &ScheduleState) {
     let p = state_path();
     let _ = std::fs::create_dir_all(p.parent().unwrap());
-    let tmp = p.with_extension(format!("json.tmp-{}", std::process::id()));
-    if std::fs::write(&tmp, serde_json::to_vec_pretty(s).unwrap_or_default()).is_ok() {
-        let _ = std::fs::rename(&tmp, &p);
-    }
+    let _ = crate::util::replace_file(&p, serde_json::to_vec_pretty(s).unwrap_or_default());
 }
 
 pub fn parse_every(s: &str) -> Result<i64> {

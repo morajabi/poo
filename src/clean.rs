@@ -1952,10 +1952,7 @@ fn save_kept(m: &std::collections::HashMap<String, Kept>) {
     let f = kept_file();
     let _ = std::fs::create_dir_all(f.parent().unwrap());
     if let Ok(data) = serde_json::to_vec(m) {
-        let tmp = f.with_extension(format!("json.tmp-{}", std::process::id()));
-        if std::fs::write(&tmp, data).is_ok() {
-            let _ = std::fs::rename(tmp, f);
-        }
+        let _ = crate::util::replace_file(&f, data);
     }
 }
 

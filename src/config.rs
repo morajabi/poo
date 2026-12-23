@@ -530,9 +530,7 @@ impl Config {
             "# poo configuration: only settings that differ from the defaults are listed.\n# Edit freely, or use `poo config set`, `poo roots`, `poo rules`, `poo buckets` and\n# `poo projects`. All keys: `poo config keys`. Docs: https://github.com/morajabi/poo/blob/main/docs/mods.md\n\n{}",
             body
         );
-        let tmp = path.with_extension(format!("toml.tmp-{}", std::process::id()));
-        std::fs::write(&tmp, text)?;
-        std::fs::rename(&tmp, &path)?;
+        crate::util::replace_file(&path, text)?;
         Ok(())
     }
 

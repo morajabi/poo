@@ -87,11 +87,8 @@ fn load_seen() -> HashMap<PathBuf, Seen> {
 fn save_seen<K: serde::Serialize + std::hash::Hash + Eq>(seen: &HashMap<K, Seen>) {
     let path = cache_path();
     let _ = std::fs::create_dir_all(crate::config::state_dir());
-    let tmp = path.with_extension(format!("json.tmp-{}", std::process::id()));
     if let Ok(bytes) = serde_json::to_vec(seen) {
-        if std::fs::write(&tmp, bytes).is_ok() {
-            let _ = std::fs::rename(tmp, path);
-        }
+        let _ = crate::util::replace_file(&path, bytes);
     }
 }
 

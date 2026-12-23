@@ -44,11 +44,8 @@ pub fn load() -> Vec<Sample> {
 fn save(samples: &[Sample]) {
     let p = path();
     let _ = std::fs::create_dir_all(p.parent().unwrap());
-    let tmp = p.with_extension(format!("json.tmp-{}", std::process::id()));
     if let Ok(data) = serde_json::to_vec(samples) {
-        if std::fs::write(&tmp, data).is_ok() {
-            let _ = std::fs::rename(tmp, p);
-        }
+        let _ = crate::util::replace_file(&p, data);
     }
 }
 

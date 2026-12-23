@@ -116,12 +116,17 @@ fn write_atomic(p: &Path, text: &str) -> Result<()> {
     let real = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     std::fs::create_dir_all(real.parent().unwrap())?;
     let tmp = real.with_file_name(format!(".poo-hooks-{}.tmp", std::process::id()));
-    std::fs::write(&tmp, text)?;
-    if let Ok(md) = std::fs::metadata(&real) {
-        let _ = std::fs::set_permissions(&tmp, md.permissions());
+    let res = std::fs::write(&tmp, text).and_then(|_| {
+        if let Ok(md) = std::fs::metadata(&real) {
+            let _ = std::fs::set_permissions(&tmp, md.permissions());
+        }
+        std::fs::rename(&tmp, &real)
+    });
+    // A full disk must not leave a stray file in the tool's config folder.
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
-    std::fs::rename(tmp, real)?;
-    Ok(())
+    Ok(res?)
 }
 
 fn has_ours(v: &Value, event: &str) -> bool {

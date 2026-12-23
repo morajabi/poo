@@ -70,7 +70,7 @@ fn refresh(cfg: &Config, cat: &Catalog, cached: Option<Report>, opts: &ScanOptio
         scan::ScanTurn::Done(r) => return Ok(r),
         scan::ScanTurn::Go(lock) => lock,
     };
-    let r = if opts.full {
+    let mut r = if opts.full {
         scan::scan(cfg, cat, opts)
     } else if let Some(r) = scan::scan_incremental(cfg, cat, opts) {
         r
@@ -80,7 +80,7 @@ fn refresh(cfg: &Config, cat: &Catalog, cached: Option<Report>, opts: &ScanOptio
             _ => scan::scan(cfg, cat, opts),
         }
     };
-    scan::save_report(&r)?;
+    scan::save_or_warn(&mut r);
     Ok(r)
 }
 
@@ -205,8 +205,8 @@ fn update_for_ids(ctx: &Ctx, cached: Report, opts: &ScanOptions) -> Result<Repor
         scan::ScanTurn::Go(lock) => lock,
     };
     match scan::scan_incremental(&ctx.cfg, &ctx.cat, opts) {
-        Some(fresh) => {
-            scan::save_report(&fresh)?;
+        Some(mut fresh) => {
+            scan::save_or_warn(&mut fresh);
             Ok(fresh)
         }
         None => Ok(cached),

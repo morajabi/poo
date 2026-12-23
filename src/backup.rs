@@ -150,14 +150,12 @@ fn read_all() -> Vec<Backup> {
 
 fn write_all(list: &[Backup]) -> Result<()> {
     std::fs::create_dir_all(dir())?;
-    let tmp = index_path().with_extension(format!("jsonl.tmp-{}", std::process::id()));
     let mut text = String::new();
     for b in list {
         text.push_str(&serde_json::to_string(b)?);
         text.push('\n');
     }
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(tmp, index_path())?;
+    crate::util::replace_file(&index_path(), text)?;
     Ok(())
 }
 

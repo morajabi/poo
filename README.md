@@ -163,6 +163,8 @@ Schedules and the low-disk guard stop at `idle` by default. Nothing automatic ev
 - A worktree with another volume mounted inside it (a disk image at `build/`, an sshfs mount)
   is kept in every mode, since removing it would erase that volume's files: unmount it and
   clean again. Nothing else poo deletes crosses into another volume either.
+- When the disk is so full that poo cannot save its report, scans and the low-disk guard
+  carry on from the scan in memory, and the report says it was not saved.
 - Worktrees are backed up first: uncommitted work is stashed, detached commits saved to a
   branch, small ignored files like `.env` copied aside. `poo backups` restores them.
   Other ignored files go with the worktree; `backup.ignored_data = true` backs up the ones

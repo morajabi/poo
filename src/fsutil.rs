@@ -642,10 +642,7 @@ fn remember_answered(points: Vec<PathBuf>) {
     let f = answered_file();
     let _ = std::fs::create_dir_all(f.parent().unwrap());
     if let Ok(data) = serde_json::to_vec(&all) {
-        let tmp = f.with_extension(format!("json.tmp-{}", std::process::id()));
-        if std::fs::write(&tmp, data).is_ok() {
-            let _ = std::fs::rename(tmp, f);
-        }
+        let _ = crate::util::replace_file(&f, data);
     }
 }
 
@@ -667,10 +664,7 @@ fn remember_silent(dirs: &[PathBuf]) {
     let f = silent_file();
     let _ = std::fs::create_dir_all(f.parent().unwrap());
     if let Ok(data) = serde_json::to_vec(&m) {
-        let tmp = f.with_extension(format!("json.tmp-{}", std::process::id()));
-        if std::fs::write(&tmp, data).is_ok() {
-            let _ = std::fs::rename(tmp, f);
-        }
+        let _ = crate::util::replace_file(&f, data);
     }
 }
 

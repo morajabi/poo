@@ -368,10 +368,7 @@ fn fresh(fp: &str) -> bool {
     }
     sent.insert(key, t);
     let _ = std::fs::create_dir_all(dir());
-    let tmp = p.with_extension(format!("json.tmp-{}", std::process::id()));
-    if std::fs::write(&tmp, serde_json::to_vec(&sent).unwrap_or_default()).is_ok() {
-        let _ = std::fs::rename(tmp, &p);
-    }
+    let _ = crate::util::replace_file(&p, serde_json::to_vec(&sent).unwrap_or_default());
     true
 }
 

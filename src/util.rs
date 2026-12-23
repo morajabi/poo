@@ -211,6 +211,20 @@ pub fn ago_secs(d: i64) -> String {
     }
 }
 
+/// Replaces `path` with `data` in one step: written to `<name>.tmp-<pid>` beside it, then
+/// renamed over it, so a reader never sees half a file. When either step fails (a full disk)
+/// the temporary file goes too, instead of staying behind.
+pub fn replace_file(path: &Path, data: impl AsRef<[u8]>) -> std::io::Result<()> {
+    let mut name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+    name.push(format!(".tmp-{}", std::process::id()));
+    let tmp = path.with_file_name(name);
+    let res = std::fs::write(&tmp, data).and_then(|_| std::fs::rename(&tmp, path));
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    res
+}
+
 pub fn days_since(secs: i64) -> i64 {
     ((now() - secs).max(0)) / 86400
 }
