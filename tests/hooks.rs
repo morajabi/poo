@@ -134,7 +134,11 @@ fn hook_rechecks_worktrees_left_alone() {
         let out = hook(&home, agent, wt).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     };
+    fs::write(&config, "disabled_rules = [\"git.worktrees\"]\n[hooks]\nnotify = false\n").unwrap();
     let a = add("a");
+    let out = hook(&home, "codex", &a).env("POO_READ_ONLY", "1").output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(!list.exists());
     let b = add("b");
     for wt in [&a, &b] {
         age(wt);

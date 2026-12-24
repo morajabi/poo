@@ -337,6 +337,9 @@ pub fn agent_done(agent: &str, cwd: Option<String>, detached: bool) -> Result<()
     let own = wt.map(|wt| std::fs::canonicalize(&wt).unwrap_or(wt));
     if let Some(wt) = &own {
         let saved = clean_if_landed(&ctx, agent, wt, false).and_then(|forget| {
+            if clean::read_only() {
+                return Ok(());
+            }
             if !forget {
                 return write_atomic(&entry(wt), &wt.to_string_lossy());
             }
@@ -379,8 +382,8 @@ fn recheck_one(ctx: &Ctx, agent: &str, own: Option<&Path>) {
         // Move it to the back before trying, even if the clean fails.
         let _ = std::fs::File::open(&path).and_then(|f| f.set_modified(std::time::SystemTime::now()));
         match clean_if_landed(ctx, agent, wt, true) {
-            Ok(true) => { let _ = std::fs::remove_file(path); }
-            Ok(false) => {}
+            Ok(true) if !clean::read_only() => { let _ = std::fs::remove_file(path); }
+            Ok(_) => {}
             Err(e) => log(&format!("{} {}: {}", agent, tilde(wt), e)),
         }
         break;
@@ -442,10 +445,11 @@ fn clean_if_landed(ctx: &Ctx, agent: &str, wt: &Path, recheck: bool) -> Result<b
         &ctx.cat,
         &ScanOptions { roots: Some(vec![wt.clone()]), no_providers: true, roots_only: true, full: false, background: false, on_progress: None },
     );
-    if recheck && !report.items.iter().any(|i| i.path == wt.to_string_lossy() && i.meta.get("dirty") == Some(&Value::Bool(false))) {
+    let prefix = format!("{}/", wt.to_string_lossy());
+    let artifacts: Vec<PathBuf> = report.items.iter().filter(|i| i.path.starts_with(&prefix)).map(|i| PathBuf::from(&i.path)).collect();
+    if recheck && crate::providers::git::dirty_state(&wt, &artifacts).map_or(true, |d| d.is_dirty()) {
         return Ok(false);
     }
-    let prefix = format!("{}/", wt.to_string_lossy());
     let items: Vec<_> = report
         .items
         .iter()
@@ -461,7 +465,7 @@ fn clean_if_landed(ctx: &Ctx, agent: &str, wt: &Path, recheck: bool) -> Result<b
         .collect();
     let removal_pending = || ctx.cfg.hooks.remove_landed_worktrees && wt.join(".git").exists();
     if items.is_empty() {
-        return Ok(!clean::read_only() && !removal_pending());
+        return Ok(!removal_pending());
     }
     // Another worktree may still be in use.
     let risk = if recheck { RiskLevel::Standard } else { RiskLevel::Force };
