@@ -80,7 +80,7 @@ fn tools_find_node_and_moved_tools_from_a_minimal_path() {
 
     // The scan kept a full path that is gone now: found again by name, or a clear reason.
     let moved = vec!["/nonexistent/old/bin/true".to_string()];
-    assert!(matches!(run_probe(&moved, None, 5), Probe::Yes));
+    assert!(matches!(run_probe(&moved, None, 5), Probe::Yes(_)));
     let gone = vec![home.join("gone/bin/poo-no-such-tool").to_string_lossy().to_string(), "prune".into()];
     match run_probe(&gone, None, 5) {
         Probe::Unknown(why) => {

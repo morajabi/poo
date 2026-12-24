@@ -2303,7 +2303,7 @@ fn app_leftover_items(cat: &Catalog) -> Vec<Raw> {
 
 /// How long a scan waits for the slow providers, which run at once while it does other
 /// work. One that misses keeps its last results; its command still ends on its own timeout.
-const SLOW_CAP: std::time::Duration = std::time::Duration::from_secs(20);
+pub(crate) const SLOW_CAP: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// Where the slow runner gets simulator devices from.
 enum Devices {
