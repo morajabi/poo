@@ -165,5 +165,6 @@ final class ItemTruthTests: XCTestCase {
     func testReportOnlyIsNeverCleanable() throws {
         XCTAssertFalse(try item(#","report_only":true"#).isCleanable)
         XCTAssertTrue(try item("").isCleanable)
+        XCTAssertEqual(try item(#","recommend":"Quit the app first.""#).recommend, "Quit the app first.")
     }
 }

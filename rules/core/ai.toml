@@ -476,6 +476,24 @@ stacks = ["ai", "cursor"]
 description = "Cursor's local database of AI-written code attribution, which can grow to gigabytes; Cursor starts a new one when it is gone."
 
 [[rule]]
+id = "cursor.state-db"
+name = "Cursor chat database"
+bucket = "ai"
+group = "Agent history"
+kind = "path"
+paths = [
+  "~/Library/Application Support/Cursor/User/globalStorage/state.vscdb",
+  "~/Library/Application Support/Cursor/User/globalStorage/state.vscdb-wal",
+  "~/Library/Application Support/Cursor/User/globalStorage/state.vscdb.backup",
+]
+cost = "data"
+action = "none"
+tags = ["ai", "editor", "cursor", "history"]
+stacks = ["ai", "cursor"]
+description = "Cursor's database of agent chats and their checkpoints, which can grow to tens of gigabytes, its log of recent changes (state.vscdb-wal), and a backup copy older versions left behind."
+recommend = "Never delete state.vscdb (your chats) or state.vscdb-wal (recent changes). With Cursor closed, state.vscdb.backup can go. To shrink state.vscdb, run GC Agent KV Blobs in Cursor's Command Palette. It keeps chats but needs about the file's size free. When it's done, fully quit Cursor (Cmd+Q) and let it finish, however long. Delete Old Chats removes chats by age and frees more."
+
+[[rule]]
 id = "copilot.cli-versions"
 name = "Old Copilot CLI versions"
 bucket = "ai"

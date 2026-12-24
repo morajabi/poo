@@ -155,6 +155,9 @@ struct ItemInspector: View {
                         ForEach(item.reasons, id: \.self) { Text($0).textStyle(.callout).fixedSize(horizontal: false, vertical: true) }
                     }
                 }
+                if let tip = item.recommend {
+                    section("Tip") { Text(tip).textStyle(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
+                }
                 section("When cleaned") {
                     ForEach(SafeguardSummary.sentences(for: item), id: \.self) { s in
                         Label(s, systemImage: SafeguardSummary.symbol(for: s, rebuild: item.rebuild))

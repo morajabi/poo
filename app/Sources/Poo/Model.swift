@@ -247,6 +247,8 @@ struct Item: Codable, Hashable, Identifiable {
     var report_only: Bool?
     /// Where the owner manages it, e.g. an x-apple.systempreferences: URL.
     var manage_url: String?
+    /// The rule's tip: what to do about it, often in the owner's own UI.
+    var recommend: String?
 
     var status: ItemStatus { tier.status }
     /// Report-only items are never cleanable, whatever action a CLI attaches.
