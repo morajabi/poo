@@ -86,8 +86,12 @@ brew install --cask morajabi/tap/poo-app  # Poo.app, with its CLI
 ### Linux
 
 The CLI scans and cleans on Linux (x86_64 and arm64), with the same safety checks, and serves
-agents over MCP. There is no desktop app yet. Schedules are saved but not installed: they run
-when `poo schedule tick` runs, so call it every 15 minutes from cron or a systemd user timer.
+agents over MCP. There is no desktop app yet.
+
+Adding a schedule starts a systemd user timer that runs `poo schedule tick` every 15 minutes.
+Check it with `poo schedule` or `poo doctor`. To keep user services running after logout,
+run `loginctl enable-linger`. Without a user manager, poo still saves schedules. Run
+`poo schedule tick` every 15 minutes from cron with the same `POO_*` and `XDG_*` settings.
 
 ```sh
 curl -fsSL poo.morajabi.com/install | sh
