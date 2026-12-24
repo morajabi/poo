@@ -7,21 +7,20 @@ use std::process::Command;
 
 #[test]
 fn hook_recognizes_a_merged_pull_request() {
-    check_hook("merged", "main", false);
-    check_hook("stacked", "parent", false);
+    check_hook("merged", true, false);
 }
 
 #[test]
 fn hook_reuses_an_unmerged_answer() {
-    check_hook("open", "", false);
+    check_hook("open", false, false);
 }
 
 #[test]
 fn hook_leaves_commits_after_a_merge_alone() {
-    check_hook("after", "main", true);
+    check_hook("after", true, true);
 }
 
-fn check_hook(name: &str, base: &str, after: bool) {
+fn check_hook(name: &str, merged: bool, after: bool) {
     let home = std::env::temp_dir().join(format!("poo-hook-{name}-{}", std::process::id()));
     fs::create_dir_all(home.join(".poo/config")).unwrap();
     let home = home.canonicalize().unwrap();
@@ -45,16 +44,13 @@ fn check_hook(name: &str, base: &str, after: bool) {
     fs::write(repo.join("a"), "base\n").unwrap();
     git(&["add", "."]);
     git(&["commit", "-qm", "base"]);
-    if base == "parent" {
-        git(&["branch", "-m", "dev"]); // No origin/HEAD or conventional default branch.
-    }
     git(&["worktree", "add", "-qb", "feat", "../feat"]);
     for text in ["one", "two"] {
         fs::write(wt.join("a"), text).unwrap();
         git(&["-C", "../feat", "commit", "-qam", text]);
     }
     let head = git(&["rev-parse", "feat"]);
-    if base == "main" {
+    if merged {
         git(&["merge", "--squash", "feat"]);
         git(&["commit", "-qm", "feat (#7)"]);
         fs::write(repo.join("a"), "later\n").unwrap();
@@ -70,14 +66,10 @@ fn check_hook(name: &str, base: &str, after: bool) {
     fs::write(modules.join("dep"), vec![0; 3 << 20]).unwrap();
     fs::write(home.join(".poo/config/config.toml"), "[hooks]\nnotify = false\n").unwrap();
     let gh = home.join("gh");
-    let answer = if !base.is_empty() { format!(r#"[{{"number":7,"headRefOid":"{head}"}}]"#) } else { "[]".into() };
+    let answer = if merged { format!(r#"[{{"number":7,"headRefOid":"{head}"}}]"#) } else { "[]".into() };
     fs::write(&gh, format!(r#"#!/bin/sh
 echo "$*" >> "$HOME/gh.log"
-case " $* " in
-    *" --base {base} "*) echo '{answer}' ;;
-    *" --base "*) echo '[]' ;;
-    *) echo '{answer}' ;;
-esac
+echo '{answer}'
 "#)).unwrap();
     fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
     let hook = || {
@@ -93,8 +85,8 @@ esac
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     };
     hook();
-    assert_eq!(modules.exists(), base != "main" || after, "{name}");
-    if base.is_empty() {
+    assert_eq!(modules.exists(), !merged || after, "{name}");
+    if !merged {
         let calls = fs::read_to_string(home.join("gh.log")).unwrap();
         assert_eq!(calls.matches("pr list").count(), 1);
         hook();

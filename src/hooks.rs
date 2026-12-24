@@ -356,7 +356,7 @@ pub fn agent_done(agent: &str, cwd: Option<String>, detached: bool) -> Result<()
         let branch = git::current_branch(&wt);
         let targets = git::default_targets(&repo, &default);
         let prs = PrCache::load(ctx.cfg.scan.pr_lookup);
-        let landed = prs.landed(&repo, head.trim(), &targets, Some(&default), branch.as_deref());
+        let landed = prs.landed(&repo, head.trim(), &targets, branch.as_deref());
         prs.save();
         landed.is_some_and(|l| l.complete())
     };

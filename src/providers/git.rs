@@ -849,12 +849,6 @@ pub fn default_targets(repo: &Path, default: &str) -> Vec<String> {
 
 /// Whether and how `head`'s work reached the default branch, from cheapest check to dearest.
 /// `branch` enables the upstream check; PR state is asked separately (see `merged_pr`).
-pub fn landed(repo: &Path, head: &str, default: &str, branch: Option<&str>) -> Option<Landed> {
-    landed_on(repo, head, &default_targets(repo, default), branch)
-}
-
-/// `landed` against default branch refs already resolved (`default_targets`), so a scan
-/// asks once per repository rather than once per worktree.
 pub fn landed_on(repo: &Path, head: &str, targets: &[String], branch: Option<&str>) -> Option<Landed> {
     if targets.iter().any(|t| succeeds(repo, &["merge-base", "--is-ancestor", head, t])) {
         return Some(Landed::Ancestor);
@@ -887,13 +881,12 @@ pub fn landed_on(repo: &Path, head: &str, targets: &[String], branch: Option<&st
 
 /// A merged pull request for `branch`, through the GitHub CLI: (number, merged head sha).
 /// Outer None: gh could not answer (not installed, signed out, offline, not on GitHub).
-pub fn merged_pr(repo: &Path, branch: &str, base: Option<&str>) -> Option<Option<(u64, String)>> {
+pub fn merged_pr(repo: &Path, branch: &str) -> Option<Option<(u64, String)>> {
     let slug = github_slug(repo)?;
-    let mut args = vec!["gh", "pr", "list", "-R", &slug, "--head", branch, "--state", "merged", "--limit", "1", "--json", "number,headRefOid"];
-    if let Some(base) = base {
-        args.extend(["--base", base]);
-    }
-    let out = run_capture(&args, 15)?;
+    let out = run_capture(
+        &["gh", "pr", "list", "-R", &slug, "--head", branch, "--state", "merged", "--limit", "1", "--json", "number,headRefOid"],
+        15,
+    )?;
     let v: serde_json::Value = serde_json::from_str(&out).ok()?;
     let Some(pr) = v.as_array()?.first() else { return Some(None) };
     Some(Some((pr.get("number")?.as_u64()?, pr.get("headRefOid")?.as_str()?.to_string())))

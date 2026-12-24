@@ -55,7 +55,8 @@ impl Sandbox {
     }
 
     fn landed(&self, branch: &str) -> Option<Landed> {
-        git::landed(&self.repo, branch, "origin/main", Some(branch))
+        let targets = git::default_targets(&self.repo, "origin/main");
+        git::landed_on(&self.repo, branch, &targets, Some(branch))
     }
 }
 
