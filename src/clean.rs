@@ -840,6 +840,78 @@ fn unreachable_head(item: &Item) -> Result<Option<String>, String> {
     Ok((!git::reachable(Path::new(repo), &head)).then_some(head))
 }
 
+// Git's forced removal crosses filesystem boundaries. Check before even moving
+// ignored folders aside: a mount can be nested inside one of those folders.
+#[cfg(target_os = "macos")]
+fn mount_points() -> Option<Vec<PathBuf>> {
+    use std::os::unix::ffi::OsStrExt;
+    // Use caller-owned storage. A full buffer may omit newly attached mounts.
+    let count = unsafe { libc::getfsstat(std::ptr::null_mut(), 0, libc::MNT_NOWAIT) };
+    if count <= 0 {
+        return None;
+    }
+    let slots = count as usize + 1;
+    let bytes = slots.checked_mul(std::mem::size_of::<libc::statfs>())?.try_into().ok()?;
+    let mut mounts = Vec::with_capacity(slots);
+    let n = unsafe { libc::getfsstat(mounts.as_mut_ptr(), bytes, libc::MNT_NOWAIT) };
+    if n <= 0 || n as usize >= slots {
+        return None;
+    }
+    // getfsstat initialized the first n entries.
+    unsafe { mounts.set_len(n as usize) };
+    Some(mounts.iter().map(|m| {
+        let name = unsafe { std::ffi::CStr::from_ptr(m.f_mntonname.as_ptr()) };
+        PathBuf::from(OsStr::from_bytes(name.to_bytes()))
+    }).collect())
+}
+
+#[cfg(target_os = "linux")]
+fn mount_points() -> Option<Vec<PathBuf>> {
+    parse_mountinfo(&std::fs::read("/proc/self/mountinfo").ok()?)
+}
+
+#[cfg(target_os = "linux")]
+fn parse_mountinfo(table: &[u8]) -> Option<Vec<PathBuf>> {
+    use std::os::unix::ffi::OsStringExt;
+    table.strip_suffix(b"\n")?.split(|&b| b == b'\n').map(|line| {
+        // Field five is the mount point, with whitespace and backslashes escaped in octal.
+        let field = line.split(|&b| b == b' ').nth(4)?;
+        let mut bytes = field.iter().copied();
+        let mut path = Vec::new();
+        while let Some(byte) = bytes.next() {
+            path.push(if byte == b'\\' {
+                let octal = [bytes.next()?, bytes.next()?, bytes.next()?];
+                u8::from_str_radix(std::str::from_utf8(&octal).ok()?, 8).ok()?
+            } else {
+                byte
+            });
+        }
+        let path = PathBuf::from(OsString::from_vec(path));
+        path.is_absolute().then_some(path)
+    }).collect()
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn mountinfo_decodes_escaped_bytes() {
+    use std::os::unix::ffi::OsStrExt;
+    let paths = parse_mountinfo(b"32 21 0:5 / /my\\040wt/\\134cache\\011\xff rw - tmpfs tmpfs rw\n").unwrap();
+    assert_eq!(paths[0].as_os_str().as_bytes(), b"/my wt/\\cache\t\xff");
+    assert!(parse_mountinfo(b"32 21 0:5 / /bad\\04\n").is_none());
+    assert!(parse_mountinfo(b"").is_none());
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn mount_check(wt: &Path) -> Result<(), String> {
+    let wt = std::fs::canonicalize(wt).map_err(|e| format!("could not resolve the worktree path: {}", e))?;
+    let paths = mount_points().ok_or("could not read the mount table; kept the worktree")?;
+    if let Some(rel) = paths.iter().find_map(|p| p.strip_prefix(&wt).ok()) {
+        let at = if rel.as_os_str().is_empty() { Path::new(".") } else { rel };
+        return Err(format!("another volume is mounted at {}/; unmount it and clean again", at.display()));
+    }
+    Ok(())
+}
+
 /// A bisect, rebase, am, merge, cherry-pick or revert paused in the worktree lives in its own
 /// git folder, which removal deletes: asked now, since one can start after the scan.
 fn operation_check(wt: &Path, mode: RiskLevel) -> Result<(), String> {
@@ -1053,7 +1125,6 @@ fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes:
             *made = Some((b.id.clone(), note));
         }
     }
-    let has = |tag: &str| item.risks.iter().any(|r| r.tag == tag);
     // 2. Re-check uncommitted work now. Build output poo knows about does not count.
     let artifacts = worktree_artifacts(item);
     let dirty = git::dirty_state(wt, &artifacts).ok_or("could not read git status")?;
@@ -1089,6 +1160,8 @@ fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes:
                 // stash rereads files through their clean filters: none the repository defines itself.
                 let mut stash = git::command_without_drivers(wt).ok_or("could not read the repository's git config")?;
                 stash.args(&args);
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
+                mount_check(wt)?;
                 run_git(stash)?;
                 let again = git::dirty_state(wt, &artifacts).ok_or("could not read git status after stashing")?;
                 if again.is_dirty() {
@@ -1153,22 +1226,28 @@ fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes:
             ));
         }
     }
-    if has("locked") {
-        let _ = git_out(&repo, &["worktree", "unlock", &registered]);
-    }
     // 4. Move ignored folders (node_modules, target, DerivedData) aside first, so git only
     // deletes the checked-in files one by one; if git refuses, they go back.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    mount_check(wt)?;
     let staged = stage_ignored(wt, ignored.as_deref());
     // 5. Remove. What is left is committed, stashed, ignored or known build output, so
     // --force only skips git's refusal over untracked build folders.
-    // A bisect, rebase or merge paused since the clean began: nothing was removed yet.
-    if let Err(e) = operation_check(wt, mode) {
+    let check = operation_check(wt, mode);
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let check = check.and_then(|_| mount_check(wt));
+    if let Err(e) = check {
         return match staged.map(|s| s.undo()) {
             Some(Err(stuck)) => Err(format!("{}; {}", e, stuck)),
             _ => Err(e),
         };
     }
-    if let Err(e) = git_out(&repo, &["worktree", "remove", "--force", &registered]) {
+    let mut args = vec!["worktree", "remove", "--force"];
+    if item.risks.iter().any(|r| r.tag == "locked") {
+        args.push("--force"); // Git requires a second force to remove a locked worktree.
+    }
+    args.push(&registered);
+    if let Err(e) = git_out(&repo, &args) {
         // git keeps deleting after an entry it cannot remove, and forgets the worktree: the
         // files the backup holds may be gone from it now, so the backup stays.
         let kept = made.take().map(|(id, _)| format!("; its ignored files stay in backup {}", id)).unwrap_or_default();
@@ -1505,6 +1584,8 @@ pub fn admit(item: &Item, cat: &Catalog, opts: &CleanOptions, procs_list: &[Proc
         warnings.extend(crate::credentials::admit(item, rule, opts)?);
     }
     if item.action.kind == ActionKind::WorktreeRemove {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        mount_check(Path::new(&item.path))?;
         warnings.extend(worktree_admit(item, cat, opts, procs_list)?);
     }
     // Used since the scan measured it: the report may be minutes old. Last, as it walks it.
