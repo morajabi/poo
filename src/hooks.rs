@@ -345,7 +345,7 @@ pub fn agent_done(agent: &str, cwd: Option<String>, detached: bool) -> Result<()
         .and_then(|c| std::fs::canonicalize(c).ok())
         .and_then(|c| c.parent().map(|p| p.to_path_buf()))
         .ok_or_else(|| anyhow!("could not find the repository of {}", wt.display()))?;
-    let default = git::default_branch(&repo).unwrap_or_else(|| "main".into());
+    let default = git::default_branch(&repo);
     // The worktree's HEAD: `HEAD` in the main checkout is that checkout's branch, usually
     // the default branch itself, which is always landed.
     let is_landed = || {
@@ -353,11 +353,10 @@ pub fn agent_done(agent: &str, cwd: Option<String>, detached: bool) -> Result<()
         if head.trim().is_empty() {
             return false;
         }
-        let reference = git::git(&wt, &["symbolic-ref", "--quiet", "HEAD"], 5);
-        let branch = reference.as_ref().and_then(|r| r.trim().strip_prefix("refs/heads/"));
-        let targets = git::default_targets(&repo, &default);
+        let branch = git::current_branch(&wt);
+        let targets = git::default_targets(&repo, default.as_deref().unwrap_or("main"));
         let prs = PrCache::load(ctx.cfg.scan.pr_lookup);
-        let landed = prs.landed(&repo, head.trim(), &targets, branch);
+        let landed = prs.landed(&repo, head.trim(), &targets, default.as_deref(), branch.as_deref());
         prs.save();
         landed.is_some_and(|l| l.complete())
     };
@@ -424,7 +423,7 @@ pub fn agent_done(agent: &str, cwd: Option<String>, detached: bool) -> Result<()
         crate::ops::forget_cleaned(&ctx, &mut cached, &res);
     }
     if ctx.cfg.hooks.notify && res.freed_bytes > 0 {
-        let why = if landed { format!("its work is in {}", default.trim_start_matches("origin/")) } else { "the agent session ended".to_string() };
+        let why = if landed { format!("its work is in {}", default.as_deref().unwrap_or("main").trim_start_matches("origin/")) } else { "the agent session ended".to_string() };
         crate::schedule::notify("poo", &format!("Freed {} of build output in {} ({}).", bytes(res.freed_bytes), label, why));
     }
     Ok(())

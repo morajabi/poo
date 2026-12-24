@@ -30,8 +30,8 @@ pub struct PrCache {
     gh: OnceLock<bool>,
 }
 
-fn key(repo: &Path, branch: &str) -> String {
-    format!("{}\t{}", repo.to_string_lossy(), branch)
+fn key(repo: &Path, branch: &str, base: Option<&str>) -> String {
+    format!("{}\t{}\t{}", repo.to_string_lossy(), branch, base.unwrap_or_default())
 }
 
 impl PrCache {
@@ -46,10 +46,11 @@ impl PrCache {
     }
 
     /// A squash merge can show up only in the PR after main moves on.
-    pub fn landed(&self, repo: &Path, head: &str, targets: &[String], branch: Option<&str>) -> Option<git::Landed> {
+    pub fn landed(&self, repo: &Path, head: &str, targets: &[String], default: Option<&str>, branch: Option<&str>) -> Option<git::Landed> {
         let landed = git::landed_on(repo, head, targets, branch);
         if !landed.as_ref().is_some_and(|l| l.complete()) {
-            if let Some((number, merged_head)) = branch.and_then(|b| self.merged(repo, b)) {
+            let base = default.map(|d| d.strip_prefix("origin/").unwrap_or(d));
+            if let Some((number, merged_head)) = branch.and_then(|b| self.merged(repo, b, base)) {
                 let extra = git::commits_after(repo, &merged_head, head);
                 return Some(git::Landed::Pr { number, extra });
             }
@@ -58,8 +59,8 @@ impl PrCache {
     }
 
     /// The merged PR for `branch`, from the cache or from gh when the cached answer is old.
-    pub fn merged(&self, repo: &Path, branch: &str) -> Option<(u64, String)> {
-        let k = key(repo, branch);
+    fn merged(&self, repo: &Path, branch: &str, base: Option<&str>) -> Option<(u64, String)> {
+        let k = key(repo, branch, base);
         let now = crate::util::now();
         if let Some(e) = self.entries.lock().unwrap().get(&k) {
             let ttl = if e.failed { FAILED_RETRY } else { RECHECK };
@@ -70,7 +71,7 @@ impl PrCache {
         if !*self.gh.get_or_init(|| crate::util::run_capture(&["gh", "--version"], 5).is_some()) {
             return None;
         }
-        let answer = git::merged_pr(repo, branch);
+        let answer = git::merged_pr(repo, branch, base);
         let entry = Entry { checked_at: now, merged: answer.clone().flatten(), failed: answer.is_none() };
         let merged = entry.merged.clone();
         self.entries.lock().unwrap().insert(k, entry);

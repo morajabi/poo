@@ -1158,7 +1158,7 @@ fn worktree_git(p: &FoundProject, explainer: &crate::ignored::Explainer, default
     let default = resolved.as_ref().map(|(d, _)| d.clone());
     let head_ref = p.branch.clone().or_else(|| p.head.clone()).unwrap_or_else(|| "HEAD".into());
     let targets = resolved.as_ref().map(|(_, targets)| targets.as_slice()).unwrap_or_default();
-    let landed = prs.landed(&repo, &head_ref, targets, p.branch.as_deref());
+    let landed = prs.landed(&repo, &head_ref, targets, default.as_deref(), p.branch.as_deref());
     let merged = landed.as_ref().map_or(false, |l| l.complete());
     let b = &cfg.backup;
     // Same count the clean makes. Only walked when backup.ignored_data needs the size;

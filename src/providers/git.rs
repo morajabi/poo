@@ -753,6 +753,10 @@ fn local_only_commits(dir: &Path) -> Option<u64> {
     git(dir, &args, 20)?.trim().parse().ok()
 }
 
+pub fn current_branch(dir: &Path) -> Option<String> {
+    git(dir, &["symbolic-ref", "-q", "HEAD"], 5)?.trim().strip_prefix("refs/heads/").map(String::from)
+}
+
 pub fn default_branch(repo: &Path) -> Option<String> {
     if let Some(out) = git(repo, &["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"], 5) {
         let b = out.trim().to_string();
@@ -883,12 +887,13 @@ pub fn landed_on(repo: &Path, head: &str, targets: &[String], branch: Option<&st
 
 /// A merged pull request for `branch`, through the GitHub CLI: (number, merged head sha).
 /// Outer None: gh could not answer (not installed, signed out, offline, not on GitHub).
-pub fn merged_pr(repo: &Path, branch: &str) -> Option<Option<(u64, String)>> {
+pub fn merged_pr(repo: &Path, branch: &str, base: Option<&str>) -> Option<Option<(u64, String)>> {
     let slug = github_slug(repo)?;
-    let out = run_capture(
-        &["gh", "pr", "list", "-R", &slug, "--head", branch, "--state", "merged", "--limit", "1", "--json", "number,headRefOid"],
-        15,
-    )?;
+    let mut args = vec!["gh", "pr", "list", "-R", &slug, "--head", branch, "--state", "merged", "--limit", "1", "--json", "number,headRefOid"];
+    if let Some(base) = base {
+        args.extend(["--base", base]);
+    }
+    let out = run_capture(&args, 15)?;
     let v: serde_json::Value = serde_json::from_str(&out).ok()?;
     let Some(pr) = v.as_array()?.first() else { return Some(None) };
     Some(Some((pr.get("number")?.as_u64()?, pr.get("headRefOid")?.as_str()?.to_string())))
