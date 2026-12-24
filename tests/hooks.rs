@@ -1,10 +1,8 @@
-//! The agent hook when another clean is running: agents often finish together, and nothing
-//! retries a hook, so it waits for the clean ahead of it instead of leaving its worktree's
-//! build output behind. Builds a throwaway home in $TMPDIR. One test: env vars are process-wide.
+//! Agent stops in linked worktrees under throwaway homes.
 #![cfg(unix)]
 
 use poo::schedule::RunLock;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -18,12 +16,10 @@ fn git(dir: &Path, args: &[&str]) {
     assert!(out.status.success(), "git {:?}: {}", args, String::from_utf8_lossy(&out.stderr));
 }
 
-#[test]
-fn hook_waits_for_a_running_clean() {
-    let home = std::env::temp_dir().join(format!("poo-hook-{}", std::process::id()));
+fn setup(name: &str) -> (PathBuf, PathBuf) {
+    let home = std::env::temp_dir().canonicalize().unwrap().join(format!("poo-{}-{}", name, std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
     let repo = home.join("dev/app");
-    let wt = home.join("dev/app-wt");
     std::fs::create_dir_all(&repo).unwrap();
     std::fs::create_dir_all(home.join(".poo/config")).unwrap();
     std::fs::write(home.join(".poo/config/config.toml"), "[hooks]\nnotify = false\n").unwrap();
@@ -32,6 +28,13 @@ fn hook_waits_for_a_running_clean() {
     git(&repo, &["init", "-q"]);
     git(&repo, &["add", "-A"]);
     git(&repo, &["commit", "-q", "-m", "base"]);
+    (home, repo)
+}
+
+#[test]
+fn hook_waits_for_a_running_clean() {
+    let (home, repo) = setup("hook");
+    let wt = home.join("dev/app-wt");
     // A worktree whose work landed (nothing past main), with build output in it.
     git(&repo, &["worktree", "add", "-q", "-b", "feat", wt.to_str().unwrap()]);
     let deps = wt.join("node_modules/left-pad");
@@ -70,6 +73,17 @@ fn hook_waits_for_a_running_clean() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+fn hook(home: &Path, agent: &str, wt: &Path) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_poo"));
+    cmd
+        .args(["hook", "agent-done", "--agent", agent, "--cwd", wt.to_str().unwrap(), "--detached"])
+        .env("HOME", home)
+        .env("POO_HOME", home.join(".poo"))
+        .env("POO_NO_UPDATE_CHECK", "1")
+        .env("POO_NO_TELEMETRY", "1");
+    cmd
+}
+
 /// Runs the hook for `wt` while another clean holds the run lock. Once the hook says it is
 /// waiting, the holder runs `during` and lets go.
 fn hook_behind_a_clean(home: &Path, wt: &Path, during: impl FnOnce() + Send + 'static) -> std::process::Output {
@@ -84,14 +98,106 @@ fn hook_behind_a_clean(home: &Path, wt: &Path, during: impl FnOnce() + Send + 's
         during();
         drop(held);
     });
-    let out = Command::new(env!("CARGO_BIN_EXE_poo"))
-        .args(["hook", "agent-done", "--agent", "claude", "--cwd", wt.to_str().unwrap(), "--detached"])
-        .env("HOME", home)
-        .env("POO_HOME", home.join(".poo"))
-        .env("POO_NO_UPDATE_CHECK", "1")
-        .env("POO_NO_TELEMETRY", "1")
-        .output()
-        .unwrap();
+    let out = hook(home, "claude", wt).output().unwrap();
     releaser.join().unwrap();
     out
+}
+
+#[test]
+fn hook_rechecks_worktrees_left_alone() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    let (home, repo) = setup("recheck");
+    let config = home.join(".poo/config/config.toml");
+    let list = home.join(".poo/state/hook-worktrees");
+    let log = home.join(".poo/state/hooks.log");
+    let build = |wt: &Path| {
+        fs::create_dir_all(wt.join("node_modules")).unwrap();
+        fs::write(wt.join("node_modules/x"), vec![b'x'; 1 << 20]).unwrap();
+    };
+    let add = |name: &str| {
+        let wt = home.join("dev/trees").join(name);
+        git(&repo, &["worktree", "add", "-qb", name, wt.to_str().unwrap()]);
+        fs::write(wt.join(name), "work").unwrap();
+        git(&wt, &["add", name]);
+        git(&wt, &["commit", "-qm", name]);
+        build(&wt);
+        wt
+    };
+    let age = |wt: &Path| {
+        let old = std::time::SystemTime::now() - Duration::from_secs(7200);
+        for path in ["node_modules/x", "node_modules"] {
+            fs::File::open(wt.join(path)).unwrap().set_modified(old).unwrap();
+        }
+    };
+    let stop = |agent: &str, wt: &Path| {
+        let out = hook(&home, agent, wt).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    };
+    let a = add("a");
+    let b = add("b");
+    for wt in [&a, &b] {
+        age(wt);
+        stop("codex", wt);
+    }
+    assert!(a.join("node_modules").exists());
+    git(&repo, &["merge", "--ff-only", "a"]);
+    stop("codex", &repo);
+    stop("codex", &repo);
+    assert!(!a.join("node_modules").exists());
+    assert!(b.join("node_modules").exists());
+
+    // A commit and rebuild after a successful clean, with no further stop in a.
+    fs::write(a.join("a"), "more work").unwrap();
+    git(&a, &["commit", "-qam", "more"]);
+    build(&a);
+    age(&a);
+    fs::write(&config, "[hooks]\nnotify = false\non_agent_done = \"always\"\n").unwrap();
+    stop("claude", &repo);
+    stop("claude", &repo);
+    assert!(a.join("node_modules").exists() && b.join("node_modules").exists());
+    git(&repo, &["merge", "--ff-only", "a"]);
+    stop("codex", &b);
+    assert!(!a.join("node_modules").exists());
+
+    build(&a);
+    stop("codex", &b);
+    assert!(a.join("node_modules").exists());
+    assert!(fs::read_to_string(&log).unwrap().ends_with("(0 cleaned, 1 skipped)\n"));
+    age(&a);
+    let chmod = |path: &Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    chmod(&a, 0);
+    stop("codex", &b);
+    chmod(&a, 0o755);
+    chmod(&list, 0o555);
+    stop("codex", &b);
+    chmod(&list, 0o755);
+    assert!(!a.join("node_modules").exists());
+    fs::remove_dir_all(home.join("dev/trees")).unwrap();
+    stop("codex", &home);
+    assert_eq!(fs::read_dir(&list).unwrap().count(), 0);
+
+    let trees = ["one", "two", "three"].map(add);
+    for wt in &trees {
+        age(wt);
+        stop("codex", wt);
+    }
+    git(&repo, &["merge", "--no-edit", "one", "two", "three"]);
+    let out = hook(&home, "codex", &repo).env("POO_READ_ONLY", "1").output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(trees.iter().all(|wt| wt.join("node_modules").exists()));
+    assert!(fs::read_to_string(&log).unwrap().lines().last().unwrap().contains("freed "));
+    for n in 1..=3 {
+        stop("codex", &repo);
+        assert_eq!(trees.iter().filter(|wt| !wt.join("node_modules").exists()).count(), n);
+    }
+
+    fs::write(&config, "[hooks]\nnotify = false\nremove_landed_worktrees = true\n[scan]\nhot_minutes = 0\nlanded_idle_hours = 0\n").unwrap();
+    fs::write(trees[0].join("untracked"), "keep").unwrap();
+    for _ in &trees {
+        stop("codex", &repo);
+    }
+    assert!(trees[0].join("untracked").exists());
+    assert!(!trees[1].exists() && !trees[2].exists());
+    fs::remove_dir_all(home).unwrap();
 }
