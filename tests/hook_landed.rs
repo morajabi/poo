@@ -8,15 +8,7 @@ use std::process::Command;
 #[test]
 fn hook_recognizes_a_merged_pull_request() {
     check_hook("merged", true, false);
-}
-
-#[test]
-fn hook_reuses_an_unmerged_answer() {
     check_hook("open", false, false);
-}
-
-#[test]
-fn hook_leaves_commits_after_a_merge_alone() {
     check_hook("after", true, true);
 }
 

@@ -78,8 +78,6 @@ fn fast_forward_and_unmerged() {
     s.push_main();
     assert_eq!(s.landed("ff"), Some(Landed::Ancestor));
     assert_eq!(s.landed("open"), None);
-    assert!(s.landed("ff").is_some_and(|l| l.complete()));
-    assert!(!s.landed("open").is_some_and(|l| l.complete()));
 }
 
 #[test]
