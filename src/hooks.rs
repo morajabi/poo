@@ -337,7 +337,7 @@ pub fn agent_done(agent: &str, cwd: Option<String>, detached: bool) -> Result<()
         cur = d.parent();
     }
     let Some(wt) = wt else { return Ok(()) };
-    let repo = git::git_dir(&wt)
+    let repo = crate::providers::git::git_dir(&wt)
         .and_then(|gd| std::fs::read_to_string(gd.join("commondir")).ok().map(|c| {
             let c = PathBuf::from(c.trim());
             if c.is_absolute() { c } else { gd.join(c) }
@@ -345,11 +345,11 @@ pub fn agent_done(agent: &str, cwd: Option<String>, detached: bool) -> Result<()
         .and_then(|c| std::fs::canonicalize(c).ok())
         .and_then(|c| c.parent().map(|p| p.to_path_buf()))
         .ok_or_else(|| anyhow!("could not find the repository of {}", wt.display()))?;
-    let default = git::default_branch(&repo).unwrap_or_else(|| "main".into());
+    let default = crate::providers::git::default_branch(&repo).unwrap_or_else(|| "main".into());
     // The worktree's HEAD: `HEAD` in the main checkout is that checkout's branch, usually
     // the default branch itself, which is always landed.
     let is_landed = || {
-        let head = git::git(&wt, &["rev-parse", "HEAD"], 5).unwrap_or_default();
+        let head = crate::providers::git::git(&wt, &["rev-parse", "HEAD"], 5).unwrap_or_default();
         if head.trim().is_empty() {
             return false;
         }
