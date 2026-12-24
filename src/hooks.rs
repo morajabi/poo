@@ -350,7 +350,9 @@ pub fn agent_done(agent: &str, cwd: Option<String>, detached: bool) -> Result<()
             log(&format!("{} {}: {}", agent, tilde(wt), e));
         }
     }
-    recheck_one(&ctx, agent, own.as_deref());
+    if !clean::read_only() {
+        recheck_one(&ctx, agent, own.as_deref());
+    }
     Ok(())
 }
 
@@ -372,7 +374,8 @@ fn recheck_one(ctx: &Ctx, agent: &str, own: Option<&Path>) {
         let Ok(text) = std::fs::read_to_string(&path) else { continue };
         let wt = Path::new(&text);
         match std::fs::metadata(wt.join(".git")) {
-            Ok(md) if md.is_file() => {}
+            Ok(md) if md.is_file() && !crate::providers::git::git_dir(wt)
+                .is_some_and(|g| g.is_dir() && !g.join("commondir").exists()) => {}
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => continue,
             _ => {
                 let _ = std::fs::remove_file(path);
@@ -382,8 +385,8 @@ fn recheck_one(ctx: &Ctx, agent: &str, own: Option<&Path>) {
         // Move it to the back before trying, even if the clean fails.
         let _ = std::fs::File::open(&path).and_then(|f| f.set_modified(std::time::SystemTime::now()));
         match clean_if_landed(ctx, agent, wt, true) {
-            Ok(true) if !clean::read_only() => { let _ = std::fs::remove_file(path); }
-            Ok(_) => {}
+            Ok(true) => { let _ = std::fs::remove_file(path); }
+            Ok(false) => {}
             Err(e) => log(&format!("{} {}: {}", agent, tilde(wt), e)),
         }
         break;

@@ -177,8 +177,10 @@ fn hook_rechecks_worktrees_left_alone() {
     chmod(&list, 0o755);
     assert!(!a.join("node_modules").exists());
     fs::remove_dir_all(home.join("dev/trees")).unwrap();
-    git(&repo, &["init", "-q", "--separate-git-dir=../metadata", "../separate"]);
-    stop("codex", &home.join("dev/separate"));
+    git(&repo, &["init", "-q", "--separate-git-dir=../metadata", b.to_str().unwrap()]);
+    stop("codex", &b);
+    stop("codex", &repo);
+    assert!(!fs::read_dir(&list).unwrap().any(|e| fs::read_to_string(e.unwrap().path()).unwrap() == b.to_string_lossy()));
     assert_eq!(fs::read_dir(&list).unwrap().count(), 0);
 
     let trees = ["one", "two", "three"].map(add);
@@ -187,9 +189,12 @@ fn hook_rechecks_worktrees_left_alone() {
         stop("codex", wt);
     }
     git(&repo, &["merge", "--no-edit", "one", "two", "three"]);
+    let newest = || fs::read_dir(&list).unwrap().map(|e| e.unwrap().metadata().unwrap().modified().unwrap()).max().unwrap();
+    let before = newest();
     let out = hook(&home, "codex", &repo).env("POO_READ_ONLY", "1").output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(fs::read_dir(&list).unwrap().count(), 3);
+    assert_eq!(newest(), before);
     fs::write(&config, "[hooks]\nnotify = false\nremove_landed_worktrees = true\n[scan]\nhot_minutes = 0\nlanded_idle_hours = 0\n").unwrap();
     fs::write(trees[0].join("untracked"), "keep").unwrap();
     for n in 1..=3 {
