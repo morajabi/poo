@@ -110,9 +110,13 @@ pub fn parse_iso(s: &str) -> Option<i64> {
 
 /// Parses docker-style sizes: `1.2GB`, `512MB`, `13.5kB`, `0B`.
 pub fn parse_docker_size(s: &str) -> u64 {
-    let s = s.split_whitespace().next().unwrap_or("").trim();
+    docker_bytes(s).unwrap_or(0)
+}
+
+fn docker_bytes(s: &str) -> Option<u64> {
+    let s = s.split_whitespace().next()?;
     let idx = s.find(|c: char| c.is_ascii_alphabetic()).unwrap_or(s.len());
-    let n: f64 = s[..idx].parse().unwrap_or(0.0);
+    let n: f64 = s[..idx].parse().ok()?;
     let mult = match s[idx..].to_ascii_uppercase().as_str() {
         "B" | "" => 1.0,
         "KB" => 1e3,
@@ -122,9 +126,9 @@ pub fn parse_docker_size(s: &str) -> u64 {
         "KIB" => 1024.0,
         "MIB" => 1024.0 * 1024.0,
         "GIB" => 1024.0 * 1024.0 * 1024.0,
-        _ => 1.0,
+        _ => return None,
     };
-    (n * mult) as u64
+    Some((n * mult) as u64)
 }
 
 // ---------------------------------------------------------------------------
@@ -694,9 +698,71 @@ pub(crate) fn checked_docker_target(item: &crate::model::Item) -> Result<DockerT
     check_docker_target(saved_docker_target(item)?, docker_target())
 }
 
+pub(crate) fn docker_prune_total(out: &str) -> Option<u64> {
+    let line = out.trim_end().lines().last()?;
+    docker_bytes(line.strip_prefix("Total:").or_else(|| line.strip_prefix("Total reclaimed space:"))?)
+}
+
+// Buildx rounds hours before dividing by 24, so "7 days ago" starts at 167.5 hours.
+// An empty age means never used, which prune also removes.
+fn week_old(age: &str) -> Option<bool> {
+    match age {
+        "" => return Some(true),
+        "Less than a second ago" | "About a minute ago" | "About an hour ago" => return Some(false),
+        _ => {}
+    }
+    let (n, unit) = age.strip_suffix(" ago")?.split_once(' ')?;
+    let n: u64 = n.parse().ok()?;
+    Some(match unit.trim_end_matches('s') {
+        "second" | "minute" | "hour" => false,
+        "day" => n >= 8,
+        "week" | "month" | "year" => n >= 2,
+        _ => return None,
+    })
+}
+
+fn buildx_cache(target: &DockerTarget, start: std::time::Instant) -> Option<u64> {
+    // Leave time to return the df estimates if du times out.
+    let remaining = crate::scan::SLOW_CAP.saturating_sub(start.elapsed()).as_secs().saturating_sub(1);
+    if remaining == 0 {
+        return None;
+    }
+    let [selector, context] = target.selector();
+    let cmd = ["docker", selector, context, "builder", "du", "--format", "json"];
+    prunable_cache(&run_capture(&cmd, remaining)?)
+}
+
+fn prunable_cache(out: &str) -> Option<u64> {
+    let mut candidates = std::collections::HashMap::new();
+    let mut kept = Vec::new();
+    for line in out.lines() {
+        let row: Value = serde_json::from_str(line).ok()?;
+        let parents: Vec<String> = match &row["Parents"] {
+            Value::Null => Vec::new(),
+            parents => serde_json::from_value(parents.clone()).ok()?,
+        };
+        if !row["Reclaimable"].as_bool()? || row["Shared"].as_bool()?
+            || matches!(row["Type"].as_str()?, "internal" | "frontend")
+            || !week_old(row["LastUsedAt"].as_str()?)? {
+            kept.extend(parents);
+        } else {
+            let size = docker_bytes(row["Size"].as_str()?)?;
+            candidates.insert(row["ID"].as_str()?.to_owned(), (size, parents));
+        }
+    }
+    // A kept child pins its ancestors even when Buildx marks them reclaimable.
+    while let Some(id) = kept.pop() {
+        if let Some((_, parents)) = candidates.remove(&id) {
+            kept.extend(parents);
+        }
+    }
+    Some(candidates.values().map(|(size, _)| size).sum())
+}
+
 pub fn docker(rule: &Rule) -> Vec<Raw> {
     // The daemon the docker CLI points at now. Items record it, their commands are pinned to it,
     // and clean checks it again before the probe and the prune.
+    let start = std::time::Instant::now();
     let Some(target) = docker_target() else { return vec![] };
     let [selector, value] = target.selector();
     let Some(out) = run_capture(&["docker", selector, value, "system", "df", "--format", "{{json .}}"], 15) else { return vec![] };
@@ -718,18 +784,25 @@ pub fn docker(rule: &Rule) -> Vec<Raw> {
         if reclaim == 0 {
             continue;
         }
+        let estimate = if ty == "Build Cache" { buildx_cache(&target, start) } else { Some(reclaim) };
+        if estimate == Some(0) {
+            continue;
+        }
         let mut raw = Raw {
             path: PathBuf::from(format!("docker://{}/{}", ty.to_lowercase().replace(' ', "-"), target_key)),
             name: format!("{}{}", name, on),
             rule: rule.id.clone(),
             is_virtual: true,
-            sized: Some((Sized::of(reclaim, 0, 0), vec![])),
+            sized: Some((Sized::of(estimate.unwrap_or(reclaim), 0, 0), vec![])),
             tier: Some(tier),
             cost: Some(cost),
             ..Default::default()
         };
         raw.meta.insert("docker_total".into(), Value::from(total));
         if ty == "Build Cache" {
+            if estimate.is_none() {
+                raw.reasons.push("size is an upper bound because Docker cache ages were unavailable".into());
+            }
             raw.reasons.push("keeps build cache used in the last week".into());
         }
         if cmd.is_empty() {
@@ -748,6 +821,30 @@ pub fn docker(rule: &Rule) -> Vec<Raw> {
 #[cfg(test)]
 mod docker_tests {
     use super::*;
+
+    #[test]
+    fn docker_build_cache_counts_only_what_builder_prune_removes() {
+        let rows = r#"{"Parents":["parent"],"ID":"0","Reclaimable":true,"Shared":false,"Type":"regular","LastUsedAt":"3 days ago","Size":"2.7GB"}
+{"ID":"1","Reclaimable":true,"Shared":false,"Type":"regular","LastUsedAt":"8 days ago","Size":"1GB"}
+{"ID":"2","Reclaimable":true,"Shared":false,"Type":"source.local","LastUsedAt":"","Size":"300MB"}
+{"ID":"3","Reclaimable":false,"Shared":false,"Type":"regular","LastUsedAt":"2 weeks ago","Size":"1GB"}
+{"ID":"4","Reclaimable":true,"Shared":true,"Type":"regular","LastUsedAt":"2 weeks ago","Size":"1GB"}
+{"ID":"5","Reclaimable":true,"Shared":false,"Type":"internal","LastUsedAt":"","Size":"1GB"}
+{"ID":"6","Reclaimable":true,"Shared":false,"Type":"frontend","LastUsedAt":"","Size":"1GB"}
+{"ID":"parent","Parents":["base"],"Reclaimable":true,"Shared":false,"Type":"regular","LastUsedAt":"8 days ago","Size":"1GB"}
+{"ID":"base","Parents":null,"Reclaimable":true,"Shared":false,"Type":"regular","LastUsedAt":"8 days ago","Size":"1GB"}"#;
+        assert_eq!(docker_bytes("3XB"), None);
+        assert_eq!(prunable_cache(""), Some(0));
+        assert_eq!(prunable_cache(rows), Some(1_300_000_000));
+        assert_eq!(prunable_cache(rows.lines().next().unwrap()), Some(0));
+        assert_eq!(prunable_cache(&rows.replace("8 days ago", "unknown")), None);
+        assert_eq!(prunable_cache(&rows.replace("LastUsedAt", "Missing")), None);
+        for age in ["Less than a second ago", "5 seconds ago", "About a minute ago", "About an hour ago", "167 hours ago"] {
+            assert_eq!(week_old(age), Some(false), "{age}");
+        }
+        assert_eq!(week_old("7 days ago"), Some(false));
+        assert_eq!(week_old("2 weeks ago"), Some(true));
+    }
 
     fn inspected_target(context: &str, endpoint: &str) -> Option<DockerTarget> {
         DockerTarget::from_inspect(&serde_json::json!({

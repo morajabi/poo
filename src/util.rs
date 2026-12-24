@@ -549,8 +549,8 @@ pub fn try_lock(f: &std::fs::File) -> bool {
 /// The answer of a probe or guard command. Anything but a clean yes means skip.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Probe {
-    /// Exited 0.
-    Yes,
+    /// Exited 0, with stdout.
+    Yes(String),
     /// Ran and said no (non-zero exit), with what it printed.
     No(String),
     /// Could not tell: missing tool, spawn error or timeout.
@@ -616,11 +616,14 @@ pub fn run_probe(argv: &[String], stdin: Option<&[u8]>, timeout_secs: u64) -> Pr
     match wait_until(&mut child, deadline) {
         Waited::Exited(status) => {
             let (out, err) = finish_reading(&child, &rx, deadline);
+            if status.success() {
+                return Probe::Yes(out);
+            }
             // A failing tool says why on stderr, usually last ("Removing: ..." on stdout is
             // progress, not the reason). Only a tool silent on stderr is quoted from stdout.
             let last = |t: &str| t.lines().rev().map(str::trim).find(|l| !l.is_empty()).map(String::from);
             let line = last(&err).or_else(|| last(&out)).unwrap_or_default().chars().take(300).collect::<String>();
-            if status.success() { Probe::Yes } else { Probe::No(line) }
+            Probe::No(line)
         }
         Waited::TimedOut => Probe::Unknown(format!("`{}` did not answer within {}s", shown_command(argv), timeout_secs.max(1))),
         Waited::Failed(e) => Probe::Unknown(e),
@@ -760,7 +763,7 @@ mod tests {
         let t0 = std::time::Instant::now();
         let p = run_probe(&["/bin/sh".into(), "-c".into(), "echo yes; sleep 30 &".into()], None, 1);
         assert!(t0.elapsed() < std::time::Duration::from_secs(5), "took {:?}", t0.elapsed());
-        assert_eq!(p, Probe::Yes);
+        assert_eq!(p, Probe::Yes("yes\n".into()));
     }
 
     /// A timeout kills the whole group, not only the direct child.
@@ -770,7 +773,7 @@ mod tests {
         // A 20 ms poll made 50 runs of `true` take at least a second.
         let t = std::time::Instant::now();
         for _ in 0..50 {
-            assert_eq!(run_probe(&["/usr/bin/true".into()], None, 5), Probe::Yes);
+            assert_eq!(run_probe(&["/usr/bin/true".into()], None, 5), Probe::Yes(String::new()));
             assert!(run_capture(&["/bin/echo", "x"], 5).is_some());
         }
         assert!(t.elapsed() < std::time::Duration::from_millis(900), "{:?}", t.elapsed());
@@ -794,7 +797,7 @@ mod tests {
         };
         write("poofakenode", "#!/bin/sh\nexec /bin/sh \"$@\"\n");
         let tool = write("poofaketool", "#!/usr/bin/env poofakenode\n[ \"$(pwd -P)\" = \"$(cd \"$HOME\" && pwd -P)\" ]\n");
-        assert_eq!(run_probe(&[tool.to_string_lossy().to_string()], None, 5), Probe::Yes);
+        assert_eq!(run_probe(&[tool.to_string_lossy().to_string()], None, 5), Probe::Yes(String::new()));
         // A failure is quoted from what the tool said on stderr, not its stdout progress.
         let fails = write("poofakefail", "#!/bin/sh\necho 'Removing: a.tar.gz'\necho 'Error: Permission denied' >&2\nexit 1\n");
         assert_eq!(run_probe(&[fails.to_string_lossy().to_string()], None, 5), Probe::No("Error: Permission denied".into()));

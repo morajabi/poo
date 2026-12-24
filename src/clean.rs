@@ -572,7 +572,7 @@ fn run_guards(item: &Item, cat: &Catalog, procs_list: &[Proc]) -> Result<(), Str
                 let json = serde_json::to_string(item).unwrap_or_default();
                 // Three answers: yes cleans, no blocks, and "could not tell" blocks too.
                 match crate::util::run_probe(&argv, Some(json.as_bytes()), GUARD_TIMEOUT_SECS) {
-                    crate::util::Probe::Yes => {}
+                    crate::util::Probe::Yes(_) => {}
                     crate::util::Probe::No(msg) => {
                         return Err(format!("guard `{}`: {}", g.id, if msg.is_empty() { "blocked".into() } else { msg }));
                     }
@@ -1275,23 +1275,27 @@ fn perform(item: &Item, cat: &Catalog, opts: &CleanOptions, notes: &mut Vec<Stri
             }
             let probe = crate::util::run_probe(&argv, None, timeout);
             // A simulator runtime removed outside poo (Xcode, another clean) since the scan.
-            if !matches!(probe, crate::util::Probe::Yes) {
+            if !matches!(probe, crate::util::Probe::Yes(_)) {
                 if let Some(id) = item.path.strip_prefix("simruntime://") {
                     if crate::providers::simulator_runtime_exists(id) == Some(false) {
                         return Err(GONE.into());
                     }
                 }
             }
-            match probe {
-                crate::util::Probe::Yes => {}
+            let stdout = match probe {
+                crate::util::Probe::Yes(out) => out,
                 crate::util::Probe::No(msg) if msg.is_empty() => return Err(format!("`{}` failed", shown(&argv))),
                 crate::util::Probe::No(msg) => return Err(format!("`{}` failed: {}", shown(&argv), msg)),
                 crate::util::Probe::Unknown(why) => return Err(why),
-            }
+            };
             let after = measure(item);
             let freed = match (item.meta.get("measure").and_then(|m| m.as_str()), before, after) {
                 (Some("purgeable"), Some(b), Some(a)) => Some(a.saturating_sub(b)),
                 (_, Some(b), Some(a)) => Some(b.saturating_sub(a)),
+                _ if item.path.starts_with("docker://build-cache/") => crate::providers::docker_prune_total(&stdout).or_else(|| {
+                    notes.push("Could not measure Docker build cache freed. The size is the scan estimate.".into());
+                    None
+                }),
                 _ => None,
             };
             if let Some(f) = freed {
@@ -1373,7 +1377,7 @@ pub fn probe_ok(item: &Item, cat: &Catalog) -> Result<(), String> {
         argv[0] = bin.to_string_lossy().to_string();
     }
     match crate::util::run_probe(&argv, None, PROBE_TIMEOUT_SECS) {
-        crate::util::Probe::Yes => Ok(()),
+        crate::util::Probe::Yes(_) => Ok(()),
         crate::util::Probe::No(msg) => Err(format!(
             "`{}` said no{}; skipped",
             probe.join(" "),
