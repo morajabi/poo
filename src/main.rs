@@ -2370,9 +2370,9 @@ fn schedule_summary(ctx: &mut Ctx, s: &poo::config::Schedule) -> String {
 
 fn schedule_cmd(ctx: &mut Ctx, out: &Out, cmd: ScheduleCmd) -> R {
     use poo::schedule as sch;
-    let save_sync = |cfg: &poo::config::Config, what: String| -> R {
+    let save_sync_with = |cfg: &poo::config::Config, what: String, installed| -> R {
         cfg.save()?;
-        let note = sch::sync_agent(cfg).map_err(|e| CliError::new("schedule", 1, format!("{:#}", e)))?;
+        let note = sch::sync_agent_with_install(cfg, installed).map_err(|e| CliError::new("schedule", 1, format!("{:#}", e)))?;
         if out.json {
             emit(out, &json!({"ok": true, "changed": what, "agent": note}));
         } else {
@@ -2383,6 +2383,7 @@ fn schedule_cmd(ctx: &mut Ctx, out: &Out, cmd: ScheduleCmd) -> R {
         }
         Ok(())
     };
+    let save_sync = |cfg: &poo::config::Config, what| save_sync_with(cfg, what, None);
     match cmd {
         ScheduleCmd::Ls => {
             let state = sch::load_state();
@@ -2501,7 +2502,7 @@ fn schedule_cmd(ctx: &mut Ctx, out: &Out, cmd: ScheduleCmd) -> R {
         }
         ScheduleCmd::Install => {
             let p = sch::install_agent()?;
-            save_sync(&ctx.cfg, format!("installed {}", tilde(&p)))
+            save_sync_with(&ctx.cfg, format!("installed {}", tilde(&p)), Some(p))
         }
         ScheduleCmd::Uninstall => {
             sch::uninstall_agent()?;

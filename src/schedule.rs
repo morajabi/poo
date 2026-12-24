@@ -177,8 +177,6 @@ pub fn next_run(s: &Schedule, state: &ScheduleState) -> i64 {
     let last = state.last_run.get(&s.id).map(|r| r.at);
     let since = state.first_seen.get(&s.id).copied().unwrap_or(t);
     let next_tick = if state.last_tick > 0 { state.last_tick + TICK_SECS } else { t };
-    // systemd wakes on the quarter hour, even if the last tick ran late.
-    let next_tick = if cfg!(target_os = "linux") { next_tick / TICK_SECS * TICK_SECS } else { next_tick };
     due_at(s, last, since, t).max(next_tick).max(t)
 }
 
@@ -234,10 +232,11 @@ fn unit_path(kind: &str) -> PathBuf {
 }
 
 fn systemctl(args: &[&str]) -> Result<()> {
-    use crate::util::{run_probe, Probe};
+    use crate::util::{run_probe_with_env, Probe};
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").is_none().then(|| ("XDG_RUNTIME_DIR", format!("/run/user/{}", uid())));
     let mut argv = vec!["systemctl".into(), "--user".into()];
     argv.extend(args.iter().map(|s| s.to_string()));
-    match run_probe(&argv, None, 5) {
+    match run_probe_with_env(&argv, None, 5, runtime) {
         Probe::Yes => Ok(()),
         Probe::No(msg) | Probe::Unknown(msg) => bail!("systemctl --user {} failed: {}", args.join(" "), msg),
     }
@@ -263,6 +262,9 @@ pub fn agent_installed() -> bool {
 }
 
 pub fn agent_loaded() -> bool {
+    if belongs_to_another_config(&home_vars()) {
+        return false;
+    }
     if cfg!(target_os = "linux") {
         return systemctl(&["is-active", &format!("{LABEL}.timer")]).is_ok();
     }
@@ -289,20 +291,25 @@ fn plist_home_vars(text: &str) -> Vec<(&'static str, String)> {
         .collect()
 }
 
+fn belongs_to_another_config(ours: &[(&str, String)]) -> bool {
+    if cfg!(target_os = "linux") {
+        std::fs::read_to_string(unit_path("service")).is_ok_and(|text| {
+            let installed = text.lines().filter(|line| {
+                line.trim_start().starts_with("Environment") && HOME_VARS.iter().any(|key| line.contains(&format!("{key}=")))
+            });
+            installed.ne(ours.iter().map(|(key, value)| unit_env(key, value)))
+        })
+    } else {
+        std::fs::read_to_string(plist_path()).is_ok_and(|text| plist_home_vars(&text) != ours)
+    }
+}
+
 /// There is one scheduler agent per user. A run with another config (a test sandbox under
 /// POO_HOME, say) must not replace or remove the agent the real config installed, nor
 /// install one that would clean the real disk on a throwaway config.
 fn agent_conflict() -> Option<String> {
     let ours = home_vars();
-    let conflict = if cfg!(target_os = "linux") {
-        std::fs::read_to_string(unit_path("service")).is_ok_and(|text| {
-            let installed = text.lines().filter(|line| HOME_VARS.iter().any(|key| line.starts_with(&format!("Environment=\"{key}="))));
-            installed.ne(ours.iter().map(|(key, value)| unit_env(key, value)))
-        })
-    } else {
-        std::fs::read_to_string(plist_path()).is_ok_and(|text| plist_home_vars(&text) != ours)
-    };
-    if conflict {
+    if belongs_to_another_config(&ours) {
         return Some("the scheduler agent belongs to another poo config; not touched (run `poo schedule install` to take it over)".into());
     }
     let tmp = std::env::temp_dir();
@@ -343,10 +350,12 @@ ExecStart="{}" schedule tick
 Nice=10
 IOSchedulingClass=idle
 "#, unit_value(&bin.to_string_lossy()), env.join("\n"));
-        std::fs::write(unit_path("service"), service)?;
+        let service_path = unit_path("service");
+        std::fs::write(&service_path, service)?;
         std::fs::write(&timer, "[Timer]\nOnActiveSec=1s\nOnCalendar=*:0/15\n\n[Install]\nWantedBy=timers.target\n")?;
         systemctl(&["daemon-reload"])?;
-        systemctl(&["enable", "--now", &format!("{LABEL}.timer")])?;
+        systemctl(&["link", &service_path.to_string_lossy()])?;
+        systemctl(&["enable", "--now", &timer.to_string_lossy()])?;
         return Ok(timer);
     }
     let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
@@ -394,13 +403,17 @@ pub fn uninstall_agent() -> Result<()> {
         bail!("POO_READ_ONLY set: the scheduler was not touched");
     }
     if cfg!(target_os = "linux") {
-        systemctl(&["disable", "--now", &format!("{LABEL}.timer")])?;
-        for path in [unit_path("timer"), unit_path("service")] {
-            if path.try_exists()? {
-                std::fs::remove_file(path)?;
+        let _ = systemctl(&["disable", "--now", &format!("{LABEL}.timer"), &format!("{LABEL}.service")]);
+        let timer = unit_path("timer");
+        let link = timer.with_file_name("timers.target.wants").join(format!("{LABEL}.timer"));
+        for path in [link, unit_path("service"), timer] {
+            match std::fs::remove_file(path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                _ => {}
             }
         }
-        return systemctl(&["daemon-reload"]);
+        let _ = systemctl(&["daemon-reload"]);
+        return Ok(());
     }
     let _ = std::process::Command::new("launchctl").args(["bootout", &format!("gui/{}/{}", uid(), LABEL)]).output();
     let p = plist_path();
@@ -412,6 +425,11 @@ pub fn uninstall_agent() -> Result<()> {
 
 /// Keeps the scheduler in step with config: installed while any schedule is enabled.
 pub fn sync_agent(cfg: &Config) -> Result<Option<String>> {
+    sync_agent_with_install(cfg, None)
+}
+
+/// Reuse an explicit install while still removing the agent if no schedule is enabled.
+pub fn sync_agent_with_install(cfg: &Config, installed: Option<PathBuf>) -> Result<Option<String>> {
     if crate::clean::read_only() {
         return Ok(Some("POO_READ_ONLY set; scheduler not touched (schedules saved to config only)".into()));
     }
@@ -419,14 +437,17 @@ pub fn sync_agent(cfg: &Config) -> Result<Option<String>> {
         return Ok(Some("POO_NO_LAUNCHD set; scheduler not touched".into()));
     }
     let any = cfg.schedule.iter().any(|s| s.enabled);
-    if any && !can_install() {
+    if any && installed.is_none() && !can_install() {
         return Ok(Some(NO_SCHEDULER.into()));
     }
     if let Some(why) = agent_conflict() {
         return Ok(Some(why));
     }
     if any {
-        let p = install_available_agent()?;
+        let p = match installed {
+            Some(path) => path,
+            None => install_available_agent()?,
+        };
         let note = if cfg!(target_os = "linux") { ". The timer stops at logout unless you enable lingering with `loginctl enable-linger`." } else { "" };
         Ok(Some(format!("scheduler agent active ({}){}", crate::util::tilde(&p), note)))
     } else if agent_installed() {

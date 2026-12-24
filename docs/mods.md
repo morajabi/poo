@@ -361,7 +361,9 @@ quick, guard, weekly) or the MCP `schedules` tool. A macOS launchd agent or Linu
 (`com.morajabi.poo.scheduler`) wakes poo every 15 minutes; due schedules rescan, evaluate
 their plan with their filters, and clean in standard mode.
 
-On Linux, disabling or removing the last enabled schedule removes the timer and service.
+On Linux, disabling or removing the last enabled schedule removes the timer and service files.
+If poo cannot reach the user manager, a loaded timer can still fire until the manager
+reloads or exits. After `poo schedule uninstall`, enabled schedules can still run in that time.
 Run `loginctl enable-linger` to keep user services running after logout. If no user manager
 is available, call `poo schedule tick` every 15 minutes from cron with the same `POO_*`
 and `XDG_*` settings you used to save the schedules.
