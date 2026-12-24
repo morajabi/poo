@@ -262,9 +262,6 @@ pub fn agent_installed() -> bool {
 }
 
 pub fn agent_loaded() -> bool {
-    if belongs_to_another_config(&home_vars()) {
-        return false;
-    }
     if cfg!(target_os = "linux") {
         return systemctl(&["is-active", &format!("{LABEL}.timer")]).is_ok();
     }
@@ -351,11 +348,17 @@ Nice=10
 IOSchedulingClass=idle
 "#, unit_value(&bin.to_string_lossy()), env.join("\n"));
         let service_path = unit_path("service");
-        std::fs::write(&service_path, service)?;
+        for unit in [&timer, &service_path] {
+            if unit.is_symlink() {
+                bail!("refusing to overwrite symlink {}", unit.display());
+            }
+        }
         std::fs::write(&timer, "[Timer]\nOnActiveSec=1s\nOnCalendar=*:0/15\n\n[Install]\nWantedBy=timers.target\n")?;
-        systemctl(&["daemon-reload"])?;
+        std::fs::write(&service_path, service)?;
         systemctl(&["link", &service_path.to_string_lossy()])?;
-        systemctl(&["enable", "--now", &timer.to_string_lossy()])?;
+        systemctl(&["enable", &timer.to_string_lossy()])?;
+        // Some systemd versions report success from enable --now even if the start failed.
+        systemctl(&["restart", &format!("{LABEL}.timer")])?;
         return Ok(timer);
     }
     let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
@@ -403,8 +406,12 @@ pub fn uninstall_agent() -> Result<()> {
         bail!("POO_READ_ONLY set: the scheduler was not touched");
     }
     if cfg!(target_os = "linux") {
-        let _ = systemctl(&["disable", "--now", &format!("{LABEL}.timer"), &format!("{LABEL}.service")]);
         let timer = unit_path("timer");
+        let installed = timer.exists();
+        let disabled = systemctl(&["disable", "--now", &format!("{LABEL}.timer"), &format!("{LABEL}.service")]);
+        if installed && disabled.is_err() {
+            eprintln!("warning: systemd did not confirm the timer stopped. A loaded timer can still fire until the user manager reloads or exits. Run `systemctl --user stop {LABEL}.timer` to stop it.");
+        }
         let link = timer.with_file_name("timers.target.wants").join(format!("{LABEL}.timer"));
         for path in [link, unit_path("service"), timer] {
             match std::fs::remove_file(path) {
@@ -423,13 +430,13 @@ pub fn uninstall_agent() -> Result<()> {
     Ok(())
 }
 
-/// Keeps the scheduler in step with config: installed while any schedule is enabled.
-pub fn sync_agent(cfg: &Config) -> Result<Option<String>> {
-    sync_agent_with_install(cfg, None)
+pub fn active_note(path: &std::path::Path) -> String {
+    let note = if cfg!(target_os = "linux") { ". The timer stops at logout unless you enable lingering with `loginctl enable-linger`." } else { "" };
+    format!("scheduler agent active ({}){}", crate::util::tilde(path), note)
 }
 
-/// Reuse an explicit install while still removing the agent if no schedule is enabled.
-pub fn sync_agent_with_install(cfg: &Config, installed: Option<PathBuf>) -> Result<Option<String>> {
+/// Keeps the scheduler in step with config: installed while any schedule is enabled.
+pub fn sync_agent(cfg: &Config) -> Result<Option<String>> {
     if crate::clean::read_only() {
         return Ok(Some("POO_READ_ONLY set; scheduler not touched (schedules saved to config only)".into()));
     }
@@ -437,19 +444,14 @@ pub fn sync_agent_with_install(cfg: &Config, installed: Option<PathBuf>) -> Resu
         return Ok(Some("POO_NO_LAUNCHD set; scheduler not touched".into()));
     }
     let any = cfg.schedule.iter().any(|s| s.enabled);
-    if any && installed.is_none() && !can_install() {
+    if any && !can_install() {
         return Ok(Some(NO_SCHEDULER.into()));
     }
     if let Some(why) = agent_conflict() {
         return Ok(Some(why));
     }
     if any {
-        let p = match installed {
-            Some(path) => path,
-            None => install_available_agent()?,
-        };
-        let note = if cfg!(target_os = "linux") { ". The timer stops at logout unless you enable lingering with `loginctl enable-linger`." } else { "" };
-        Ok(Some(format!("scheduler agent active ({}){}", crate::util::tilde(&p), note)))
+        Ok(Some(active_note(&install_available_agent()?)))
     } else if agent_installed() {
         uninstall_agent()?;
         Ok(Some("no enabled schedules; scheduler agent removed".into()))

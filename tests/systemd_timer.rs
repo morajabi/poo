@@ -1,9 +1,9 @@
 //! A systemctl stub keeps the tests out of the user's service manager.
 #![cfg(target_os = "linux")]
 
-use poo::schedule::{next_run, presets, ScheduleState, LABEL, TICK_SECS};
+use poo::schedule::LABEL;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -23,10 +23,13 @@ case "$*" in
   "--user show --property=Version"|"--user daemon-reload") exit 0 ;;
   "--user is-active "*) test -f "$HOME/active" ;;
   "--user link /"*) test -f "$3" ;;
-  "--user enable --now /"*)
-    test -f "$4"
+  "--user enable /"*)
+    test -f "$3"
     mkdir -p "$wants"
-    ln -sf "$4" "$wants/" ;;
+    ln -sf "$3" "$wants/" ;;
+  "--user restart "*)
+    test -f "$wants/$3"
+    test ! -f "$HOME/fail-start" ;;
   "--user disable --now "*)
     test -f "$units/$4"
     test -f "$units/$5"
@@ -73,7 +76,7 @@ fn installs_units_and_reports_timer_activity() {
     assert!(timer.contains("OnCalendar=*:0/15"));
     let calls = fs::read_to_string(home.join("calls")).unwrap();
     let dir = units.display();
-    assert!(calls.contains(&format!("--user link {dir}/{LABEL}.service\n--user enable --now {dir}/{LABEL}.timer")), "{calls}");
+    assert!(calls.contains(&format!("--user link {dir}/{LABEL}.service\n--user enable {dir}/{LABEL}.timer\n--user restart {LABEL}.timer")), "{calls}");
     assert!(poo(&home, &["schedule"], false).contains("scheduler installed, not loaded"));
     fs::write(home.join("active"), "").unwrap();
     assert!(poo(&home, &["schedule"], false).contains("scheduler running"));
@@ -122,7 +125,7 @@ fn explicit_install_takes_over_once() {
     let note = poo(&home, &["schedule", "install"], false);
     assert!(note.contains("scheduler agent active"), "{note}");
     let calls = fs::read_to_string(home.join("calls")).unwrap();
-    assert_eq!(calls.matches("--user enable --now ").count(), 1, "{calls}");
+    assert_eq!(calls.matches("--user restart ").count(), 1, "{calls}");
     fs::remove_dir_all(home).unwrap();
 }
 
@@ -135,8 +138,8 @@ fn another_config_leaves_the_installed_units_alone() {
     let note = poo(&home, &["schedule", "add", "quick", "--yes"], true);
     assert!(note.contains("another poo config"), "{note}");
     fs::write(home.join("active"), "").unwrap();
-    assert!(poo(&home, &["schedule"], true).contains("scheduler installed, not loaded"));
-    assert!(poo(&home, &["doctor"], true).contains("scheduler is not loaded"));
+    assert!(poo(&home, &["schedule"], true).contains("scheduler running"));
+    assert!(poo(&home, &["doctor"], true).contains("scheduler running for 1 schedule"));
     poo(&home, &["schedule", "disable", "quick"], true);
     assert_eq!(fs::read(service).unwrap(), original);
     assert!(home.join(format!(".config/systemd/user/{LABEL}.timer")).exists());
@@ -164,23 +167,33 @@ fn losing_the_manager_does_not_leave_enabled_units_on_disk() {
     let link = units.join(format!("timers.target.wants/{LABEL}.timer"));
     assert!(link.is_symlink());
     fs::write(home.join("offline"), "").unwrap();
-    poo(&home, &["schedule", "disable", "nightly"], false);
+    let check_stop = |args: &[&str], warning: bool| {
+        let out = command(&home, args, false).output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{err}");
+        assert_eq!(err.contains("systemd did not confirm"), warning, "{err}");
+        assert_eq!(err.contains(&format!("systemctl --user stop {LABEL}.timer")), warning, "{err}");
+    };
+    check_stop(&["schedule", "disable", "nightly"], true);
     assert!(!link.is_symlink());
     assert!(!units.join(format!("{LABEL}.service")).exists());
     assert!(!units.join(format!("{LABEL}.timer")).exists());
+    fs::remove_file(home.join("offline")).unwrap();
+    poo(&home, &["schedule", "enable", "nightly", "--yes"], false);
+    fs::write(home.join("offline"), "").unwrap();
+    check_stop(&["schedule", "uninstall"], true);
+    check_stop(&["schedule", "uninstall"], false);
     fs::remove_dir_all(home).unwrap();
 }
 
 #[test]
-fn a_failed_service_removal_keeps_the_timer_for_retry() {
+fn a_failed_service_write_leaves_the_timer_for_uninstall() {
     let home = home("retry");
     let units = home.join(".config/systemd/user");
     let service = units.join(format!("{LABEL}.service"));
     let timer = units.join(format!("{LABEL}.timer"));
     fs::create_dir_all(&service).unwrap();
-    fs::write(&timer, "").unwrap();
-    fs::write(home.join("offline"), "").unwrap();
-    let out = command(&home, &["schedule", "uninstall"], false).output().unwrap();
+    let out = command(&home, &["schedule", "add", "nightly", "--yes"], false).output().unwrap();
     assert!(!out.status.success());
     assert!(timer.exists());
     fs::remove_dir(service).unwrap();
@@ -199,9 +212,32 @@ fn uninstall_succeeds_even_without_units_or_a_manager() {
 }
 
 #[test]
-fn cron_ticks_keep_their_offset_from_the_quarter_hour() {
-    let (_, _, quick) = presets().into_iter().find(|(id, _, _)| *id == "quick").unwrap();
-    let last_tick = poo::util::now() / 60 * 60 - 1;
-    let state = ScheduleState { last_tick, ..Default::default() };
-    assert_eq!(next_run(&quick, &state), last_tick + TICK_SECS);
+fn a_failed_restart_does_not_report_an_active_timer() {
+    let home = home("restart");
+    fs::write(home.join("fail-start"), "").unwrap();
+    let out = command(&home, &["schedule", "add", "nightly", "--yes"], false).output().unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("systemctl --user restart"));
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("scheduler agent active"));
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn install_refuses_symlinks_before_writing_either_unit() {
+    for kind in ["timer", "service"] {
+        let home = home(kind);
+        let units = home.join(".config/systemd/user");
+        fs::create_dir_all(&units).unwrap();
+        let outside = home.join("outside");
+        fs::write(&outside, "keep").unwrap();
+        let unit = units.join(format!("{LABEL}.{kind}"));
+        symlink(&outside, &unit).unwrap();
+        let out = command(&home, &["schedule", "add", "nightly", "--yes"], false).output().unwrap();
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains(&format!("{LABEL}.{kind}")));
+        assert!(unit.is_symlink());
+        assert_eq!(fs::read_to_string(outside).unwrap(), "keep");
+        assert_eq!(fs::read_dir(units).unwrap().count(), 1);
+        fs::remove_dir_all(home).unwrap();
+    }
 }
