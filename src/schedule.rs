@@ -336,13 +336,13 @@ fn install_available_agent() -> Result<PathBuf> {
     let path = std::env::var("PATH").unwrap_or_default();
     let path = format!("{}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", path);
     if cfg!(target_os = "linux") {
-        let timer = unit_path("timer");
+        let (timer, service_path) = (unit_path("timer"), unit_path("service"));
         std::fs::create_dir_all(timer.parent().unwrap())?;
         let mut env = vec![unit_env("PATH", &path), unit_env("HOME", &crate::util::home().to_string_lossy())];
         env.extend(home_vars().iter().map(|(key, value)| unit_env(key, value)));
+        let unset = HOME_VARS.into_iter().filter(|k| std::env::var(k).is_err()).collect::<Vec<_>>();
         let service = format!("[Service]\nType=oneshot\nKillMode=process\n\
-            ExecStart=\"{}\" schedule tick\n{}\nNice=10\nIOSchedulingClass=idle\n", unit_value(&bin.to_string_lossy()), env.join("\n"));
-        let service_path = unit_path("service");
+            ExecStart=\"{}\" schedule tick\n{}\nUnsetEnvironment={}\nNice=10\nIOSchedulingClass=idle\n", unit_value(&bin.to_string_lossy()), env.join("\n"), unset.join(" "));
         for unit in [&timer, &service_path] {
             if unit.is_symlink() {
                 bail!("refusing to overwrite symlink {}", unit.display());

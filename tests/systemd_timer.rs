@@ -245,12 +245,12 @@ fn relative_config_is_saved_from_the_install_directory() {
     let project = home.join("project");
     fs::create_dir(&project).unwrap();
     for args in [&["schedule", "add", "nightly", "--yes"][..], &["schedule", "install"][..]] {
-        let out = command(&home, args, false)
-            .current_dir(&project).env("POO_HOME", "./build-state").output().unwrap();
+        let out = command(&home, args, false).current_dir(&project).env("POO_HOME", "./build-state").output().unwrap();
         assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
     }
     let service = fs::read_to_string(home.join(format!(".config/systemd/user/{LABEL}.service"))).unwrap();
     assert!(service.contains(&format!("Environment=\"POO_HOME={}/build-state\"", project.display())), "{service}");
+    assert!(service.lines().any(|line| line == "UnsetEnvironment=POO_CONFIG_DIR POO_STATE_DIR XDG_CONFIG_HOME XDG_STATE_HOME"), "{service}");
     fs::remove_dir_all(home).unwrap();
 }
 
