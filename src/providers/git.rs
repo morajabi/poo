@@ -785,6 +785,10 @@ pub enum Landed {
 }
 
 impl Landed {
+    pub fn pr(repo: &Path, head: &str, (number, merged_head): (u64, String)) -> Self {
+        Self::Pr { number, extra: commits_after(repo, &merged_head, head) }
+    }
+
     /// The work is in the default branch, so removing the checkout loses nothing.
     pub fn complete(&self) -> bool {
         match self {
@@ -899,9 +903,26 @@ pub fn merged_pr(repo: &Path, branch: &str) -> Option<Option<(u64, String)>> {
     Some(Some((pr.get("number")?.as_u64()?, pr.get("headRefOid")?.as_str()?.to_string())))
 }
 
+/// gh pr list cannot qualify a branch by fork owner. Filter before GitHub limits the results.
+pub fn parent_prs(parent: &str, owner: &str, branch: &str) -> Option<Vec<(u64, String)>> {
+    let out = run_capture(
+        &["gh", "api", "--hostname", "github.com", "--method", "GET", "--paginate", &format!("repos/{}/pulls", parent),
+          "-f", "state=closed", "-f", &format!("head={}:{}", owner, branch), "-f", "per_page=100"],
+        15,
+    )?;
+    let v: serde_json::Value = serde_json::from_str(&out).ok()?;
+    v.as_array()?.iter().filter(|pr| pr["merged_at"].is_string())
+        .map(|pr| Some((pr["number"].as_u64()?, pr["head"]["sha"].as_str()?.to_string())))
+        .collect()
+}
+
 /// `owner/name` of the origin remote when it is on github.com.
 pub fn github_slug(repo: &Path) -> Option<String> {
-    let url = git(repo, &["remote", "get-url", "origin"], 5)?;
+    remote_slug(repo, "origin")
+}
+
+fn remote_slug(repo: &Path, remote: &str) -> Option<String> {
+    let url = git(repo, &["remote", "get-url", remote], 5)?;
     let url = url.trim().trim_end_matches('/').trim_end_matches(".git");
     let rest = url
         .strip_prefix("git@github.com:")
@@ -910,6 +931,24 @@ pub fn github_slug(repo: &Path) -> Option<String> {
     let mut parts = rest.split('/');
     let (owner, name) = (parts.next()?, parts.next()?);
     (!owner.is_empty() && !name.is_empty() && parts.next().is_none()).then(|| format!("{}/{}", owner, name))
+}
+
+/// Only remote-tracking refs from the actual parent can prove a fork's work landed.
+pub fn parent_targets(repo: &Path, parent: &str, default: &str) -> Vec<String> {
+    git(repo, &["remote"], 5).unwrap_or_default().lines()
+        .filter(|r| *r != "origin" && remote_slug(repo, r).is_some_and(|slug| slug.eq_ignore_ascii_case(parent)))
+        .map(|r| format!("refs/remotes/{}/{}", r, default))
+        .collect()
+}
+
+pub fn github_parent(slug: &str) -> Option<Option<(String, String)>> {
+    let out = run_capture(&["gh", "api", "--hostname", "github.com", &format!("repos/{}", slug)], 15)?;
+    let v: serde_json::Value = serde_json::from_str(&out).ok()?;
+    if !v["fork"].as_bool()? {
+        return Some(None);
+    }
+    let parent = &v["parent"];
+    Some(Some((parent["full_name"].as_str()?.into(), parent["default_branch"].as_str()?.into())))
 }
 
 /// Local commits made after `merged_head`; None when that commit is not in this clone.
