@@ -753,6 +753,10 @@ fn local_only_commits(dir: &Path) -> Option<u64> {
     git(dir, &args, 20)?.trim().parse().ok()
 }
 
+pub fn current_branch(dir: &Path) -> Option<String> {
+    git(dir, &["symbolic-ref", "-q", "HEAD"], 5)?.trim().strip_prefix("refs/heads/").map(String::from)
+}
+
 pub fn default_branch(repo: &Path) -> Option<String> {
     if let Some(out) = git(repo, &["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"], 5) {
         let b = out.trim().to_string();
@@ -843,19 +847,8 @@ pub fn default_targets(repo: &Path, default: &str) -> Vec<String> {
     v
 }
 
-/// Whether `head` is already contained in the default branch, locally or on the remote.
-pub fn is_merged(repo: &Path, head: &str, default: &str) -> bool {
-    landed(repo, head, default, None).map_or(false, |l| l.complete())
-}
-
 /// Whether and how `head`'s work reached the default branch, from cheapest check to dearest.
 /// `branch` enables the upstream check; PR state is asked separately (see `merged_pr`).
-pub fn landed(repo: &Path, head: &str, default: &str, branch: Option<&str>) -> Option<Landed> {
-    landed_on(repo, head, &default_targets(repo, default), branch)
-}
-
-/// `landed` against default branch refs already resolved (`default_targets`), so a scan
-/// asks once per repository rather than once per worktree.
 pub fn landed_on(repo: &Path, head: &str, targets: &[String], branch: Option<&str>) -> Option<Landed> {
     if targets.iter().any(|t| succeeds(repo, &["merge-base", "--is-ancestor", head, t])) {
         return Some(Landed::Ancestor);

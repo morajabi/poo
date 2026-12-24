@@ -264,7 +264,7 @@ impl Default for MenubarConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct HooksConfig {
-    /// landed: clean a worktree's build output once its commits are in the main branch.
+    /// landed: clean a worktree's build output once its commits are in the main branch or its pull request merged.
     /// always: whenever a Claude Code session ends in a worktree. off: do nothing.
     pub on_agent_done: String,
     /// Also remove the worktree itself when its work landed and nothing is uncommitted.

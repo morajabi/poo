@@ -5,6 +5,7 @@ use crate::clean::{self, CleanOptions};
 use crate::config::state_dir;
 use crate::model::{ActionKind, RiskLevel};
 use crate::ops::Ctx;
+use crate::providers::{git, prs::PrCache};
 use crate::scan::ScanOptions;
 use crate::util::{bytes, home, now, tilde, which};
 use anyhow::{anyhow, Context, Result};
@@ -349,7 +350,15 @@ pub fn agent_done(agent: &str, cwd: Option<String>, detached: bool) -> Result<()
     // the default branch itself, which is always landed.
     let is_landed = || {
         let head = crate::providers::git::git(&wt, &["rev-parse", "HEAD"], 5).unwrap_or_default();
-        !head.trim().is_empty() && crate::providers::git::is_merged(&repo, head.trim(), &default)
+        if head.trim().is_empty() {
+            return false;
+        }
+        let branch = git::current_branch(&wt);
+        let targets = git::default_targets(&repo, &default);
+        let prs = PrCache::load(ctx.cfg.scan.pr_lookup);
+        let landed = prs.landed(&repo, head.trim(), &targets, branch.as_deref());
+        prs.save();
+        landed.is_some_and(|l| l.complete())
     };
     // Codex fires Stop after every turn, so only landed work is cleaned for it.
     let allowed = |landed: bool| landed || (mode == "always" && agent == "claude");

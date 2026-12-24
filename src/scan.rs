@@ -1157,16 +1157,8 @@ fn worktree_git(p: &FoundProject, explainer: &crate::ignored::Explainer, default
     let resolved = cell.get_or_init(|| git::default_branch(&repo).map(|d| (d.clone(), git::default_targets(&repo, &d))));
     let default = resolved.as_ref().map(|(d, _)| d.clone());
     let head_ref = p.branch.clone().or_else(|| p.head.clone()).unwrap_or_else(|| "HEAD".into());
-    let mut landed = resolved.as_ref().and_then(|(_, targets)| git::landed_on(&repo, &head_ref, targets, p.branch.as_deref()));
-    // Squash merges of a branch that moved on after merging only show up in the PR.
-    if !landed.as_ref().map_or(false, |l| l.complete()) {
-        if let Some(b) = &p.branch {
-            if let Some((number, merged_head)) = prs.merged(&repo, b) {
-                let extra = git::commits_after(&repo, &merged_head, &head_ref);
-                landed = Some(git::Landed::Pr { number, extra });
-            }
-        }
-    }
+    let targets = resolved.as_ref().map(|(_, targets)| targets.as_slice()).unwrap_or_default();
+    let landed = prs.landed(&repo, &head_ref, targets, p.branch.as_deref());
     let merged = landed.as_ref().map_or(false, |l| l.complete());
     let b = &cfg.backup;
     // Same count the clean makes. Only walked when backup.ignored_data needs the size;

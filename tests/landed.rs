@@ -55,7 +55,8 @@ impl Sandbox {
     }
 
     fn landed(&self, branch: &str) -> Option<Landed> {
-        git::landed(&self.repo, branch, "origin/main", Some(branch))
+        let targets = git::default_targets(&self.repo, "origin/main");
+        git::landed_on(&self.repo, branch, &targets, Some(branch))
     }
 }
 
@@ -77,8 +78,6 @@ fn fast_forward_and_unmerged() {
     s.push_main();
     assert_eq!(s.landed("ff"), Some(Landed::Ancestor));
     assert_eq!(s.landed("open"), None);
-    assert!(git::is_merged(&s.repo, "ff", "origin/main"));
-    assert!(!git::is_merged(&s.repo, "open", "origin/main"));
 }
 
 #[test]
@@ -93,7 +92,7 @@ fn squash_merge_counts_even_after_main_moves_on() {
     commit(&s.repo, "z.txt", "later\n", "unrelated later work");
     s.push_main();
     assert_eq!(s.landed("feat"), Some(Landed::Tree));
-    assert!(git::is_merged(&s.repo, "feat", "origin/main"), "the hook's check sees squash merges too");
+    assert!(s.landed("feat").is_some_and(|l| l.complete()));
 }
 
 #[test]
