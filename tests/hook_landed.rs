@@ -45,6 +45,9 @@ fn check_hook(name: &str, base: &str, after: bool) {
     fs::write(repo.join("a"), "base\n").unwrap();
     git(&["add", "."]);
     git(&["commit", "-qm", "base"]);
+    if base == "parent" {
+        git(&["branch", "-m", "dev"]); // No origin/HEAD or conventional default branch.
+    }
     git(&["worktree", "add", "-qb", "feat", "../feat"]);
     for text in ["one", "two"] {
         fs::write(wt.join("a"), text).unwrap();
