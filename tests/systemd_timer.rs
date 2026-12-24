@@ -68,7 +68,7 @@ fn installs_units_and_reports_timer_activity() {
     let note = poo(&home, &["schedule", "add", "nightly", "--yes"], false);
     assert!(note.contains("loginctl enable-linger"), "{note}");
     let service = fs::read_to_string(units.join(format!("{LABEL}.service"))).unwrap();
-    assert!(service.contains("Type=oneshot"));
+    assert!(service.contains("Type=oneshot\nKillMode=process\n"));
     assert!(service.contains("\" schedule tick"));
     assert!(service.contains(&format!("Environment=\"HOME={}\"", home.display())));
     let timer = fs::read_to_string(units.join(format!("{LABEL}.timer"))).unwrap();
@@ -80,13 +80,13 @@ fn installs_units_and_reports_timer_activity() {
     assert!(poo(&home, &["schedule"], false).contains("scheduler installed, not loaded"));
     fs::write(home.join("active"), "").unwrap();
     assert!(poo(&home, &["schedule"], false).contains("scheduler running"));
-    assert!(poo(&home, &["doctor"], false).contains("scheduler running for 1 schedule"));
+    assert!(poo(&home, &["doctor"], false).contains("scheduler running; 1 schedule on"));
     fs::remove_dir_all(home).unwrap();
 }
 
 #[test]
 fn disabling_the_last_schedule_removes_only_the_units() {
-    let home = home("disable");
+    let home = home("disable-POO_HOME=value");
     let units = home.join(".config/systemd/user");
     let timer = units.join(format!("{LABEL}.timer"));
     let service = units.join(format!("{LABEL}.service"));
@@ -102,6 +102,19 @@ fn disabling_the_last_schedule_removes_only_the_units() {
     let calls = fs::read_to_string(home.join("calls")).unwrap();
     assert!(calls.contains(&format!("--user disable --now {LABEL}.timer {LABEL}.service\n--user daemon-reload")), "{calls}");
     assert!(!timer.exists() && !service.exists() && dropin.exists());
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn a_missing_timer_does_not_prevent_service_removal() {
+    let home = home("missing-timer");
+    let units = home.join(".config/systemd/user");
+    poo(&home, &["schedule", "add", "nightly", "--yes"], false);
+    let service = units.join(format!("{LABEL}.service"));
+    assert!(service.exists());
+    fs::remove_file(units.join(format!("{LABEL}.timer"))).unwrap();
+    poo(&home, &["schedule", "disable", "nightly"], false);
+    assert!(!service.exists());
     fs::remove_dir_all(home).unwrap();
 }
 
@@ -139,7 +152,7 @@ fn another_config_leaves_the_installed_units_alone() {
     assert!(note.contains("another poo config"), "{note}");
     fs::write(home.join("active"), "").unwrap();
     assert!(poo(&home, &["schedule"], true).contains("scheduler running"));
-    assert!(poo(&home, &["doctor"], true).contains("scheduler running for 1 schedule"));
+    assert!(poo(&home, &["doctor"], true).contains("scheduler running; 1 schedule on"));
     poo(&home, &["schedule", "disable", "quick"], true);
     assert_eq!(fs::read(service).unwrap(), original);
     assert!(home.join(format!(".config/systemd/user/{LABEL}.timer")).exists());

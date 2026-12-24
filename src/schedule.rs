@@ -256,7 +256,7 @@ fn unit_env(key: &str, value: &str) -> String {
 
 pub fn agent_installed() -> bool {
     if cfg!(target_os = "linux") {
-        return unit_path("timer").exists();
+        return unit_path("timer").exists() || unit_path("service").exists();
     }
     plist_path().exists()
 }
@@ -292,7 +292,7 @@ fn belongs_to_another_config(ours: &[(&str, String)]) -> bool {
     if cfg!(target_os = "linux") {
         std::fs::read_to_string(unit_path("service")).is_ok_and(|text| {
             let installed = text.lines().filter(|line| {
-                line.trim_start().starts_with("Environment") && HOME_VARS.iter().any(|key| line.contains(&format!("{key}=")))
+                HOME_VARS.iter().any(|key| line.trim_start().replace('"', "").starts_with(&format!("Environment={key}=")))
             });
             installed.ne(ours.iter().map(|(key, value)| unit_env(key, value)))
         })
@@ -340,13 +340,8 @@ fn install_available_agent() -> Result<PathBuf> {
         std::fs::create_dir_all(timer.parent().unwrap())?;
         let mut env = vec![unit_env("PATH", &path), unit_env("HOME", &crate::util::home().to_string_lossy())];
         env.extend(home_vars().iter().map(|(key, value)| unit_env(key, value)));
-        let service = format!(r#"[Service]
-Type=oneshot
-ExecStart="{}" schedule tick
-{}
-Nice=10
-IOSchedulingClass=idle
-"#, unit_value(&bin.to_string_lossy()), env.join("\n"));
+        let service = format!("[Service]\nType=oneshot\nKillMode=process\n\
+            ExecStart=\"{}\" schedule tick\n{}\nNice=10\nIOSchedulingClass=idle\n", unit_value(&bin.to_string_lossy()), env.join("\n"));
         let service_path = unit_path("service");
         for unit in [&timer, &service_path] {
             if unit.is_symlink() {

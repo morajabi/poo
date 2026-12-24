@@ -2340,7 +2340,7 @@ fn print_doctor(ctx: &Ctx, roots: &[std::path::PathBuf], detected: bool, integra
     } else if !poo::schedule::can_install() {
         line(None, format!("{} schedule{} on", enabled, if enabled == 1 { "" } else { "s" }), Some(poo::schedule::NO_SCHEDULER.into()));
     } else if poo::schedule::agent_loaded() {
-        line(Some(true), format!("scheduler running for {} schedule{}", enabled, if enabled == 1 { "" } else { "s" }), None);
+        line(Some(true), format!("scheduler running; {} schedule{} on", enabled, if enabled == 1 { "" } else { "s" }), None);
     } else {
         line(
             Some(false),
