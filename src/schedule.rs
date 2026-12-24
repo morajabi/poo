@@ -272,7 +272,7 @@ const HOME_VARS: [&str; 5] = ["POO_HOME", "POO_CONFIG_DIR", "POO_STATE_DIR", "XD
 
 /// The variables that pick which config and state a poo run uses.
 fn home_vars() -> Vec<(&'static str, String)> {
-    HOME_VARS.iter().filter_map(|v| std::env::var(v).ok().map(|x| (*v, x))).collect()
+    HOME_VARS.iter().filter_map(|v| std::env::var(v).ok().map(|x| (*v, std::path::absolute(&x).ok().and_then(|p| p.into_os_string().into_string().ok()).unwrap_or(x)))).collect()
 }
 
 /// The same variables as written into an installed agent's plist.
@@ -291,9 +291,9 @@ fn plist_home_vars(text: &str) -> Vec<(&'static str, String)> {
 fn belongs_to_another_config(ours: &[(&str, String)]) -> bool {
     if cfg!(target_os = "linux") {
         std::fs::read_to_string(unit_path("service")).is_ok_and(|text| {
-            let installed = text.lines().filter(|line| {
-                HOME_VARS.iter().any(|key| line.trim_start().replace('"', "").starts_with(&format!("Environment={key}=")))
-            });
+            let installed = text.lines().filter(|line| line.trim_start().strip_prefix("Environment=").is_some_and(|vars| {
+                vars.replace(['"', '\''], " ").split_ascii_whitespace().any(|word| word.split_once('=').is_some_and(|(key, _)| HOME_VARS.contains(&key)))
+            }));
             installed.ne(ours.iter().map(|(key, value)| unit_env(key, value)))
         })
     } else {
@@ -304,13 +304,13 @@ fn belongs_to_another_config(ours: &[(&str, String)]) -> bool {
 /// There is one scheduler agent per user. A run with another config (a test sandbox under
 /// POO_HOME, say) must not replace or remove the agent the real config installed, nor
 /// install one that would clean the real disk on a throwaway config.
-fn agent_conflict() -> Option<String> {
+fn agent_conflict(installing: bool) -> Option<String> {
     let ours = home_vars();
     if belongs_to_another_config(&ours) {
         return Some("the scheduler agent belongs to another poo config; not touched (run `poo schedule install` to take it over)".into());
     }
     let tmp = std::env::temp_dir();
-    let throwaway = ours.iter().any(|(_, v)| {
+    let throwaway = installing && ours.iter().any(|(_, v)| {
         let p = std::path::Path::new(v);
         p.starts_with(&tmp) || p.starts_with("/tmp") || p.starts_with("/private/tmp") || p.starts_with("/private/var/folders")
     });
@@ -442,7 +442,7 @@ pub fn sync_agent(cfg: &Config) -> Result<Option<String>> {
     if any && !can_install() {
         return Ok(Some(NO_SCHEDULER.into()));
     }
-    if let Some(why) = agent_conflict() {
+    if let Some(why) = agent_conflict(any) {
         return Ok(Some(why));
     }
     if any {

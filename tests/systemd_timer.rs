@@ -254,3 +254,44 @@ fn install_refuses_symlinks_before_writing_either_unit() {
         fs::remove_dir_all(home).unwrap();
     }
 }
+
+#[test]
+fn relative_config_is_saved_from_the_install_directory() {
+    let home = home("relative");
+    let project = home.join("project");
+    fs::create_dir(&project).unwrap();
+    let out = command(&home, &["schedule", "install"], false)
+        .current_dir(&project).env("POO_HOME", "./build-state").output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let service = fs::read_to_string(home.join(format!(".config/systemd/user/{LABEL}.service"))).unwrap();
+    assert!(service.contains(&format!("Environment=\"POO_HOME={}/build-state\"", project.display())), "{service}");
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn temporary_config_can_remove_its_explicit_install() {
+    let home = home("temporary");
+    let units = home.join(".config/systemd/user");
+    let timer = units.join(format!("{LABEL}.timer"));
+    let service = units.join(format!("{LABEL}.service"));
+    poo(&home, &["schedule", "add", "nightly", "--yes"], true);
+    assert!(!timer.exists());
+    poo(&home, &["schedule", "install"], true);
+    assert!(timer.exists() && service.exists());
+    poo(&home, &["schedule", "disable", "nightly"], true);
+    assert!(!timer.exists() && !service.exists());
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn combined_environment_assignments_protect_another_config() {
+    let home = home("combined");
+    poo(&home, &["schedule", "add", "nightly", "--yes"], false);
+    let service = home.join(format!(".config/systemd/user/{LABEL}.service"));
+    let edited = fs::read_to_string(&service).unwrap() + "Environment=PATH=/bin \"POO_CONFIG_DIR=/var/other\"\n";
+    fs::write(&service, &edited).unwrap();
+    let note = poo(&home, &["schedule", "disable", "nightly"], false);
+    assert!(note.contains("another poo config"), "{note}");
+    assert_eq!(fs::read_to_string(service).unwrap(), edited);
+    fs::remove_dir_all(home).unwrap();
+}
