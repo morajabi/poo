@@ -142,28 +142,28 @@ fn hook_rechecks_worktrees_left_alone() {
     }
     assert!(a.join("node_modules").exists());
     git(&repo, &["merge", "--ff-only", "a"]);
+    fs::write(a.join("a"), "editing").unwrap();
+    stop("codex", &b);
+    assert!(a.join("node_modules").exists());
+    git(&a, &["restore", "a"]);
     stop("codex", &repo);
     stop("codex", &repo);
     assert!(!a.join("node_modules").exists());
     assert!(b.join("node_modules").exists());
 
-    // A commit and rebuild after a successful clean, with no further stop in a.
+    assert_eq!(fs::read_dir(&list).unwrap().count(), 1);
     fs::write(a.join("a"), "more work").unwrap();
     git(&a, &["commit", "-qam", "more"]);
     build(&a);
-    age(&a);
+    stop("codex", &a);
     fs::write(&config, "[hooks]\nnotify = false\non_agent_done = \"always\"\n").unwrap();
     stop("claude", &repo);
     stop("claude", &repo);
     assert!(a.join("node_modules").exists() && b.join("node_modules").exists());
     git(&repo, &["merge", "--ff-only", "a"]);
     stop("codex", &b);
-    assert!(!a.join("node_modules").exists());
-
-    build(&a);
-    stop("codex", &b);
     assert!(a.join("node_modules").exists());
-    assert!(fs::read_to_string(&log).unwrap().ends_with("(0 cleaned, 1 skipped)\n"));
+    assert!(fs::read_to_string(&log).unwrap().ends_with("work not landed yet; left alone\n"));
     age(&a);
     let chmod = |path: &Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
     chmod(&a, 0);
@@ -174,7 +174,8 @@ fn hook_rechecks_worktrees_left_alone() {
     chmod(&list, 0o755);
     assert!(!a.join("node_modules").exists());
     fs::remove_dir_all(home.join("dev/trees")).unwrap();
-    stop("codex", &home);
+    git(&repo, &["init", "-q", "--separate-git-dir=../metadata", "../separate"]);
+    stop("codex", &home.join("dev/separate"));
     assert_eq!(fs::read_dir(&list).unwrap().count(), 0);
 
     let trees = ["one", "two", "three"].map(add);
@@ -186,18 +187,14 @@ fn hook_rechecks_worktrees_left_alone() {
     let out = hook(&home, "codex", &repo).env("POO_READ_ONLY", "1").output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert!(trees.iter().all(|wt| wt.join("node_modules").exists()));
-    assert!(fs::read_to_string(&log).unwrap().lines().last().unwrap().contains("freed "));
-    for n in 1..=3 {
-        stop("codex", &repo);
-        assert_eq!(trees.iter().filter(|wt| !wt.join("node_modules").exists()).count(), n);
-    }
-
     fs::write(&config, "[hooks]\nnotify = false\nremove_landed_worktrees = true\n[scan]\nhot_minutes = 0\nlanded_idle_hours = 0\n").unwrap();
     fs::write(trees[0].join("untracked"), "keep").unwrap();
-    for _ in &trees {
+    for n in 1..=3 {
         stop("codex", &repo);
+        assert!(trees.iter().filter(|wt| !wt.exists()).count() <= n);
     }
     assert!(trees[0].join("untracked").exists());
+    assert!(trees[0].join("node_modules").exists());
     assert!(!trees[1].exists() && !trees[2].exists());
     fs::remove_dir_all(home).unwrap();
 }

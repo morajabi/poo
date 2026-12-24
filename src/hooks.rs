@@ -336,10 +336,14 @@ pub fn agent_done(agent: &str, cwd: Option<String>, detached: bool) -> Result<()
     }
     let own = wt.map(|wt| std::fs::canonicalize(&wt).unwrap_or(wt));
     if let Some(wt) = &own {
-        if let Err(e) = clean_if_landed(&ctx, agent, wt, false) {
-            log(&format!("{} {}: {}", agent, tilde(wt), e));
-        }
-        if let Err(e) = write_atomic(&entry(wt), &wt.to_string_lossy()) {
+        let saved = clean_if_landed(&ctx, agent, wt, false).and_then(|forget| {
+            if !forget {
+                return write_atomic(&entry(wt), &wt.to_string_lossy());
+            }
+            let _ = std::fs::remove_file(entry(wt));
+            Ok(())
+        });
+        if let Err(e) = saved {
             log(&format!("{} {}: {}", agent, tilde(wt), e));
         }
     }
@@ -373,15 +377,17 @@ fn recheck_one(ctx: &Ctx, agent: &str, own: Option<&Path>) {
             }
         }
         // Move it to the back before trying, even if the clean fails.
-        let _ = std::fs::File::open(path).and_then(|f| f.set_modified(std::time::SystemTime::now()));
-        if let Err(e) = clean_if_landed(ctx, agent, wt, true) {
-            log(&format!("{} {}: {}", agent, tilde(wt), e));
+        let _ = std::fs::File::open(&path).and_then(|f| f.set_modified(std::time::SystemTime::now()));
+        match clean_if_landed(ctx, agent, wt, true) {
+            Ok(true) => { let _ = std::fs::remove_file(path); }
+            Ok(false) => {}
+            Err(e) => log(&format!("{} {}: {}", agent, tilde(wt), e)),
         }
         break;
     }
 }
 
-fn clean_if_landed(ctx: &Ctx, agent: &str, wt: &Path, recheck: bool) -> Result<()> {
+fn clean_if_landed(ctx: &Ctx, agent: &str, wt: &Path, recheck: bool) -> Result<bool> {
     let wt = wt.to_path_buf();
     let repo = crate::providers::git::git_dir(&wt)
         .and_then(|gd| std::fs::read_to_string(gd.join("commondir")).ok().map(|c| {
@@ -404,7 +410,7 @@ fn clean_if_landed(ctx: &Ctx, agent: &str, wt: &Path, recheck: bool) -> Result<(
         if !recheck {
             log(&format!("{} {}: work not landed yet; left alone", agent, tilde(&wt)));
         }
-        return Ok(());
+        return Ok(false);
     }
     // Agents often finish together (parallel sessions, a batch of worktrees), and only one
     // clean runs at a time. The next hook may be a long way off, so wait here:
@@ -420,7 +426,7 @@ fn clean_if_landed(ctx: &Ctx, agent: &str, wt: &Path, recheck: bool) -> Result<(
         Ok(l) => l,
         Err(busy) => {
             log(&format!("{} {}: {}; skipped", agent, tilde(&wt), busy.message()));
-            return Ok(());
+            return Ok(false);
         }
     };
     // The wait can be long enough for a new session to start in this worktree and commit
@@ -428,7 +434,7 @@ fn clean_if_landed(ctx: &Ctx, agent: &str, wt: &Path, recheck: bool) -> Result<(
     let landed = is_landed();
     if !allowed(landed) {
         log(&format!("{} {}: new work arrived while waiting; left alone", agent, tilde(&wt)));
-        return Ok(());
+        return Ok(false);
     }
     // Not at background priority, though nobody waits on it: it holds the clean lock.
     let report = crate::scan::scan(
@@ -436,6 +442,9 @@ fn clean_if_landed(ctx: &Ctx, agent: &str, wt: &Path, recheck: bool) -> Result<(
         &ctx.cat,
         &ScanOptions { roots: Some(vec![wt.clone()]), no_providers: true, roots_only: true, full: false, background: false, on_progress: None },
     );
+    if recheck && !report.items.iter().any(|i| i.path == wt.to_string_lossy() && i.meta.get("dirty") == Some(&Value::Bool(false))) {
+        return Ok(false);
+    }
     let prefix = format!("{}/", wt.to_string_lossy());
     let items: Vec<_> = report
         .items
@@ -450,15 +459,18 @@ fn clean_if_landed(ctx: &Ctx, agent: &str, wt: &Path, recheck: bool) -> Result<(
         })
         .cloned()
         .collect();
+    let removal_pending = || ctx.cfg.hooks.remove_landed_worktrees && wt.join(".git").exists();
     if items.is_empty() {
-        return Ok(());
+        return Ok(!clean::read_only() && !removal_pending());
     }
     // Another worktree may still be in use.
     let risk = if recheck { RiskLevel::Standard } else { RiskLevel::Force };
     let opts = CleanOptions::from_config(&ctx.cfg, risk, false, &format!("hook:{}", agent));
     let res = clean::clean(&items, &ctx.cat, &opts);
     let label = wt.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-    log(&format!("{} {}: freed {} ({} cleaned, {} skipped)", agent, tilde(&wt), bytes(res.freed_bytes), res.cleaned, res.skipped));
+    if !recheck || res.cleaned > 0 || res.failed > 0 {
+        log(&format!("{} {}: freed {} ({} cleaned, {} skipped)", agent, tilde(&wt), bytes(res.freed_bytes), res.cleaned, res.skipped));
+    }
     if let Some(mut cached) = crate::scan::load_report() {
         crate::ops::forget_cleaned(&ctx, &mut cached, &res);
     }
@@ -466,7 +478,7 @@ fn clean_if_landed(ctx: &Ctx, agent: &str, wt: &Path, recheck: bool) -> Result<(
         let why = if landed { format!("its work is in {}", default.trim_start_matches("origin/")) } else { "the agent session ended".to_string() };
         crate::schedule::notify("poo", &format!("Freed {} of build output in {} ({}).", bytes(res.freed_bytes), label, why));
     }
-    Ok(())
+    Ok(!res.dry_run && res.skipped == 0 && res.failed == 0 && !removal_pending())
 }
 
 #[cfg(test)]
