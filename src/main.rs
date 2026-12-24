@@ -294,7 +294,7 @@ enum Cmd {
         #[arg(long, hide = true)]
         background: bool,
     },
-    /// Routine cleanups that run on their own (launchd).
+    /// Routine cleanups that run on their own (launchd or a systemd user timer).
     Schedule {
         #[command(subcommand)]
         cmd: Option<ScheduleCmd>,
@@ -769,12 +769,12 @@ enum ScheduleCmd {
     },
     /// List presets.
     Presets,
-    /// Called by launchd every 15 minutes.
+    /// Called by launchd or systemd every 15 minutes.
     #[command(hide = true)]
     Tick,
-    /// Reinstall the launchd agent.
+    /// Reinstall the launchd agent or systemd user timer.
     Install,
-    /// Remove the launchd agent (schedules stay in config).
+    /// Remove the launchd agent or systemd user timer (schedules stay in config).
     Uninstall,
     /// Recent scheduler activity.
     Log {
@@ -2333,14 +2333,14 @@ fn print_doctor(ctx: &Ctx, roots: &[std::path::PathBuf], detected: bool, integra
         line(Some(ok), format!("{}: {}", t.name, text), (!ok).then(|| format!("run `poo integration install {}`", t.id)));
     }
 
-    // Schedules need the launchd agent.
+    // Schedules need the launchd agent or systemd user timer.
     let enabled = ctx.cfg.schedule.iter().filter(|s| s.enabled).count();
     if enabled == 0 {
         line(None, "no schedules".into(), Some("see `poo schedule presets`".into()));
-    } else if !cfg!(target_os = "macos") {
-        line(None, format!("{} schedule{} on", enabled, if enabled == 1 { "" } else { "s" }), Some(poo::schedule::NO_LAUNCHD.into()));
+    } else if !poo::schedule::can_install() {
+        line(None, format!("{} schedule{} on", enabled, if enabled == 1 { "" } else { "s" }), Some(poo::schedule::NO_SCHEDULER.into()));
     } else if poo::schedule::agent_loaded() {
-        line(Some(true), format!("scheduler running for {} schedule{}", enabled, if enabled == 1 { "" } else { "s" }), None);
+        line(Some(true), format!("scheduler running; {} schedule{} on", enabled, if enabled == 1 { "" } else { "s" }), None);
     } else {
         line(
             Some(false),
@@ -2370,9 +2370,7 @@ fn schedule_summary(ctx: &mut Ctx, s: &poo::config::Schedule) -> String {
 
 fn schedule_cmd(ctx: &mut Ctx, out: &Out, cmd: ScheduleCmd) -> R {
     use poo::schedule as sch;
-    let save_sync = |cfg: &poo::config::Config, what: String| -> R {
-        cfg.save()?;
-        let note = sch::sync_agent(cfg).map_err(|e| CliError::new("schedule", 1, format!("{:#}", e)))?;
+    let report = |what: String, note: Option<String>| -> R {
         if out.json {
             emit(out, &json!({"ok": true, "changed": what, "agent": note}));
         } else {
@@ -2382,6 +2380,11 @@ fn schedule_cmd(ctx: &mut Ctx, out: &Out, cmd: ScheduleCmd) -> R {
             }
         }
         Ok(())
+    };
+    let save_sync = |cfg: &poo::config::Config, what| {
+        cfg.save()?;
+        let note = sch::sync_agent(cfg).map_err(|e| CliError::new("schedule", 1, format!("{:#}", e)))?;
+        report(what, note)
     };
     match cmd {
         ScheduleCmd::Ls => {
@@ -2501,7 +2504,13 @@ fn schedule_cmd(ctx: &mut Ctx, out: &Out, cmd: ScheduleCmd) -> R {
         }
         ScheduleCmd::Install => {
             let p = sch::install_agent()?;
-            save_sync(&ctx.cfg, format!("installed {}", tilde(&p)))
+            let what = format!("installed {}", tilde(&p));
+            if ctx.cfg.schedule.iter().any(|s| s.enabled) {
+                ctx.cfg.save()?;
+                report(what, Some(sch::active_note(&p)))
+            } else {
+                save_sync(&ctx.cfg, what)
+            }
         }
         ScheduleCmd::Uninstall => {
             sch::uninstall_agent()?;

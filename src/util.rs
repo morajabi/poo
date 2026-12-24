@@ -559,6 +559,10 @@ pub enum Probe {
 
 /// Runs a probe with a timeout, optionally feeding stdin. Never through a shell.
 pub fn run_probe(argv: &[String], stdin: Option<&[u8]>, timeout_secs: u64) -> Probe {
+    run_probe_with_env(argv, stdin, timeout_secs, None)
+}
+
+pub(crate) fn run_probe_with_env(argv: &[String], stdin: Option<&[u8]>, timeout_secs: u64, env: Option<(&str, String)>) -> Probe {
     use std::io::{Read, Write};
     use std::process::{Command, Stdio};
     let Some(bin) = argv.first() else { return Probe::Unknown("empty command".into()) };
@@ -577,6 +581,7 @@ pub fn run_probe(argv: &[String], stdin: Option<&[u8]>, timeout_secs: u64) -> Pr
     let mut command = Command::new(&program);
     command
         .args(&argv[1..])
+        .envs(env)
         .env("PATH", tool_path(&program))
         .current_dir(home())
         .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
