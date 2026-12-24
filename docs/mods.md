@@ -260,6 +260,11 @@ session in a worktree. `hooks.remove_landed_worktrees = true` also removes the l
 clean worktree. Never the main checkout. `poo hooks uninstall all` removes them.
 `poo config keys` lists every setting with its default.
 
+poo remembers the worktrees its hook has seen. Each later agent stop, in any folder, also
+looks again at the one that has waited longest and cleans it if its work has landed (even
+with `"always"`), unless it is in use or was used recently. A worktree is forgotten once it
+is gone.
+
 ### Tags and stacks
 
 `tags = ["rust", "build-output"]` group rules into packs that can be switched on or off
