@@ -5,6 +5,7 @@ use crate::clean::{self, CleanOptions};
 use crate::config::state_dir;
 use crate::model::{ActionKind, RiskLevel};
 use crate::ops::Ctx;
+use crate::providers::{git, prs::PrCache};
 use crate::scan::ScanOptions;
 use crate::util::{bytes, home, now, tilde, which};
 use anyhow::{anyhow, Context, Result};
@@ -336,7 +337,7 @@ pub fn agent_done(agent: &str, cwd: Option<String>, detached: bool) -> Result<()
         cur = d.parent();
     }
     let Some(wt) = wt else { return Ok(()) };
-    let repo = crate::providers::git::git_dir(&wt)
+    let repo = git::git_dir(&wt)
         .and_then(|gd| std::fs::read_to_string(gd.join("commondir")).ok().map(|c| {
             let c = PathBuf::from(c.trim());
             if c.is_absolute() { c } else { gd.join(c) }
@@ -344,12 +345,21 @@ pub fn agent_done(agent: &str, cwd: Option<String>, detached: bool) -> Result<()
         .and_then(|c| std::fs::canonicalize(c).ok())
         .and_then(|c| c.parent().map(|p| p.to_path_buf()))
         .ok_or_else(|| anyhow!("could not find the repository of {}", wt.display()))?;
-    let default = crate::providers::git::default_branch(&repo).unwrap_or_else(|| "main".into());
+    let default = git::default_branch(&repo).unwrap_or_else(|| "main".into());
     // The worktree's HEAD: `HEAD` in the main checkout is that checkout's branch, usually
     // the default branch itself, which is always landed.
     let is_landed = || {
-        let head = crate::providers::git::git(&wt, &["rev-parse", "HEAD"], 5).unwrap_or_default();
-        !head.trim().is_empty() && crate::providers::git::is_merged(&repo, head.trim(), &default)
+        let head = git::git(&wt, &["rev-parse", "HEAD"], 5).unwrap_or_default();
+        if head.trim().is_empty() {
+            return false;
+        }
+        let reference = git::git(&wt, &["symbolic-ref", "--quiet", "HEAD"], 5);
+        let branch = reference.as_ref().and_then(|r| r.trim().strip_prefix("refs/heads/"));
+        let targets = git::default_targets(&repo, &default);
+        let prs = PrCache::load(ctx.cfg.scan.pr_lookup);
+        let landed = prs.landed(&repo, head.trim(), &targets, branch);
+        prs.save();
+        landed.is_some_and(|l| l.complete())
     };
     // Codex fires Stop after every turn, so only landed work is cleaned for it.
     let allowed = |landed: bool| landed || (mode == "always" && agent == "claude");

@@ -77,8 +77,8 @@ fn fast_forward_and_unmerged() {
     s.push_main();
     assert_eq!(s.landed("ff"), Some(Landed::Ancestor));
     assert_eq!(s.landed("open"), None);
-    assert!(git::is_merged(&s.repo, "ff", "origin/main"));
-    assert!(!git::is_merged(&s.repo, "open", "origin/main"));
+    assert!(s.landed("ff").is_some_and(|l| l.complete()));
+    assert!(!s.landed("open").is_some_and(|l| l.complete()));
 }
 
 #[test]
@@ -93,7 +93,7 @@ fn squash_merge_counts_even_after_main_moves_on() {
     commit(&s.repo, "z.txt", "later\n", "unrelated later work");
     s.push_main();
     assert_eq!(s.landed("feat"), Some(Landed::Tree));
-    assert!(git::is_merged(&s.repo, "feat", "origin/main"), "the hook's check sees squash merges too");
+    assert!(s.landed("feat").is_some_and(|l| l.complete()));
 }
 
 #[test]

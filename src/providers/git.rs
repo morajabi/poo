@@ -843,11 +843,6 @@ pub fn default_targets(repo: &Path, default: &str) -> Vec<String> {
     v
 }
 
-/// Whether `head` is already contained in the default branch, locally or on the remote.
-pub fn is_merged(repo: &Path, head: &str, default: &str) -> bool {
-    landed(repo, head, default, None).map_or(false, |l| l.complete())
-}
-
 /// Whether and how `head`'s work reached the default branch, from cheapest check to dearest.
 /// `branch` enables the upstream check; PR state is asked separately (see `merged_pr`).
 pub fn landed(repo: &Path, head: &str, default: &str, branch: Option<&str>) -> Option<Landed> {
