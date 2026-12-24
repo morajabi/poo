@@ -395,7 +395,7 @@ fn versions_keep_newest_per_folder_by_os_version() {
 }
 
 #[test]
-fn offline_music_and_running_dlx_are_protected() {
+fn offline_music_running_dlx_and_claude_session_data_are_protected() {
     let cat = catalog::load(&Config::default());
     let sp = cat.rule("app.spotify-cache").unwrap();
     assert!(sp.exclude.matches("Data"), "Spotify's offline storage is never in the cache rule");
@@ -403,6 +403,14 @@ fn offline_music_and_running_dlx_are_protected() {
     assert_eq!(cat.rule("app.spotify-offline").unwrap().tier, Some(Tier::Review));
     assert!(cat.rule("pnpm.metadata-cache").unwrap().exclude.matches("dlx"));
     assert!(cat.rule("pnpm.dlx-cache").unwrap().running_apps.iter().any(|a| a == "pnpm"));
+    for path in ["~/.claude/paste-cache", "~/.claude/session-env"] {
+        let rules: Vec<_> = cat.rules.iter().filter(|r| r.paths.iter().any(|p| p == path)).collect();
+        assert!(!rules.is_empty(), "no rule lists {path}");
+        for rule in rules {
+            assert_eq!(rule.cost, Cost::Data, "{} lists {path}", rule.id);
+            assert_eq!(rule.tier, Some(Tier::Review), "{} lists {path}", rule.id);
+        }
+    }
     // Catch-all rules sort after every specific rule.
     let first_fallback = cat.rules.iter().position(|r| r.tags.iter().any(|t| t == "fallback")).unwrap();
     assert!(cat.rules[first_fallback..].iter().all(|r| r.tags.iter().any(|t| t == "fallback")));
