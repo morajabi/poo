@@ -103,7 +103,7 @@ tier = "review"
 tags = ["ai", "agent", "claude", "history"]
 stacks = ["ai", "claude"]
 description = "Conversation history per project that Claude Code uses for resume and memory; projects you no longer work on can go."
-recommend = "Claude Code deletes sessions older than `cleanupPeriodDays` (30 by default) itself, though it normally keeps Claude Desktop and Cowork ones. Lower it in ~/.claude/settings.json to keep less; `/status` warns if a settings error has paused the cleanup. `claude purge <project> --dry-run` previews deleting one project's Claude Code data, including its auto memory."
+recommend = "Claude Code deletes sessions older than `cleanupPeriodDays` (30 by default) itself, though it normally keeps Claude Desktop and Cowork ones. Lower it in ~/.claude/settings.json to keep less; `/status` warns if a settings error has paused the cleanup. `claude purge <project> --dry-run` (the project's real directory path, not the encoded folder name listed here) previews deleting one project's Claude Code data, including its auto memory."
 
 [[rule]]
 id = "claude.file-history"
