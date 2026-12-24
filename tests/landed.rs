@@ -159,3 +159,130 @@ fn github_slugs() {
         assert_eq!(git::github_slug(&s.repo).as_deref(), want, "{}", url);
     }
 }
+
+#[test]
+fn squash_on_the_parents_default_branch() {
+    let s = Sandbox::new("parent");
+    s.branch("feat");
+    commit(&s.repo, "b", "one", "one");
+    commit(&s.repo, "b", "two", "two");
+    s.main();
+    git(&s.repo, &["merge", "-q", "--squash", "feat"]);
+    git(&s.repo, &["commit", "-q", "-m", "squash"]);
+    git(&s.repo, &["remote", "add", "project", "git@github.com:Org/app.git"]);
+    git(&s.repo, &["remote", "add", "upstream", "https://github.com/other/app"]);
+    git(&s.repo, &["update-ref", "refs/remotes/project/stable", "HEAD"]);
+    assert_eq!(s.landed("feat"), None);
+    let targets = git::parent_targets(&s.repo, "org/app", "stable");
+    assert_eq!(targets, ["refs/remotes/project/stable"]);
+    assert_eq!(git::landed_on(&s.repo, "feat", &targets, None), Some(Landed::Tree));
+}
+
+#[cfg(unix)]
+#[test]
+fn parent_pr_requires_the_fork_owner_and_contains_the_local_head() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Sandbox::new("parent-pr");
+    let wt = s.repo.join(".claude/worktrees/feat");
+    git(&s.repo, &["worktree", "add", "-q", "-b", "feat", wt.to_str().unwrap()]);
+    git(&s.repo, &["remote", "set-url", "origin", "git@github.com:me/app.git"]);
+    commit(&wt, "b", "one", "one");
+    // A maintainer added a commit before merging the PR into a non-default branch.
+    git(&s.repo, &["checkout", "-q", "-b", "updated", "feat"]);
+    git(&s.repo, &["commit", "-q", "--allow-empty", "-m", "maintainer update"]);
+    let head = git(&s.repo, &["rev-parse", "HEAD"]);
+    s.main();
+    let gh = s.root.join("gh");
+    let response = s.root.join("pulls.json");
+    std::fs::write(&response, format!(r#"[{{"number":7,"merged_at":null,"head":{{"sha":"{head}"}}}},{{"number":8,"merged_at":"2026-01-01T00:00:00Z","head":{{"sha":"{head}"}},"base":{{"ref":"release"}}}}]"#)).unwrap();
+    std::fs::write(&gh, r#"#!/bin/sh
+case "$*" in
+  --version) echo gh ;;
+  "api --hostname github.com repos/me/app") echo '{"fork":true,"parent":{"full_name":"org/app","default_branch":"stable"}}' ;;
+  "api --hostname github.com --method GET --paginate repos/org/app/pulls -f state=closed -f head=me:feat -f per_page=100")
+    cat "$HOME/pulls.json" ;;
+  *) echo '[]' ;;
+esac
+"#).unwrap();
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let poo = || {
+        let mut poo = Command::new(env!("CARGO_BIN_EXE_poo"));
+        poo
+            .env_clear().env("HOME", s.root.canonicalize().unwrap()).env("POO_HOME", s.root.join(".poo"))
+            .env("PATH", format!("{}:/usr/bin:/bin", s.root.display()))
+            .env("POO_NO_UPDATE_CHECK", "1").env("POO_NO_TELEMETRY", "1");
+        poo
+    };
+    let scan = || {
+        let out = poo().args(["scan", "--root"]).arg(&s.repo).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let out = poo().args(["ls", "--json"]).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let report = scan();
+    assert!(report.contains("pull request #8 merged into org/app"), "{report}");
+    assert!(!report.contains("merged into org/app/"), "{report}");
+    assert!(report.contains(r#""default_branch": "main""#), "{report}");
+
+    let out = poo().args(["--text", "prompt"]).arg(&wt).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let prompt = String::from_utf8(out.stdout).unwrap();
+    assert!(prompt.contains(r#"- landed_in: "org/app""#), "{prompt}");
+
+    // Refresh the parent before pruning.
+    let cache = s.root.join(".poo/state/prs.json");
+    let read_cache = || serde_json::from_slice::<serde_json::Value>(&std::fs::read(&cache).unwrap()).unwrap();
+    let mut entries = read_cache();
+    let parent = "parent\tme/app";
+    let pulls = "prs\torg/app\tme\tfeat";
+    let hour_ago = poo::util::now() - 3600;
+    entries[parent]["checked_at"] = (poo::util::now() - 61 * 86400).into();
+    entries[parent]["parent"][1] = "old-default".into();
+    std::fs::write(&cache, entries.to_string()).unwrap();
+    scan();
+    let entries = read_cache();
+    assert_eq!(entries[parent]["parent"][1], "stable");
+
+    // A tag at the merged head must not hide new work on the branch.
+    git(&s.repo, &["tag", "feat", &head]);
+    commit(&wt, "b", "two", "after merge");
+    let report = scan();
+    assert!(report.contains("pull request #8 merged; 1 local commit made after it never landed"), "{report}");
+
+    let config = s.root.join(".poo/config");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("config.toml"), "[hooks]\nremove_landed_worktrees = true\nnotify = false\n").unwrap();
+    let hook = || {
+        let out = poo().args(["hook", "agent-done", "--agent", "codex", "--detached", "--cwd"]).arg(&wt).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    };
+    hook();
+    assert!(wt.exists());
+    let log = std::fs::read_to_string(s.root.join(".poo/state/hooks.log")).unwrap();
+    assert!(log.contains("work not landed yet; left alone"), "{log}");
+
+    // After the recheck interval, a second merged PR covers the new commit.
+    let new_head = git(&wt, &["rev-parse", "HEAD"]);
+    std::fs::write(&response, format!(r#"[{{"number":9,"merged_at":"2026-01-02T00:00:00Z","head":{{"sha":"{new_head}"}}}}]"#)).unwrap();
+    let mut entries = read_cache();
+    entries[pulls]["checked_at"] = hour_ago.into();
+    std::fs::write(&cache, entries.to_string()).unwrap();
+    let report = scan();
+    assert!(report.contains("pull request #9 merged into org/app"), "{report}");
+
+    // Even after the recheck interval, a failed gh call must not hide a fetched parent.
+    git(&s.repo, &["remote", "add", "project", "https://github.com/org/app"]);
+    git(&s.repo, &["update-ref", "refs/remotes/project/stable", "refs/heads/feat"]);
+    let mut entries = read_cache();
+    entries[parent]["checked_at"] = hour_ago.into();
+    std::fs::write(&cache, entries.to_string()).unwrap();
+    std::fs::write(&gh, "#!/bin/sh\n[ \"$1\" = --version ] || exit 1\necho gh\n").unwrap();
+    let report = scan();
+    assert!(report.contains("its commits are already in project/stable"), "{report}");
+    assert!(report.contains(r#""default_branch": "main""#), "{report}");
+    assert_eq!(read_cache()[parent]["failed"], true);
+
+    hook();
+    assert!(!wt.exists(), "the hook should remove the clean worktree landed in project/stable");
+}

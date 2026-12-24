@@ -46,7 +46,7 @@ fn item_facts(i: &Item, cat: &Catalog) -> String {
         s.push_str(&format!("- Created by agent: {}\n", a));
     }
     for (k, v) in &i.meta {
-        if ["branch", "merged", "dirty", "default_branch", "workspace"].contains(&k.as_str()) {
+        if ["branch", "merged", "dirty", "default_branch", "landed_in", "workspace"].contains(&k.as_str()) {
             s.push_str(&format!("- {}: {}\n", k, v));
         }
     }

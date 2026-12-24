@@ -347,13 +347,28 @@ pub fn agent_done(agent: &str, cwd: Option<String>, detached: bool) -> Result<()
     let default = crate::providers::git::default_branch(&repo).unwrap_or_else(|| "main".into());
     // The worktree's HEAD: `HEAD` in the main checkout is that checkout's branch, usually
     // the default branch itself, which is always landed.
-    let is_landed = || {
-        let head = crate::providers::git::git(&wt, &["rev-parse", "HEAD"], 5).unwrap_or_default();
-        !head.trim().is_empty() && crate::providers::git::is_merged(&repo, head.trim(), &default)
+    let landed_in = || {
+        use crate::providers::git;
+        let head = git::git(&wt, &["rev-parse", "HEAD"], 5)?;
+        let head = head.trim();
+        if head.is_empty() {
+            return None;
+        }
+        let targets = git::default_targets(&repo, &default);
+        if git::landed_on(&repo, head, &targets, None).is_some_and(|l| l.complete()) {
+            return Some(default.trim_start_matches("origin/").to_string());
+        }
+        let branch = git::git(&wt, &["symbolic-ref", "--quiet", "HEAD"], 5);
+        let branch = branch.as_deref().and_then(|r| r.trim().strip_prefix("refs/heads/"));
+        let prs = crate::providers::prs::PrCache::load(ctx.cfg.scan.pr_lookup);
+        let result = prs.parent_landed(&repo, head, branch, targets.first().map(String::as_str));
+        prs.save();
+        let (landed, target) = result?;
+        landed.complete().then_some(target)
     };
     // Codex fires Stop after every turn, so only landed work is cleaned for it.
     let allowed = |landed: bool| landed || (mode == "always" && agent == "claude");
-    if !allowed(is_landed()) {
+    if !allowed(landed_in().is_some()) {
         log(&format!("{} {}: work not landed yet; left alone", agent, tilde(&wt)));
         return Ok(());
     }
@@ -376,7 +391,8 @@ pub fn agent_done(agent: &str, cwd: Option<String>, detached: bool) -> Result<()
     };
     // The wait can be long enough for a new session to start in this worktree and commit
     // work that has not landed, so decide again now that nothing else is cleaning.
-    let landed = is_landed();
+    let destination = landed_in();
+    let landed = destination.is_some();
     if !allowed(landed) {
         log(&format!("{} {}: new work arrived while waiting; left alone", agent, tilde(&wt)));
         return Ok(());
@@ -414,7 +430,7 @@ pub fn agent_done(agent: &str, cwd: Option<String>, detached: bool) -> Result<()
         crate::ops::forget_cleaned(&ctx, &mut cached, &res);
     }
     if ctx.cfg.hooks.notify && res.freed_bytes > 0 {
-        let why = if landed { format!("its work is in {}", default.trim_start_matches("origin/")) } else { "the agent session ended".to_string() };
+        let why = if let Some(target) = destination { format!("its work is in {}", target) } else { "the agent session ended".to_string() };
         crate::schedule::notify("poo", &format!("Freed {} of build output in {} ({}).", bytes(res.freed_bytes), label, why));
     }
     Ok(())
