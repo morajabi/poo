@@ -255,10 +255,10 @@ and branches stay until you prune them unless `backup.auto_prune_git = true`.
 `poo hooks install claude|codex|antigravity|all` adds a hook (Claude Code `SessionEnd`, Codex and Antigravity `Stop`)
 that runs `poo hook agent-done` in the background when an agent finishes in a linked
 worktree. With `hooks.on_agent_done = "landed"` (default) poo cleans that worktree's build
-output once its commits are in the main branch; `"always"` cleans after every Claude Code
-session in a worktree. `hooks.remove_landed_worktrees = true` also removes the landed,
-clean worktree. Never the main checkout. `poo hooks uninstall all` removes them.
-`poo config keys` lists every setting with its default.
+output once its commits are in the main branch or its pull request merged; `"always"` cleans
+after every Claude Code session in a worktree. `hooks.remove_landed_worktrees = true` also
+removes the landed, clean worktree. Never the main checkout. `poo hooks uninstall all`
+removes them. `poo config keys` lists every setting with its default.
 
 ### Tags and stacks
 
