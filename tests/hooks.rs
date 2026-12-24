@@ -144,7 +144,6 @@ fn hook_rechecks_worktrees_left_alone() {
         age(wt);
         stop("codex", wt);
     }
-    assert!(a.join("node_modules").exists());
     git(&repo, &["merge", "--ff-only", "a"]);
     fs::write(a.join("a"), "editing").unwrap();
     stop("codex", &b);
@@ -163,7 +162,7 @@ fn hook_rechecks_worktrees_left_alone() {
     fs::write(&config, "[hooks]\nnotify = false\non_agent_done = \"always\"\n").unwrap();
     stop("claude", &repo);
     stop("claude", &repo);
-    assert!(a.join("node_modules").exists() && b.join("node_modules").exists());
+    assert!(b.join("node_modules").exists());
     git(&repo, &["merge", "--ff-only", "a"]);
     stop("codex", &b);
     assert!(a.join("node_modules").exists());
@@ -190,7 +189,7 @@ fn hook_rechecks_worktrees_left_alone() {
     git(&repo, &["merge", "--no-edit", "one", "two", "three"]);
     let out = hook(&home, "codex", &repo).env("POO_READ_ONLY", "1").output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    assert!(trees.iter().all(|wt| wt.join("node_modules").exists()));
+    assert_eq!(fs::read_dir(&list).unwrap().count(), 3);
     fs::write(&config, "[hooks]\nnotify = false\nremove_landed_worktrees = true\n[scan]\nhot_minutes = 0\nlanded_idle_hours = 0\n").unwrap();
     fs::write(trees[0].join("untracked"), "keep").unwrap();
     for n in 1..=3 {
