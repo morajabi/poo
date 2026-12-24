@@ -106,7 +106,7 @@ fn disabling_the_last_schedule_removes_only_the_units() {
 }
 
 #[test]
-fn a_missing_timer_does_not_prevent_service_removal() {
+fn either_unit_can_be_removed_without_the_other() {
     let home = home("missing-timer");
     let units = home.join(".config/systemd/user");
     poo(&home, &["schedule", "add", "nightly", "--yes"], false);
@@ -115,6 +115,13 @@ fn a_missing_timer_does_not_prevent_service_removal() {
     fs::remove_file(units.join(format!("{LABEL}.timer"))).unwrap();
     poo(&home, &["schedule", "disable", "nightly"], false);
     assert!(!service.exists());
+
+    poo(&home, &["schedule", "enable", "nightly", "--yes"], false);
+    let timer = units.join(format!("{LABEL}.timer"));
+    assert!(timer.exists());
+    fs::remove_file(&service).unwrap();
+    poo(&home, &["schedule", "uninstall"], false);
+    assert!(!timer.exists());
     fs::remove_dir_all(home).unwrap();
 }
 
@@ -129,52 +136,41 @@ fn without_a_manager_saves_the_schedule_and_explains_manual_ticks() {
 }
 
 #[test]
-fn explicit_install_takes_over_once() {
-    let home = home("explicit");
-    poo(&home, &["schedule", "add", "nightly", "--yes"], false);
-    poo(&home, &["schedule", "add", "quick", "--yes"], true);
-    poo(&home, &["schedule", "install"], true);
-    fs::write(home.join("calls"), "").unwrap();
-    let note = poo(&home, &["schedule", "install"], false);
-    assert!(note.contains("scheduler agent active"), "{note}");
-    let calls = fs::read_to_string(home.join("calls")).unwrap();
-    assert_eq!(calls.matches("--user restart ").count(), 1, "{calls}");
-    fs::remove_dir_all(home).unwrap();
-}
-
-#[test]
 fn another_config_leaves_the_installed_units_alone() {
-    let home = home("config");
-    poo(&home, &["schedule", "add", "nightly", "--yes"], false);
-    let service = home.join(format!(".config/systemd/user/{LABEL}.service"));
-    let original = fs::read(&service).unwrap();
-    let note = poo(&home, &["schedule", "add", "quick", "--yes"], true);
-    assert!(note.contains("another poo config"), "{note}");
-    fs::write(home.join("active"), "").unwrap();
-    assert!(poo(&home, &["schedule"], true).contains("scheduler running"));
-    assert!(poo(&home, &["doctor"], true).contains("scheduler running; 1 schedule on"));
-    poo(&home, &["schedule", "disable", "quick"], true);
-    assert_eq!(fs::read(service).unwrap(), original);
-    assert!(home.join(format!(".config/systemd/user/{LABEL}.timer")).exists());
-    fs::remove_dir_all(home).unwrap();
-}
-
-#[test]
-fn an_unquoted_config_in_an_edited_service_prevents_removal() {
-    let home = home("edited");
-    poo(&home, &["schedule", "add", "nightly", "--yes"], false);
-    let service = home.join(format!(".config/systemd/user/{LABEL}.service"));
-    let edited = fs::read_to_string(&service).unwrap() + "  Environment=POO_CONFIG_DIR=/var/other\n";
-    fs::write(&service, &edited).unwrap();
-    let note = poo(&home, &["schedule", "disable", "nightly"], false);
-    assert!(note.contains("another poo config"), "{note}");
-    assert_eq!(fs::read_to_string(service).unwrap(), edited);
-    fs::remove_dir_all(home).unwrap();
+    for (name, edit) in [
+        ("config", ""),
+        ("edited", "  Environment=POO_CONFIG_DIR=/var/other\n"),
+        ("combined", "Environment=PATH=/bin \"POO_CONFIG_DIR=/var/other\"\n"),
+    ] {
+        let home = home(name);
+        poo(&home, &["schedule", "add", "nightly", "--yes"], false);
+        let service = home.join(format!(".config/systemd/user/{LABEL}.service"));
+        let expected = fs::read_to_string(&service).unwrap() + edit;
+        if edit.is_empty() {
+            let note = poo(&home, &["schedule", "add", "quick", "--yes"], true);
+            assert!(note.contains("another poo config"), "{note}");
+            fs::write(home.join("active"), "").unwrap();
+            assert!(poo(&home, &["schedule"], true).contains("scheduler running"));
+            assert!(poo(&home, &["doctor"], true).contains("scheduler running; 1 schedule on"));
+            poo(&home, &["schedule", "disable", "quick"], true);
+        } else {
+            fs::write(&service, &expected).unwrap();
+            let note = poo(&home, &["schedule", "disable", "nightly"], false);
+            assert!(note.contains("another poo config"), "{name}: {note}");
+        }
+        assert_eq!(fs::read_to_string(service).unwrap(), expected, "{name}");
+        assert!(home.join(format!(".config/systemd/user/{LABEL}.timer")).exists(), "{name}");
+        fs::remove_dir_all(home).unwrap();
+    }
 }
 
 #[test]
 fn losing_the_manager_does_not_leave_enabled_units_on_disk() {
     let home = home("lost-manager");
+    poo(&home, &["schedule", "uninstall"], false);
+    fs::write(home.join("offline"), "").unwrap();
+    poo(&home, &["schedule", "uninstall"], false);
+    fs::remove_file(home.join("offline")).unwrap();
     poo(&home, &["schedule", "add", "nightly", "--yes"], false);
     let units = home.join(".config/systemd/user");
     let link = units.join(format!("timers.target.wants/{LABEL}.timer"));
@@ -200,27 +196,15 @@ fn losing_the_manager_does_not_leave_enabled_units_on_disk() {
 }
 
 #[test]
-fn a_failed_service_write_leaves_the_timer_for_uninstall() {
+fn a_failed_service_write_stops_before_linking() {
     let home = home("retry");
     let units = home.join(".config/systemd/user");
     let service = units.join(format!("{LABEL}.service"));
-    let timer = units.join(format!("{LABEL}.timer"));
     fs::create_dir_all(&service).unwrap();
     let out = command(&home, &["schedule", "add", "nightly", "--yes"], false).output().unwrap();
     assert!(!out.status.success());
-    assert!(timer.exists());
-    fs::remove_dir(service).unwrap();
-    poo(&home, &["schedule", "uninstall"], false);
-    assert!(!timer.exists());
-    fs::remove_dir_all(home).unwrap();
-}
-
-#[test]
-fn uninstall_succeeds_even_without_units_or_a_manager() {
-    let home = home("uninstall");
-    poo(&home, &["schedule", "uninstall"], false);
-    fs::write(home.join("offline"), "").unwrap();
-    poo(&home, &["schedule", "uninstall"], false);
+    let calls = fs::read_to_string(home.join("calls")).unwrap();
+    assert!(!calls.contains("--user link "), "{calls}");
     fs::remove_dir_all(home).unwrap();
 }
 
@@ -260,38 +244,39 @@ fn relative_config_is_saved_from_the_install_directory() {
     let home = home("relative");
     let project = home.join("project");
     fs::create_dir(&project).unwrap();
-    let out = command(&home, &["schedule", "install"], false)
-        .current_dir(&project).env("POO_HOME", "./build-state").output().unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    for args in [&["schedule", "add", "nightly", "--yes"][..], &["schedule", "install"][..]] {
+        let out = command(&home, args, false)
+            .current_dir(&project).env("POO_HOME", "./build-state").output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    }
     let service = fs::read_to_string(home.join(format!(".config/systemd/user/{LABEL}.service"))).unwrap();
     assert!(service.contains(&format!("Environment=\"POO_HOME={}/build-state\"", project.display())), "{service}");
     fs::remove_dir_all(home).unwrap();
 }
 
 #[test]
-fn temporary_config_can_remove_its_explicit_install() {
-    let home = home("temporary");
-    let units = home.join(".config/systemd/user");
-    let timer = units.join(format!("{LABEL}.timer"));
-    let service = units.join(format!("{LABEL}.service"));
-    poo(&home, &["schedule", "add", "nightly", "--yes"], true);
-    assert!(!timer.exists());
-    poo(&home, &["schedule", "install"], true);
-    assert!(timer.exists() && service.exists());
-    poo(&home, &["schedule", "disable", "nightly"], true);
-    assert!(!timer.exists() && !service.exists());
-    fs::remove_dir_all(home).unwrap();
-}
-
-#[test]
-fn combined_environment_assignments_protect_another_config() {
-    let home = home("combined");
-    poo(&home, &["schedule", "add", "nightly", "--yes"], false);
-    let service = home.join(format!(".config/systemd/user/{LABEL}.service"));
-    let edited = fs::read_to_string(&service).unwrap() + "Environment=PATH=/bin \"POO_CONFIG_DIR=/var/other\"\n";
-    fs::write(&service, &edited).unwrap();
-    let note = poo(&home, &["schedule", "disable", "nightly"], false);
-    assert!(note.contains("another poo config"), "{note}");
-    assert_eq!(fs::read_to_string(service).unwrap(), edited);
-    fs::remove_dir_all(home).unwrap();
+fn explicit_install_takes_over_once_and_disable_removes_both_units() {
+    for (name, other, id) in [("temporary", true, "quick"), ("explicit", false, "nightly")] {
+        let home = home(name);
+        let units = home.join(".config/systemd/user");
+        let timer = units.join(format!("{LABEL}.timer"));
+        let service = units.join(format!("{LABEL}.service"));
+        poo(&home, &["schedule", "add", "quick", "--yes"], true);
+        assert!(!timer.exists());
+        poo(&home, &["schedule", "add", "nightly", "--yes"], false);
+        assert!(timer.exists() && service.exists());
+        if !other {
+            poo(&home, &["schedule", "install"], true);
+            assert!(fs::read_to_string(&service).unwrap().contains("XDG_CONFIG_HOME="));
+        }
+        fs::write(home.join("calls"), "").unwrap();
+        let note = poo(&home, &["schedule", "install"], other);
+        assert!(note.contains("scheduler agent active"), "{note}");
+        let calls = fs::read_to_string(home.join("calls")).unwrap();
+        assert_eq!(calls.matches("--user restart ").count(), 1, "{calls}");
+        assert!(timer.exists() && service.exists());
+        poo(&home, &["schedule", "disable", id], other);
+        assert!(!timer.exists() && !service.exists());
+        fs::remove_dir_all(home).unwrap();
+    }
 }
