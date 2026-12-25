@@ -225,7 +225,8 @@ names = ["*"]
 children_all = ["cache"]
 children_none = [".git", "go.mod"]
 # A module host folder too (any one of them): cache/download alone could be anyone's.
-contains = { "cache/download/" = "", "github.com/|golang.org/|google.golang.org/|gopkg.in/" = "" }
+contains = { "cache/download/" = "" }
+folders_any = ["github.com", "golang.org", "google.golang.org", "gopkg.in"]
 cost = "redownload"
 rebuild = "go mod download"
 # Go leaves no trace when it reads a module, so only writes show use: not listed, so no plan

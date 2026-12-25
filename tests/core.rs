@@ -492,3 +492,28 @@ fn freed_total_respects_kept_subtrees() {
     a.meta.remove("inner");
     assert_eq!(poo::plan::freed_total(&[&a, &b]), 10);
 }
+
+#[test]
+fn contains_keys_are_literal_and_folders_any_wants_a_folder() {
+    let dir = std::env::temp_dir().join(format!("poo-contains-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("one")).unwrap();
+    std::fs::write(dir.join("file"), "").unwrap();
+    // A mod's own matchers, on top of a rule whose other matchers the folder passes.
+    let matches = |matchers: &str| {
+        let mut cfg = Config::default();
+        cfg.rule_overrides.insert("rust.target".into(), toml::from_str(matchers).unwrap());
+        let cat = catalog::load(&cfg);
+        cat.rule("rust.target").unwrap().matches_artifact("target", &dir, &["Cargo.toml".into()], &["debug".into()])
+    };
+    assert!(!matches(r#"contains = { "one|file" = "" }"#), "`|` is part of the name");
+    assert!(matches(r#"folders_any = ["two", "one"]"#));
+    assert!(!matches(r#"folders_any = ["two", "file"]"#), "a file is not a folder");
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(dir.join("one"), dir.join("link")).unwrap();
+        assert!(!matches(r#"folders_any = ["link"]"#), "a link is not a folder of its own");
+        std::fs::write(dir.join("one|file"), "").unwrap();
+        assert!(matches(r#"contains = { "one|file" = "" }"#));
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

@@ -4,7 +4,7 @@
 //! cannot be asked. Throwaway HOME and POO_HOME. One test: env vars are process-wide.
 #![cfg(unix)]
 
-use poo::{catalog, clean::{self, CleanOptions}, config::Config, plan, scan::{self, ScanOptions}};
+use poo::{catalog, clean::{self, CleanOptions}, config::Config, model::RuleSpec, plan, scan::{self, ScanOptions}};
 use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, SystemTime};
@@ -79,10 +79,16 @@ fn a_committed_module_cache_is_not_cleaned() {
     let stale = plan::evaluate(cat.plan("stale").unwrap(), &report, &plan::Filter::default(), None, &cat, plan::Admission::default());
     let result = clean::clean(&stale.items, &cat, &CleanOptions::default());
 
-    assert!(committed.join("golang.org/x/text@v0.14.0/text.go").exists(), "stale deleted files git tracks: {:?}", result.results);
+    // The same for a rule that recognises it by folders_any alone.
+    let mut folders_only = Config::default();
+    folders_only.rule_overrides.insert("go.private-mod-cache".into(), RuleSpec { contains: Some(Default::default()), ..Default::default() });
+    let again = clean::clean(&stale.items, &catalog::load(&folders_only), &CleanOptions::default());
+    for results in [&result.results, &again.results] {
+        assert!(committed.join("golang.org/x/text@v0.14.0/text.go").exists(), "stale deleted files git tracks: {:?}", results);
+        let refused = results.iter().find(|r| Path::new(&r.path) == committed).unwrap_or_else(|| panic!("{:?}", results));
+        assert_eq!(refused.status, "skipped", "{:?}", refused);
+    }
     assert_eq!(git(&repo, &["status", "--porcelain"]), "");
-    let refused = result.results.iter().find(|r| Path::new(&r.path) == committed).unwrap_or_else(|| panic!("{:?}", result.results));
-    assert_eq!(refused.status, "skipped", "{:?}", refused);
     for dir in [&ignored, &orphaned] {
         let cleaned = result.results.iter().find(|r| Path::new(&r.path) == dir).unwrap_or_else(|| panic!("{:?}", result.results));
         assert_eq!(cleaned.status, "cleaned", "{:?}", cleaned);

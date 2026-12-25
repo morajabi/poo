@@ -119,7 +119,7 @@ pub struct Rule {
     pub children_only: NameSet,
     pub path_contains: Vec<String>,
     pub path_excludes: Vec<String>,
-    /// (path inside the folder, or several split by `|` of which one will do; text it must start with).
+    /// (file inside the folder, text it must start with).
     pub contains: Vec<(String, String)>,
     pub ignored: bool,
     pub paths: Vec<String>,
@@ -226,11 +226,17 @@ impl Rule {
             return false;
         }
         for (file, prefix) in &self.contains {
-            if !file.split('|').any(|f| file_starts_with(&path.join(f), prefix)) {
+            if !file_starts_with(&path.join(file), prefix) {
                 return false;
             }
         }
-        true
+        self.has_wanted_folder(path)
+    }
+
+    /// `folders_any`: one of them is a folder of its own inside it. Nothing wanted, nothing to check.
+    fn has_wanted_folder(&self, path: &Path) -> bool {
+        let wanted = self.spec.folders_any.as_deref().unwrap_or_default();
+        wanted.is_empty() || wanted.iter().any(|f| std::fs::symlink_metadata(path.join(f)).is_ok_and(|m| m.is_dir()))
     }
 
     /// `path_excludes`: full paths this rule leaves alone, whatever else matches.
@@ -559,7 +565,7 @@ pub fn merge_rule(base: &mut RuleSpec, o: &RuleSpec) {
     merge_opt!(
         base, o, name, bucket, group, kind, description, recommend, tags, stacks, enabled, names, parent_any,
         parent_all, parent_none, children_any, children_all, children_none, children_only, path_contains,
-        path_excludes, contains, ignored, paths, each, files, extensions, exclude, min_age_days, min_bytes, system, contents, running_apps,
+        path_excludes, contains, folders_any, ignored, paths, each, files, extensions, exclude, min_age_days, min_bytes, system, contents, running_apps,
         provider, params, cost, tier, rebuild, warm_days, idle_days, action, command, report_only,
         clean_command, probe, timeout_secs
     );

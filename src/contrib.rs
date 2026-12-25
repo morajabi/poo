@@ -630,7 +630,7 @@ fn scrub_value(v: toml::Value, sc: &Scrubber, notes: &mut BTreeSet<String>) -> t
 
 const KEY_ORDER: &[&str] = &[
     "id", "name", "bucket", "group", "kind", "provider", "tags", "stacks", "enabled", "names", "parent_any", "parent_all",
-    "parent_none", "children_any", "children_all", "children_none", "children_only", "path_contains", "path_excludes", "ignored", "paths",
+    "parent_none", "children_any", "children_all", "children_none", "children_only", "path_contains", "path_excludes", "folders_any", "ignored", "paths",
     "each", "files", "extensions", "exclude", "min_age_days", "min_bytes", "system", "contents", "running_apps", "cost",
     "tier", "rebuild", "warm_days", "idle_days", "action", "command", "description", "recommend",
 ];

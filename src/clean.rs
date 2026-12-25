@@ -526,7 +526,8 @@ fn recheck_source(item: &Item, rule: &Rule) -> Result<(), String> {
         return crate::hints::still_declared(path, item.project.as_deref().map(Path::new))
             .map_err(|e| format!("its hint no longer holds: {}", e));
     }
-    if rule.kind == RuleKind::Artifact && !rule.contains.is_empty() && !repository_gone(path) {
+    let by_contents = !rule.contains.is_empty() || rule.spec.folders_any.is_some();
+    if rule.kind == RuleKind::Artifact && by_contents && !repository_gone(path) {
         crate::hints::deletable(path)?;
     }
     Ok(())
