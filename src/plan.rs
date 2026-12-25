@@ -212,11 +212,12 @@ pub fn freed_total(items: &[&Item]) -> u64 {
         .sum()
 }
 
-/// When a worktree is removed, its nested artifacts go with it: count them once.
+/// When a worktree is removed (an orphaned one is deleted), its nested artifacts go with
+/// it: count them once.
 pub fn drop_nested(items: Vec<Item>) -> Vec<Item> {
     let wts: Vec<String> = items
         .iter()
-        .filter(|i| i.action.kind == ActionKind::WorktreeRemove)
+        .filter(|i| i.action.kind == ActionKind::WorktreeRemove || i.total_bytes > i.bytes)
         .map(|i| format!("{}/", i.path))
         .collect();
     if wts.is_empty() {

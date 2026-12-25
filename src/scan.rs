@@ -1028,6 +1028,8 @@ fn worktree_items_with(rule: &Rule, cat: &Catalog, projects: &[FoundProject], ra
             if p.kind == "orphan" {
                 raw.tier = Some(Tier::Review);
                 raw.action = Some(ActionKind::Delete);
+                // Sized without the items inside it: they stay listed on their own.
+                raw.disjoint = true;
                 raw.reasons.push("its repository is gone (broken .git link); check for work before deleting".into());
                 return Some(raw);
             }
@@ -1731,7 +1733,8 @@ fn build_report(
     // folder leaves it (`inner`). Anything else inside another item (a version's gem cache) is
     // part of it and goes with it. `kept` is sorted by path, so what is inside follows.
     for i in 0..kept.len() {
-        if kept[i].is_virtual || kept[i].action == Some(ActionKind::WorktreeRemove) {
+        // A worktree, linked or orphaned, takes everything inside with it: nothing is `inner`.
+        if kept[i].is_virtual || kept[i].action == Some(ActionKind::WorktreeRemove) || kept[i].origin == "worktree" {
             continue;
         }
         let opted = cat.rule(&kept[i].rule).is_some_and(|r| r.param_u64("artifacts_below").unwrap_or(0) > 0);
@@ -1854,7 +1857,9 @@ fn build_report(
         let Some(rule) = cat.rule(&raw.rule) else { continue };
         let (sized, children) = raw.sized.take().unwrap_or((Sized::default(), vec![]));
         let size_unknown = raw.meta.get("size_unknown").and_then(|v| v.as_bool()) == Some(true);
-        if sized.bytes < cfg.scan.min_item_bytes.max(rule.min_bytes) && raw.action != Some(ActionKind::WorktreeRemove) && !size_unknown {
+        // What it holds counts (nested_bytes): an orphaned worktree that is mostly build output
+        // stays listed, so what is left in it is still shown.
+        if sized.bytes + raw.nested_bytes < cfg.scan.min_item_bytes.max(rule.min_bytes) && raw.action != Some(ActionKind::WorktreeRemove) && !size_unknown {
             continue;
         }
         let fp = raw.project.as_deref().and_then(find_project);

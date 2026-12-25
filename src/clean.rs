@@ -1609,7 +1609,8 @@ pub fn clean_with(items: &[Item], cat: &Catalog, opts: &CleanOptions, progress: 
             path: item.path.clone(),
             name: item.name.clone(),
             status: "skipped".into(),
-            bytes: if item.action.kind == ActionKind::WorktreeRemove { item.total_bytes.saturating_sub(nested_in(item)) } else { item.total_bytes },
+            // An orphaned worktree is deleted, but its total includes nested items too.
+            bytes: if item.action.kind == ActionKind::WorktreeRemove || item.total_bytes > item.bytes { item.total_bytes.saturating_sub(nested_in(item)) } else { item.total_bytes },
             reason: None,
             warnings: vec![],
             notes: vec![],
