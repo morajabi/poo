@@ -1,6 +1,7 @@
 //! Go build and module caches outside the default locations are recognised by their contents,
-//! in a plain folder and in a checkout's git-ignored folder, and cleaned once unused. Throwaway
-//! HOME and POO_HOME. One test: env vars are process-wide.
+//! in a plain folder and in a checkout's git-ignored folder, and cleaned once unused (a module
+//! cache only once nothing was written into it for 30 days). Throwaway HOME and POO_HOME. One
+//! test: env vars are process-wide.
 #![cfg(unix)]
 
 use poo::{catalog, clean::{self, CleanOptions}, config::Config, model::*, plan, scan::{self, ScanOptions}};
@@ -41,6 +42,17 @@ fn module_cache(dir: &Path) {
     std::fs::set_permissions(&module, std::fs::Permissions::from_mode(0o555)).unwrap();
 }
 
+fn git(dir: &Path, args: &[&str]) {
+    let ok = Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=main", "-c", "commit.gpgsign=false"])
+        .args(args)
+        .current_dir(dir)
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok, "git {:?}", args);
+}
+
 #[test]
 fn private_go_caches_are_listed_and_cleaned_once_unused() {
     let base = std::env::temp_dir().join(format!("poo-go-caches-{}", std::process::id()));
@@ -71,7 +83,42 @@ fn private_go_caches_are_listed_and_cleaned_once_unused() {
         std::fs::write(dir.join("github.com"), "").unwrap();
         std::fs::write(dir.join("notes.md"), vec![1; 2_000_000]).unwrap();
     }
+    // A worktree whose branch has landed, where a task ran again two days ago.
+    let app = root.join("app");
+    std::fs::create_dir_all(&app).unwrap();
+    git(&app, &["init", "-q"]);
+    std::fs::write(app.join(".gitignore"), ".cache/\n").unwrap();
+    git(&app, &["add", "-A"]);
+    git(&app, &["commit", "-qm", "base"]);
+    let landed = root.join("landed");
+    git(&app, &["worktree", "add", "-q", landed.to_str().unwrap(), "-b", "task"]);
+    std::fs::write(landed.join("work.txt"), "work").unwrap();
+    git(&landed, &["add", "-A"]);
+    git(&landed, &["commit", "-qm", "work"]);
+    git(&app, &["merge", "-q", "--no-ff", "-m", "merge", "task"]);
+    // An uncommitted note keeps the worktree itself: a clean one is removed whole, cache and all.
+    std::fs::write(landed.join("notes.txt"), "todo").unwrap();
+    let landed_cache = landed.join(".cache/go-mod");
+    module_cache(&landed_cache);
+    // A checkout used five days ago, around a module cache last written forty days ago.
+    let busy = root.join("busy");
+    std::fs::create_dir_all(&busy).unwrap();
+    git(&busy, &["init", "-q"]);
+    std::fs::write(busy.join(".gitignore"), ".cache/\n").unwrap();
+    git(&busy, &["add", "-A"]);
+    git(&busy, &["commit", "-qm", "base"]);
+    let busy_mod = busy.join(".cache/go-mod");
+    module_cache(&busy_mod);
+    // Used five days ago, past the default idle time.
+    let recent_build = root.join("recent/go-build");
+    let recent_mod = root.join("recent/gopath/pkg/mod");
+    build_cache(&recent_build);
+    module_cache(&recent_mod);
     age(&root, 40);
+    age(&recent_build, 5);
+    age(&recent_mod, 5);
+    age(&busy.join(".git"), 5);
+    age(&landed_cache, 2);
     std::env::set_var("HOME", base.join("home"));
     std::env::set_var("POO_HOME", base.join("poo"));
     std::env::set_var("POO_ISOLATED", "1");
@@ -87,15 +134,29 @@ fn private_go_caches_are_listed_and_cleaned_once_unused() {
         });
         assert_eq!((item.rule.as_str(), item.tier), (*rule, Tier::Cold), "{:?}", item.reasons);
     }
+    for dir in [&recent_mod, &landed_cache] {
+        assert!(report.items.iter().all(|i| Path::new(&i.path) != dir), "listed {}", dir.display());
+    }
     for dir in &decoys {
         assert!(report.items.iter().all(|i| !Path::new(&i.path).starts_with(dir)), "listed {}", dir.display());
     }
+
+    let busy_item = report.items.iter().find(|i| Path::new(&i.path) == busy_mod).unwrap();
+    assert_eq!(busy_item.tier, Tier::Warm, "{:?}", busy_item.reasons);
 
     let stale = plan::evaluate(cat.plan("stale").unwrap(), &report, &plan::Filter::default(), None, &cat, plan::Admission::default());
     let result = clean::clean(&stale.items, &cat, &CleanOptions::default());
     assert!(result.results.iter().all(|r| r.status == "cleaned"), "{:?}", result.results);
     assert!(caches.iter().all(|(dir, _)| !dir.exists()), "{:?}", result.results);
+    assert!(!recent_build.exists(), "{:?}", result.results);
+    assert!(recent_mod.join("golang.org").exists(), "{:?}", result.results);
+    assert!(landed_cache.join("golang.org").exists(), "{:?}", result.results);
+    assert!(busy_mod.join("golang.org").exists(), "{:?}", result.results);
     assert!(repo.join(".gitignore").exists());
     assert!(decoys.iter().all(|dir| dir.join("notes.md").exists()), "{:?}", result.results);
+    // The kept module caches are still read-only.
+    for dir in [&recent_mod, &landed_cache, &busy_mod] {
+        std::fs::set_permissions(dir.join("golang.org/x/text@v0.14.0"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
     std::fs::remove_dir_all(base).unwrap();
 }

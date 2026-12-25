@@ -226,6 +226,10 @@ children_none = [".git", "go.mod"]
 contains = { "cache/download/" = "", "github.com/|golang.org/|google.golang.org/|gopkg.in/" = "" }
 cost = "redownload"
 rebuild = "go mod download"
+# Go leaves no trace when it reads a module, so only writes show use: not listed, so no plan
+# can take it, until nothing has been written into it for 30 days.
+min_age_days = 30
+idle_days = 30
 warm_days = 30
 description = "A Go module cache outside the default location (GOMODCACHE or GOPATH in a worktree or scratch folder)."
 
