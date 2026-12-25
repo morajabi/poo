@@ -421,6 +421,13 @@ fn git_below(dir: &Path) -> Result<Option<PathBuf>, String> {
     first_below(dir, &|path, _| if path.file_name().is_some_and(|name| name == ".git") { Look::Hit } else { Look::Go }, None)
 }
 
+/// Refuses a folder that is a git checkout or holds one. Not knowing counts as no.
+pub(crate) fn no_checkout(dir: &Path) -> Result<(), String> {
+    let Some(g) = git_below(dir)? else { return Ok(()) };
+    let at = g.parent().unwrap_or(dir);
+    Err(if at == dir { "is a git checkout".to_string() } else { format!("holds a git checkout ({})", at.strip_prefix(dir).unwrap_or(at).display()) })
+}
+
 /// What anything a hint declares must pass before poo deletes it, whatever the hint says:
 /// no checkout anywhere below it, and nothing git tracks at or below it in the checkout
 /// around it. Not knowing counts as no.
@@ -436,10 +443,7 @@ pub fn deletable(path: &Path) -> Result<(), String> {
         return Err("is a git folder".into());
     }
     if md.is_dir() {
-        if let Some(g) = git_below(path)? {
-            let at = g.parent().unwrap_or(path);
-            return Err(if at == path { "is a git checkout".to_string() } else { format!("holds a git checkout ({})", at.strip_prefix(path).unwrap_or(at).display()) });
-        }
+        no_checkout(path)?;
     }
     // The checkout around it, if any: git tracks nothing at or below it there.
     if let Some(top) = path.ancestors().skip(1).find(|a| std::fs::symlink_metadata(a.join(".git")).is_ok()) {

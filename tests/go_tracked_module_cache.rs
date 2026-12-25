@@ -1,7 +1,9 @@
-//! A Go module cache that git tracks files in (a committed test fixture) is someone's source: the
-//! clean refuses it. A real cache is still cleaned: uncommitted and ignored, holding the bare
-//! repositories Go keeps under cache/vcs, or in a worktree whose repository is gone, where git
-//! cannot be asked. Throwaway HOME and POO_HOME. One test: env vars are process-wide.
+//! A Go module cache that git tracks files in (a committed test fixture) is someone's source, and
+//! a checkout inside one is someone's work: the clean refuses both, the second also in a worktree
+//! whose repository is gone. A real cache is still cleaned: uncommitted and ignored, holding the
+//! bare repositories Go keeps under cache/vcs, or in such a worktree, where git cannot be asked.
+//! So is a folder another tool tagged with CACHEDIR.TAG, which is not rechecked this way.
+//! Throwaway HOME and POO_HOME. One test: env vars are process-wide.
 #![cfg(unix)]
 
 use poo::{catalog, clean::{self, CleanOptions}, config::Config, model::RuleSpec, plan, scan::{self, ScanOptions}};
@@ -66,6 +68,27 @@ fn a_committed_module_cache_is_not_cleaned() {
     let orphaned = orphan.join(".gomodcache");
     module_cache(&orphaned);
     std::fs::write(orphan.join(".git"), "gitdir: /nowhere/.git/worktrees/orphan\n").unwrap();
+    // A cache there that someone made a checkout in: that work would not come back.
+    let worked_in = orphan.join("gopath/pkg/mod");
+    module_cache(&worked_in);
+    let dep = worked_in.join("golang.org/x/dep");
+    std::fs::create_dir_all(&dep).unwrap();
+    git(&dep, &["init", "-q"]);
+    // Caches another tool tagged with CACHEDIR.TAG, not recognised by folders_any: one holding a
+    // checkout (as a package manager's does), one with only its tag committed.
+    let tagged = [root.join("scratch/toolcache"), root.join("tools/toolcache")];
+    for dir in &tagged {
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        std::fs::write(dir.join("CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55\n").unwrap();
+        std::fs::write(dir.join("data/blob"), vec![1; 2_000_000]).unwrap();
+    }
+    std::fs::create_dir_all(tagged[0].join("git/dep")).unwrap();
+    git(&tagged[0].join("git/dep"), &["init", "-q"]);
+    let tools = root.join("tools");
+    git(&tools, &["init", "-q"]);
+    std::fs::write(tools.join(".gitignore"), "toolcache/data\n").unwrap();
+    git(&tools, &["add", "-A"]);
+    git(&tools, &["commit", "-qm", "base"]);
     age(&root, 40);
     std::env::set_var("HOME", base.join("home"));
     std::env::set_var("POO_HOME", base.join("poo"));
@@ -83,10 +106,14 @@ fn a_committed_module_cache_is_not_cleaned() {
     let mut folders_only = Config::default();
     folders_only.rule_overrides.insert("go.private-mod-cache".into(), RuleSpec { contains: Some(Default::default()), ..Default::default() });
     let again = clean::clean(&stale.items, &catalog::load(&folders_only), &CleanOptions::default());
+    assert!(tagged.iter().all(|dir| !dir.exists()), "a tagged cache was kept: {:?}", result.results);
     for results in [&result.results, &again.results] {
         assert!(committed.join("golang.org/x/text@v0.14.0/text.go").exists(), "stale deleted files git tracks: {:?}", results);
-        let refused = results.iter().find(|r| Path::new(&r.path) == committed).unwrap_or_else(|| panic!("{:?}", results));
-        assert_eq!(refused.status, "skipped", "{:?}", refused);
+        assert!(dep.join(".git/HEAD").exists(), "stale deleted a checkout: {:?}", results);
+        for dir in [&committed, &worked_in] {
+            let refused = results.iter().find(|r| Path::new(&r.path) == dir).unwrap_or_else(|| panic!("{:?}", results));
+            assert_eq!(refused.status, "skipped", "{:?}", refused);
+        }
     }
     assert_eq!(git(&repo, &["status", "--porcelain"]), "");
     for dir in [&ignored, &orphaned] {
