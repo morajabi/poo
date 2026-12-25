@@ -966,6 +966,12 @@ fn add_declared_outputs(cat: &Catalog, projects: &[FoundProject], raws: &mut Vec
     raws.extend(items);
 }
 
+/// A `folders_any` folder (a Go module cache) with a checkout somewhere inside holds someone's
+/// work, not only build output. Not knowing counts as holding one.
+fn holds_checkout(r: &Raw, cat: &Catalog) -> bool {
+    cat.rule(&r.rule).is_some_and(|rule| rule.spec.folders_any.is_some()) && crate::hints::no_checkout(&r.path).is_err()
+}
+
 fn worktree_items(rule: &Rule, cat: &Catalog, projects: &[FoundProject], raws: &[Raw], ctx: &SizeCtx, cfg: &Config) -> Vec<Raw> {
     let prs = providers::prs::PrCache::load(cfg.scan.pr_lookup);
     let items = worktree_items_with(rule, cat, projects, raws, ctx, cfg, &prs);
@@ -990,12 +996,12 @@ fn worktree_items_with(rule: &Rule, cat: &Catalog, projects: &[FoundProject], ra
             let nested: Vec<&Raw> = real_index.within(&p.path).into_iter().map(|i| real[i]).collect();
             let exclude: HashSet<PathBuf> = nested.iter().map(|r| r.path.clone()).collect();
             let nested_bytes: u64 = nested.iter().map(|r| r.sized.as_ref().map_or(0, |s| s.0.bytes)).sum();
-            // Build output inside it, which the checks for work and nested checkouts skip. With
-            // backup.ignored_data on, ignored folders no rule explains (git.ignored) are not:
-            // they may be data, and checkouts inside them are looked for. Off, they go with the
-            // worktree anyway, and skipping them keeps big ones from slowing every scan.
+            // Build output inside it, which the checks for work and nested checkouts skip. Not a
+            // module cache holding a checkout, nor, with backup.ignored_data on, ignored folders no
+            // rule explains (git.ignored), which may be data: checkouts there are looked for. Off,
+            // the latter go with the worktree anyway, and skipping them keeps scans fast.
             let artifacts: Vec<PathBuf> =
-                nested.iter().filter(|r| !(r.origin == "ignored" && cfg.backup.ignored_data)).map(|r| r.path.clone()).collect();
+                nested.iter().filter(|r| !(r.origin == "ignored" && cfg.backup.ignored_data) && !holds_checkout(r, cat)).map(|r| r.path.clone()).collect();
             // git status and ls-files walk the checkout too: ask git while measuring it.
             let (sized, git) = rayon::join(|| ctx.size_path(&p.path, &exclude), || worktree_git(p, &explainer, &defaults, &artifacts, cfg, prs));
             let (s, children) = sized?;

@@ -1,7 +1,8 @@
 //! Go build and module caches outside the default locations are recognised by their contents,
 //! in a plain folder and in a checkout's git-ignored folder, and cleaned once unused. A module
 //! cache is always listed and stays in use for 30 days after a write into it, except under a
-//! checkout's shorter window. Throwaway HOME and POO_HOME. One test: env vars are process-wide.
+//! checkout's shorter window. A landed worktree is kept when its module cache holds a checkout.
+//! Throwaway HOME and POO_HOME. One test: env vars are process-wide.
 #![cfg(unix)]
 
 use poo::{catalog, clean::{self, CleanOptions}, config::Config, model::*, plan, scan::{self, ScanOptions}};
@@ -116,6 +117,29 @@ fn private_go_caches_are_listed_and_cleaned_once_unused() {
     std::fs::write(landed.join("notes.txt"), "todo").unwrap();
     let landed_cache = landed.join(".cache/go-mod");
     module_cache(&landed_cache);
+    // Landed worktrees with a module cache, git-ignored or not: one holds nothing but the
+    // cache and goes, the others have a checkout with uncommitted work inside it and stay.
+    let landed_with = |name: &str, cache: &str| {
+        let wt = root.join(name);
+        git(&app, &["worktree", "add", "-q", wt.to_str().unwrap(), "-b", name]);
+        std::fs::write(wt.join(format!("{name}.txt")), "work").unwrap();
+        git(&wt, &["add", "-A"]);
+        git(&wt, &["commit", "-qm", "work"]);
+        git(&app, &["merge", "-q", "--no-ff", "-m", "merge", name]);
+        module_cache(&wt.join(cache));
+        wt
+    };
+    let finished = landed_with("finished", ".cache/go-mod");
+    let worked_in = [landed_with("ignored-dep", ".cache/go-mod"), landed_with("untracked-dep", ".gomodcache")];
+    let deps = [worked_in[0].join(".cache/go-mod/golang.org/x/dep"), worked_in[1].join(".gomodcache/golang.org/x/dep")];
+    for dep in &deps {
+        std::fs::create_dir_all(dep).unwrap();
+        git(dep, &["init", "-q"]);
+        std::fs::write(dep.join("dep.go"), "package dep").unwrap();
+        git(dep, &["add", "-A"]);
+        git(dep, &["commit", "-qm", "dep"]);
+        std::fs::write(dep.join("dep.go"), "package dep // my change").unwrap();
+    }
     // A checkout used five days ago, around a module cache last written forty days ago.
     let busy = root.join("busy");
     std::fs::create_dir_all(&busy).unwrap();
@@ -162,7 +186,10 @@ fn private_go_caches_are_listed_and_cleaned_once_unused() {
 
     let stale = plan::evaluate(cat.plan("stale").unwrap(), &report, &plan::Filter::default(), None, &cat, plan::Admission::default());
     let result = clean::clean(&stale.items, &cat, &CleanOptions::default());
-    assert!(result.results.iter().all(|r| r.status == "cleaned"), "{:?}", result.results);
+    assert!(deps.iter().all(|dep| dep.join("dep.go").exists()), "stale deleted a checkout: {:?}", result.results);
+    assert!(!finished.exists(), "a landed worktree without a checkout was kept: {:?}", result.results);
+    let refused = |r: &clean::ItemResult| r.status == "skipped" && worked_in.iter().any(|wt| Path::new(&r.path).starts_with(wt));
+    assert!(result.results.iter().all(|r| r.status == "cleaned" || refused(r)), "{:?}", result.results);
     assert!(caches.iter().all(|(dir, _)| !dir.exists()), "{:?}", result.results);
     assert!(!recent_build.exists(), "{:?}", result.results);
     assert!(recent_mod.join("golang.org").exists(), "{:?}", result.results);
@@ -173,7 +200,8 @@ fn private_go_caches_are_listed_and_cleaned_once_unused() {
     assert!(linked.iter().all(|dir| dir.join("github.com/notes.md").exists()), "{:?}", result.results);
     assert!(shared.join("results.txt").exists(), "{:?}", result.results);
     // The kept module caches are still read-only.
-    for dir in [&recent_mod, &busy_mod] {
+    let kept_in_worktrees = [worked_in[0].join(".cache/go-mod"), worked_in[1].join(".gomodcache")];
+    for dir in [&recent_mod, &busy_mod].into_iter().chain(&kept_in_worktrees) {
         std::fs::set_permissions(dir.join("golang.org/x/text@v0.14.0"), std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     std::fs::remove_dir_all(base).unwrap();
