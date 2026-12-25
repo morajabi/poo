@@ -959,8 +959,12 @@ fn compile_rule(s: &RuleSpec, src: &str, dir: Option<PathBuf>, buckets: &[Bucket
 }
 
 /// Whether a file starts with `prefix` (reads at most that many bytes; missing files fail).
+/// An empty prefix only asks that the path exists, so it can name a folder.
 fn file_starts_with(path: &Path, prefix: &str) -> bool {
     use std::io::Read;
+    if prefix.is_empty() {
+        return path.exists();
+    }
     let Ok(f) = std::fs::File::open(path) else { return false };
     let mut buf = Vec::with_capacity(prefix.len());
     if f.take(prefix.len() as u64).read_to_end(&mut buf).is_err() {

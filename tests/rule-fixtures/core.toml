@@ -248,3 +248,46 @@ path = "/x/project/.build/out"
 children = ["Products"]
 matches = false
 note = "no package manifest"
+
+[[fixture]]
+rule = "go.private-build-cache"
+name = "gocache"
+parent = ["main.go", "go.mod"]
+children = ["00", "ff", "README", "trim.txt"]
+files = { "README" = "This directory holds cached build artifacts from the Go build system.\nRun \"go clean -cache\" if the directory is getting too large.\n" }
+matches = true
+
+[[fixture]]
+rule = "go.private-build-cache"
+name = "shards"
+parent = ["README.md"]
+children = ["00", "ff", "README", "trim.txt"]
+files = { "README" = "Sharded test data, two hex digits per folder.\n" }
+matches = false
+note = "the same layout with someone else's README"
+
+[[fixture]]
+rule = "go.private-mod-cache"
+name = "gomodcache"
+parent = ["main.go", "go.mod"]
+children = ["cache", "golang.org"]
+files = { "cache/lock" = "", "cache/download/golang.org/x/text/@v/list" = "v0.14.0\n" }
+matches = true
+
+[[fixture]]
+rule = "go.private-mod-cache"
+name = "scraper"
+parent = ["README.md"]
+children = ["cache", "fetch.py", "notes.md"]
+files = { "cache/lock" = "", "cache/download/page.html" = "<html>" }
+matches = false
+note = "a tool's own cache/lock and cache/download, no module host folder"
+
+[[fixture]]
+rule = "go.private-mod-cache"
+name = "mirror"
+parent = ["README.md"]
+children = ["cache", "github.com"]
+files = { "cache/lock" = "" }
+matches = false
+note = "no cache/download"

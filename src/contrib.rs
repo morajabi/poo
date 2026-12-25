@@ -296,7 +296,10 @@ pub fn fixture_matches(rule: &Rule, fx: &Fixture) -> bool {
         let base = std::env::temp_dir().join(format!("poo-fixture-{}-{}", std::process::id(), crate::util::short_hash(&format!("{:?}", fx))));
         let dir = base.join(&fx.name);
         let ok = std::fs::create_dir_all(&dir).is_ok()
-            && fx.files.iter().all(|(n, t)| std::fs::write(dir.join(n), t).is_ok())
+            && fx.files.iter().all(|(n, t)| {
+                let file = dir.join(n);
+                file.parent().is_some_and(|p| std::fs::create_dir_all(p).is_ok()) && std::fs::write(file, t).is_ok()
+            })
             && rule.matches_artifact(&fx.name, &dir, &fx.parent, &fx.children);
         let _ = std::fs::remove_dir_all(&base);
         return ok;

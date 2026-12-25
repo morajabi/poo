@@ -189,6 +189,46 @@ rebuild = "go mod download"
 warm_days = 30
 description = "Downloaded Go modules (read-only files; cleaned through go clean)."
 
+# GOCACHE and GOMODCACHE pointed somewhere else (agents give each worktree or scratch folder
+# its own). Recognised by contents. No clean_command: `go clean` acts on the cache the
+# environment names, not on the matched folder; poo's delete unlocks read-only modules.
+[[rule]]
+id = "go.private-build-cache"
+name = "Private Go build caches"
+bucket = "caches"
+group = "Go"
+kind = "artifact"
+tags = ["go", "compiler-cache"]
+stacks = ["go"]
+names = ["*"]
+children_all = ["00", "ff", "README", "trim.txt"]
+children_none = [".git", "go.mod"]
+contains = { "README" = "This directory holds cached build artifacts from the Go build system." }
+cost = "rebuild"
+rebuild = "Refilled by the next go build or go test"
+warm_days = 14
+description = "A Go build cache outside the default location (GOCACHE in a worktree or scratch folder)."
+
+[[rule]]
+id = "go.private-mod-cache"
+name = "Private Go module caches"
+bucket = "caches"
+group = "Go"
+kind = "artifact"
+tags = ["go", "package-cache"]
+stacks = ["go"]
+names = ["*"]
+children_all = ["cache"]
+# A module host folder too: cache/lock and cache/download alone could be anyone's.
+children_any = ["github.com", "golang.org", "google.golang.org", "gopkg.in"]
+children_none = [".git", "go.mod"]
+# An empty text only asks that the file or folder is there.
+contains = { "cache/lock" = "", "cache/download" = "" }
+cost = "redownload"
+rebuild = "go mod download"
+warm_days = 30
+description = "A Go module cache outside the default location (GOMODCACHE or GOPATH in a worktree or scratch folder)."
+
 [[rule]]
 id = "go.toolchains"
 name = "Go toolchain downloads"
