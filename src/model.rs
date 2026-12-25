@@ -458,6 +458,14 @@ pub struct Item {
     pub recommend: Option<String>,
 }
 
+impl Item {
+    /// Cleaning it takes the items inside it too: a worktree, or a folder whose total
+    /// includes them (an orphaned worktree).
+    pub fn takes_nested(&self) -> bool {
+        self.action.kind == ActionKind::WorktreeRemove || self.total_bytes > self.bytes
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GroupSummary {
     pub name: String,

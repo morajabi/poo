@@ -1028,8 +1028,6 @@ fn worktree_items_with(rule: &Rule, cat: &Catalog, projects: &[FoundProject], ra
             if p.kind == "orphan" {
                 raw.tier = Some(Tier::Review);
                 raw.action = Some(ActionKind::Delete);
-                // Sized without the items inside it: they stay listed on their own.
-                raw.disjoint = true;
                 raw.reasons.push("its repository is gone (broken .git link); check for work before deleting".into());
                 return Some(raw);
             }
@@ -1648,10 +1646,18 @@ fn build_report(
     let mut kept: Vec<Raw> = Vec::with_capacity(raws.len());
     for r in raws {
         if !r.is_virtual {
+            // An orphaned worktree, like a disjoint item, was sized without the items inside it.
+            // Told by origin: an index saved by an older poo has no flag for it.
             if let Some(last) = kept.iter().rev().find(|k| !k.is_virtual && k.action != Some(ActionKind::WorktreeRemove)) {
-                if r.path == last.path || (!last.disjoint && r.path.starts_with(&last.path)) {
+                if r.path == last.path || (!last.disjoint && last.origin != "worktree" && r.path.starts_with(&last.path)) {
                     continue;
                 }
+            }
+            // Checkouts inside it (submodules) and their garbage are part of its size.
+            if (r.origin == "worktree" || r.origin == "pack-garbage")
+                && kept.iter().any(|k| k.origin == "worktree" && k.action == Some(ActionKind::Delete) && r.path.starts_with(&k.path))
+            {
+                continue;
             }
         }
         kept.push(r);
@@ -1734,7 +1740,7 @@ fn build_report(
     // part of it and goes with it. `kept` is sorted by path, so what is inside follows.
     for i in 0..kept.len() {
         // A worktree, linked or orphaned, takes everything inside with it: nothing is `inner`.
-        if kept[i].is_virtual || kept[i].action == Some(ActionKind::WorktreeRemove) || kept[i].origin == "worktree" {
+        if kept[i].is_virtual || kept[i].origin == "worktree" {
             continue;
         }
         let opted = cat.rule(&kept[i].rule).is_some_and(|r| r.param_u64("artifacts_below").unwrap_or(0) > 0);

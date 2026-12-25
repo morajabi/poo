@@ -217,7 +217,7 @@ pub fn freed_total(items: &[&Item]) -> u64 {
 pub fn drop_nested(items: Vec<Item>) -> Vec<Item> {
     let wts: Vec<String> = items
         .iter()
-        .filter(|i| i.action.kind == ActionKind::WorktreeRemove || i.total_bytes > i.bytes)
+        .filter(|i| i.takes_nested())
         .map(|i| format!("{}/", i.path))
         .collect();
     if wts.is_empty() {
