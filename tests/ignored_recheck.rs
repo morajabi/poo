@@ -8,7 +8,6 @@ use std::path::Path;
 
 fn git(dir: &Path, args: &[&str]) {
     let out = std::process::Command::new("git")
-        .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
         .args(args)
         .current_dir(dir)
         .output()
@@ -39,8 +38,6 @@ fn a_folder_the_scan_calls_ignored_is_cleaned_unless_that_changed() {
         std::fs::write(repo.join("web/package.json"), "{}").unwrap();
         std::fs::write(repo.join(".gitignore"), "/web/.cache/lint/\n").unwrap();
         git(&repo, &["init", "-q"]);
-        git(&repo, &["add", "-A"]);
-        git(&repo, &["commit", "-qm", "a"]);
         cache
     });
 
@@ -54,7 +51,7 @@ fn a_folder_the_scan_calls_ignored_is_cleaned_unless_that_changed() {
         item.unwrap_or_else(|| panic!("{} not offered", c.display())).id.clone()
     });
 
-    // After the scan: a file git does not ignore appears in one, another's file is committed.
+    // After the scan: a file git does not ignore appears in one, another's file is staged.
     let [nested, changed, tracked] = &caches;
     std::fs::write(changed.join("notes.txt"), "mine").unwrap();
     git(tracked, &["add", "-f", "lint/a"]);

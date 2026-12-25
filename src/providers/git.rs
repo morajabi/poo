@@ -939,12 +939,13 @@ fn ignored_listing_under(dir: &Path, only: Option<&OsStr>) -> Option<Vec<u8>> {
     git_bytes(dir, &args, 30)
 }
 
-/// Whether the listing the scan reads still names `dir`, asked for that folder alone.
+/// Whether the listing the scan reads still names the folder `name` in `parent`, asked for
+/// that folder alone.
 /// Not `check-ignore`: it says no to a folder that no pattern names but that holds only
 /// ignored files.
-pub fn is_ignored_dir(dir: &Path) -> bool {
-    let (Some(parent), Some(name)) = (dir.parent(), dir.file_name()) else { return false };
-    ignored_listing_under(parent, Some(name)).is_some_and(|l| ignored_dirs_in(parent, &l).iter().any(|d| d == dir))
+pub fn is_ignored_dir(parent: &Path, name: &str) -> bool {
+    let dir = parent.join(name);
+    ignored_listing_under(parent, Some(name.as_ref())).is_some_and(|l| ignored_dirs_in(parent, &l).contains(&dir))
 }
 
 /// Ignored files (not folders) small enough to be config: .env, Local.xcconfig, keys.

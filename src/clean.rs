@@ -506,7 +506,7 @@ fn still_matches(item: &Item, cat: &Catalog) -> Result<(), String> {
         if !rule.matches_artifact(&name, p, &parent_names, &child_names) {
             return Err("no longer matches its rule".into());
         }
-        if rule.ignored && !git::is_ignored_dir(p) {
+        if rule.ignored && !git::is_ignored_dir(parent, &name) {
             return Err("git no longer ignores it".into());
         }
     }
