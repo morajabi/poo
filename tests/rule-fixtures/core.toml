@@ -254,7 +254,7 @@ rule = "go.private-build-cache"
 name = "gocache"
 parent = ["main.go", "go.mod"]
 children = ["00", "ff", "README", "trim.txt"]
-files = { "README" = "This directory holds cached build artifacts from the Go build system.\nRun \"go clean -cache\" if the directory is getting too large.\n" }
+files = { "README" = "This directory holds cached build artifacts from the Go build system.\nRun \"go clean -cache\" if the directory is getting too large.\n", "00/entry" = "", "ff/entry" = "" }
 matches = true
 
 [[fixture]]
@@ -267,11 +267,20 @@ matches = false
 note = "the same layout with someone else's README"
 
 [[fixture]]
+rule = "go.private-build-cache"
+name = "flat"
+parent = ["README.md"]
+children = ["00", "ff", "README", "trim.txt"]
+files = { "README" = "This directory holds cached build artifacts from the Go build system.\n", "00" = "", "ff" = "" }
+matches = false
+note = "00 and ff are files, not folders"
+
+[[fixture]]
 rule = "go.private-mod-cache"
 name = "gomodcache"
 parent = ["main.go", "go.mod"]
 children = ["cache", "golang.org"]
-files = { "cache/lock" = "", "cache/download/golang.org/x/text/@v/list" = "v0.14.0\n" }
+files = { "cache/download/golang.org/x/text/@v/list" = "v0.14.0\n", "golang.org/x/text@v0.14.0/doc.go" = "" }
 matches = true
 
 [[fixture]]
@@ -279,15 +288,33 @@ rule = "go.private-mod-cache"
 name = "scraper"
 parent = ["README.md"]
 children = ["cache", "fetch.py", "notes.md"]
-files = { "cache/lock" = "", "cache/download/page.html" = "<html>" }
+files = { "cache/download/page.html" = "<html>" }
 matches = false
-note = "a tool's own cache/lock and cache/download, no module host folder"
+note = "a tool's own cache/download, no module host folder"
 
 [[fixture]]
 rule = "go.private-mod-cache"
 name = "mirror"
 parent = ["README.md"]
 children = ["cache", "github.com"]
-files = { "cache/lock" = "" }
+files = { "cache/lock" = "", "github.com/owner/notes.md" = "" }
 matches = false
 note = "no cache/download"
+
+[[fixture]]
+rule = "go.private-mod-cache"
+name = "downloads"
+parent = ["README.md"]
+children = ["cache", "github.com"]
+files = { "cache/download" = "", "github.com/owner/notes.md" = "" }
+matches = false
+note = "cache/download is a file, not a folder"
+
+[[fixture]]
+rule = "go.private-mod-cache"
+name = "links"
+parent = ["README.md"]
+children = ["cache", "github.com", "notes.md"]
+files = { "cache/download/page.html" = "<html>", "github.com" = "" }
+matches = false
+note = "github.com is a file, not a folder"

@@ -114,7 +114,7 @@ pub struct Rule {
     pub children_none: NameSet,
     pub path_contains: Vec<String>,
     pub path_excludes: Vec<String>,
-    /// (file inside the folder, text it must start with).
+    /// (path inside the folder, or several split by `|` of which one will do; text it must start with).
     pub contains: Vec<(String, String)>,
     pub ignored: bool,
     pub paths: Vec<String>,
@@ -221,7 +221,7 @@ impl Rule {
             return false;
         }
         for (file, prefix) in &self.contains {
-            if !file_starts_with(&path.join(file), prefix) {
+            if !file.split('|').any(|f| file_starts_with(&path.join(f), prefix)) {
                 return false;
             }
         }
@@ -959,7 +959,7 @@ fn compile_rule(s: &RuleSpec, src: &str, dir: Option<PathBuf>, buckets: &[Bucket
 }
 
 /// Whether a file starts with `prefix` (reads at most that many bytes; missing files fail).
-/// An empty prefix only asks that the path exists, so it can name a folder.
+/// An empty prefix only asks that the path exists, so it can name a folder (a trailing `/` requires one).
 fn file_starts_with(path: &Path, prefix: &str) -> bool {
     use std::io::Read;
     if prefix.is_empty() {
