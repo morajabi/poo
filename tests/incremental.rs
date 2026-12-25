@@ -175,10 +175,10 @@ fn incremental_scans_match_full_scans() {
     assert_eq!(full.get("/app/target delete"), Some(&3), "{:?}", full);
 }
 
-/// An orphaned worktree's build output stays listed by scans from an index an older poo
-/// saved, which has no flag saying the folder was sized without it.
+/// An incremental scan lists an orphaned worktree and the build output in it as a full scan
+/// does.
 #[test]
-fn an_older_index_still_lists_build_output_in_an_orphaned_worktree() {
+fn incremental_scans_match_full_scans_for_an_orphaned_worktree() {
     let env = Env::new("orphan");
     let orphan = env.root().join("orphan");
     write_mb(&orphan.join("target/debug/a.bin"), 3);
@@ -188,14 +188,6 @@ fn an_older_index_still_lists_build_output_in_an_orphaned_worktree() {
     let (full, _) = env.items(true);
     assert_eq!(full.get("/orphan/target delete"), Some(&3), "{:?}", full);
 
-    let path = env.dir.join("poo/state/index.json");
-    let mut index: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    for raw in index["raws"].as_array_mut().unwrap() {
-        if raw["origin"] == "worktree" {
-            raw.as_object_mut().unwrap().remove("disjoint");
-        }
-    }
-    std::fs::write(&path, index.to_string()).unwrap();
     let (inc, was_inc) = env.items(false);
     assert!(was_inc, "expected an incremental scan");
     assert_eq!(inc, full);

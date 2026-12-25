@@ -1646,8 +1646,8 @@ fn build_report(
     let mut kept: Vec<Raw> = Vec::with_capacity(raws.len());
     for r in raws {
         if !r.is_virtual {
-            // An orphaned worktree, like a disjoint item, was sized without the items inside it.
-            // Told by origin: an index saved by an older poo has no flag for it.
+            // An orphaned worktree, like a disjoint item, was sized without the items inside it,
+            // so they are kept. It is told by its origin: it is not flagged `disjoint`.
             if let Some(last) = kept.iter().rev().find(|k| !k.is_virtual && k.action != Some(ActionKind::WorktreeRemove)) {
                 if r.path == last.path || (!last.disjoint && last.origin != "worktree" && r.path.starts_with(&last.path)) {
                     continue;
@@ -1863,8 +1863,9 @@ fn build_report(
         let Some(rule) = cat.rule(&raw.rule) else { continue };
         let (sized, children) = raw.sized.take().unwrap_or((Sized::default(), vec![]));
         let size_unknown = raw.meta.get("size_unknown").and_then(|v| v.as_bool()) == Some(true);
-        // What it holds counts (nested_bytes): an orphaned worktree that is mostly build output
-        // stays listed, so what is left in it is still shown.
+        // What it holds counts (nested_bytes): an orphaned worktree is listed only while it and
+        // the build output in it together reach the minimum size. After that output is cleaned,
+        // one with less than the minimum left drops out of the next scan.
         if sized.bytes + raw.nested_bytes < cfg.scan.min_item_bytes.max(rule.min_bytes) && raw.action != Some(ActionKind::WorktreeRemove) && !size_unknown {
             continue;
         }
