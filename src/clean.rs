@@ -506,15 +506,8 @@ fn still_matches(item: &Item, cat: &Catalog) -> Result<(), String> {
         if !rule.matches_artifact(&name, p, &parent_names, &child_names) {
             return Err("no longer matches its rule".into());
         }
-        if rule.ignored {
-            let ok = git::command(parent)
-                .args(["--no-optional-locks", "check-ignore", "-q", &item.path])
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false);
-            if !ok {
-                return Err("git no longer ignores it".into());
-            }
+        if rule.ignored && !git::is_ignored_dir(parent, &name) {
+            return Err("git does not confirm it is ignored".into());
         }
     }
     Ok(())

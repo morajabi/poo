@@ -929,7 +929,23 @@ pub fn reachable(repo: &Path, head: &str) -> bool {
 /// `git ls-files` of everything ignored, ignored folders as one entry each ("target/").
 /// Backing up config files and moving build folders aside both read it, once.
 pub fn ignored_listing(checkout: &Path) -> Option<Vec<u8>> {
-    git_bytes(checkout, &["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"], 30)
+    ignored_listing_under(checkout, None)
+}
+
+fn ignored_listing_under(dir: &Path, only: Option<&OsStr>) -> Option<Vec<u8>> {
+    let mut args: Vec<&OsStr> =
+        ["--literal-pathspecs", "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z", "--"].map(OsStr::new).to_vec();
+    args.extend(only);
+    git_bytes(dir, &args, 30)
+}
+
+/// Whether the listing the scan reads still names the folder `name` in `parent`, asked for
+/// that folder alone.
+/// Not `check-ignore`: it says no to a folder that no pattern names but that holds only
+/// ignored files.
+pub fn is_ignored_dir(parent: &Path, name: &str) -> bool {
+    let dir = parent.join(name);
+    ignored_listing_under(parent, Some(name.as_ref())).is_some_and(|l| ignored_dirs_in(parent, &l).contains(&dir))
 }
 
 /// Ignored files (not folders) small enough to be config: .env, Local.xcconfig, keys.
