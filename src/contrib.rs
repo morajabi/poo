@@ -166,7 +166,7 @@ fn lint_artifact(spec: &RuleSpec, cat: &Catalog, out: &mut Vec<Finding>) {
         if children_all.is_empty() {
             out.push(f(Error, id, "names = [\"*\"] matches every folder: add children_all with files only this kind of folder has"));
         }
-        if children_none.is_empty() {
+        if children_none.is_empty() && spec.children_only.is_none() && base.is_none_or(|r| r.children_only.is_empty()) {
             out.push(f(Warn, id, "names = [\"*\"]: add children_none with source files (CMakeLists.txt, .git) so a source folder never matches"));
         }
         return;
@@ -296,7 +296,10 @@ pub fn fixture_matches(rule: &Rule, fx: &Fixture) -> bool {
         let base = std::env::temp_dir().join(format!("poo-fixture-{}-{}", std::process::id(), crate::util::short_hash(&format!("{:?}", fx))));
         let dir = base.join(&fx.name);
         let ok = std::fs::create_dir_all(&dir).is_ok()
-            && fx.files.iter().all(|(n, t)| std::fs::write(dir.join(n), t).is_ok())
+            && fx.files.iter().all(|(n, t)| {
+                let file = dir.join(n);
+                file.parent().is_some_and(|p| std::fs::create_dir_all(p).is_ok()) && std::fs::write(file, t).is_ok()
+            })
             && rule.matches_artifact(&fx.name, &dir, &fx.parent, &fx.children);
         let _ = std::fs::remove_dir_all(&base);
         return ok;
@@ -627,7 +630,7 @@ fn scrub_value(v: toml::Value, sc: &Scrubber, notes: &mut BTreeSet<String>) -> t
 
 const KEY_ORDER: &[&str] = &[
     "id", "name", "bucket", "group", "kind", "provider", "tags", "stacks", "enabled", "names", "parent_any", "parent_all",
-    "parent_none", "children_any", "children_all", "children_none", "path_contains", "path_excludes", "ignored", "paths",
+    "parent_none", "children_any", "children_all", "children_none", "children_only", "path_contains", "path_excludes", "folders_any", "ignored", "paths",
     "each", "files", "extensions", "exclude", "min_age_days", "min_bytes", "system", "contents", "running_apps", "cost",
     "tier", "rebuild", "warm_days", "idle_days", "action", "command", "description", "recommend",
 ];

@@ -189,6 +189,56 @@ rebuild = "go mod download"
 warm_days = 30
 description = "Downloaded Go modules (read-only files; cleaned through go clean)."
 
+# Go caches recognised by contents: mostly GOCACHE and GOMODCACHE pointed somewhere else
+# (agents give each worktree or scratch folder its own). The build rule also matches the
+# Linux default, ~/.cache/go-build. No clean_command: `go clean` acts on the cache the
+# environment names, not on the matched folder; poo's delete unlocks read-only modules.
+[[rule]]
+id = "go.private-build-cache"
+name = "Go build cache folders"
+bucket = "caches"
+group = "Go"
+kind = "artifact"
+tags = ["go", "compiler-cache"]
+stacks = ["go"]
+names = ["*"]
+children_all = ["00", "ff", "README", "trim.txt"]
+# Everything Go writes at the top, and the file Finder adds. A folder holding anything else has
+# someone's own files or another tool's in it, and cleaning would take those too. A rule with
+# this key is also rechecked at clean time: git tracks nothing in it and no checkout is inside.
+children_only = ["[0-9a-f][0-9a-f]", "README", "trim.txt", "log.txt", "testexpire.txt", "fuzz", ".DS_Store"]
+# An empty text only asks that it is there; with a trailing slash, that it is a folder, not a link.
+contains = { "README" = "This directory holds cached build artifacts from the Go build system.", "00/" = "", "ff/" = "" }
+cost = "rebuild"
+rebuild = "Refilled by the next go build or go test"
+warm_days = 14
+description = "A Go build cache recognised by its contents, such as a GOCACHE in a worktree or scratch folder."
+
+[[rule]]
+id = "go.private-mod-cache"
+name = "Private Go module caches"
+bucket = "caches"
+group = "Go"
+kind = "artifact"
+tags = ["go", "package-cache"]
+stacks = ["go"]
+names = ["*"]
+children_all = ["cache"]
+children_none = [".git", "go.mod"]
+# cache/ and module host folders, whose names have a dot. A loose file or any other folder is
+# someone's own, and cleaning would take it too. `folders_any` also asks that all are folders.
+children_only = ["cache", "[!.]*.*", ".DS_Store"]
+# A module host folder too (any one of them): cache/download alone could be anyone's.
+contains = { "cache/" = "", "cache/download/" = "" }
+folders_any = ["github.com", "golang.org", "google.golang.org", "gopkg.in"]
+cost = "redownload"
+rebuild = "go mod download"
+# Go leaves no trace when it reads a module, so only writes show use: a recent write keeps the
+# cache in use for 30 days, except under the shorter windows of the checkout around it.
+idle_days = 30
+warm_days = 30
+description = "A Go module cache outside the default location (GOMODCACHE or GOPATH in a worktree or scratch folder)."
+
 [[rule]]
 id = "go.toolchains"
 name = "Go toolchain downloads"

@@ -966,6 +966,12 @@ fn add_declared_outputs(cat: &Catalog, projects: &[FoundProject], raws: &mut Vec
     raws.extend(items);
 }
 
+/// A `folders_any` folder (a Go module cache) with a checkout somewhere inside holds someone's
+/// work, not only build output. Not knowing counts as holding one.
+fn holds_checkout(r: &Raw, cat: &Catalog) -> bool {
+    cat.rule(&r.rule).is_some_and(|rule| rule.spec.folders_any.is_some()) && crate::hints::no_checkout(&r.path).is_err()
+}
+
 fn worktree_items(rule: &Rule, cat: &Catalog, projects: &[FoundProject], raws: &[Raw], ctx: &SizeCtx, cfg: &Config) -> Vec<Raw> {
     let prs = providers::prs::PrCache::load(cfg.scan.pr_lookup);
     let items = worktree_items_with(rule, cat, projects, raws, ctx, cfg, &prs);
@@ -990,12 +996,12 @@ fn worktree_items_with(rule: &Rule, cat: &Catalog, projects: &[FoundProject], ra
             let nested: Vec<&Raw> = real_index.within(&p.path).into_iter().map(|i| real[i]).collect();
             let exclude: HashSet<PathBuf> = nested.iter().map(|r| r.path.clone()).collect();
             let nested_bytes: u64 = nested.iter().map(|r| r.sized.as_ref().map_or(0, |s| s.0.bytes)).sum();
-            // Build output inside it, which the checks for work and nested checkouts skip. With
-            // backup.ignored_data on, ignored folders no rule explains (git.ignored) are not:
-            // they may be data, and checkouts inside them are looked for. Off, they go with the
-            // worktree anyway, and skipping them keeps big ones from slowing every scan.
+            // Build output inside it, which the checks for work and nested checkouts skip. Not a
+            // module cache holding a checkout, nor, with backup.ignored_data on, ignored folders no
+            // rule explains (git.ignored), which may be data: checkouts there are looked for. Off,
+            // the latter go with the worktree anyway, and skipping them keeps scans fast.
             let artifacts: Vec<PathBuf> =
-                nested.iter().filter(|r| !(r.origin == "ignored" && cfg.backup.ignored_data)).map(|r| r.path.clone()).collect();
+                nested.iter().filter(|r| !(r.origin == "ignored" && cfg.backup.ignored_data) && !holds_checkout(r, cat)).map(|r| r.path.clone()).collect();
             // git status and ls-files walk the checkout too: ask git while measuring it.
             let (sized, git) = rayon::join(|| ctx.size_path(&p.path, &exclude), || worktree_git(p, &explainer, &defaults, &artifacts, cfg, prs));
             let (s, children) = sized?;
@@ -1646,10 +1652,18 @@ fn build_report(
     let mut kept: Vec<Raw> = Vec::with_capacity(raws.len());
     for r in raws {
         if !r.is_virtual {
+            // An orphaned worktree, like a disjoint item, was sized without the items inside it,
+            // so they are kept. It is told by its origin: it is not flagged `disjoint`.
             if let Some(last) = kept.iter().rev().find(|k| !k.is_virtual && k.action != Some(ActionKind::WorktreeRemove)) {
-                if r.path == last.path || (!last.disjoint && r.path.starts_with(&last.path)) {
+                if r.path == last.path || (!last.disjoint && last.origin != "worktree" && r.path.starts_with(&last.path)) {
                     continue;
                 }
+            }
+            // Checkouts inside it (submodules) and their garbage are part of its size.
+            if (r.origin == "worktree" || r.origin == "pack-garbage")
+                && kept.iter().any(|k| k.origin == "worktree" && k.action == Some(ActionKind::Delete) && r.path.starts_with(&k.path))
+            {
+                continue;
             }
         }
         kept.push(r);
@@ -1731,7 +1745,8 @@ fn build_report(
     // folder leaves it (`inner`). Anything else inside another item (a version's gem cache) is
     // part of it and goes with it. `kept` is sorted by path, so what is inside follows.
     for i in 0..kept.len() {
-        if kept[i].is_virtual || kept[i].action == Some(ActionKind::WorktreeRemove) {
+        // A worktree, linked or orphaned, takes everything inside with it: nothing is `inner`.
+        if kept[i].is_virtual || kept[i].origin == "worktree" {
             continue;
         }
         let opted = cat.rule(&kept[i].rule).is_some_and(|r| r.param_u64("artifacts_below").unwrap_or(0) > 0);
@@ -1854,7 +1869,10 @@ fn build_report(
         let Some(rule) = cat.rule(&raw.rule) else { continue };
         let (sized, children) = raw.sized.take().unwrap_or((Sized::default(), vec![]));
         let size_unknown = raw.meta.get("size_unknown").and_then(|v| v.as_bool()) == Some(true);
-        if sized.bytes < cfg.scan.min_item_bytes.max(rule.min_bytes) && raw.action != Some(ActionKind::WorktreeRemove) && !size_unknown {
+        // What it holds counts (nested_bytes): an orphaned worktree is listed only while it and
+        // the build output in it together reach the minimum size. After that output is cleaned,
+        // one with less than the minimum left drops out of the next scan.
+        if sized.bytes + raw.nested_bytes < cfg.scan.min_item_bytes.max(rule.min_bytes) && raw.action != Some(ActionKind::WorktreeRemove) && !size_unknown {
             continue;
         }
         let fp = raw.project.as_deref().and_then(find_project);

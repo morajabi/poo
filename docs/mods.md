@@ -87,7 +87,8 @@ action = "delete"          # delete | trash | command
   homes. Matching uses the directory name plus entries of the parent and of the
   directory itself, which poo has already read, so matchers are free.
   Fields: `names`, `parent_any`, `parent_all`, `parent_none`, `children_any`,
-  `children_all`, `children_none`, `path_contains`, `path_excludes`.
+  `children_all`, `children_none`, `children_only` (every entry inside matches one of these), `path_contains`,
+  `path_excludes`.
 - `path` matches fixed locations. `paths` take `~`, `$TMPDIR` and globs; each match is
   one item. `each = true` lists the **children** of each match as separate items instead
   (every folder in `~/Library/Caches`). `files = true` includes files among those
@@ -116,6 +117,15 @@ Matching extras for any kind:
 
 - `ignored = true` (artifact rules) only matches when git ignores the folder, so
   generic names like `dist` or `build` never hit committed folders.
+- `contains = { "README" = "Cache of" }` (artifact rules) needs that file inside the folder to
+  start with that text; every entry must hold. An empty text only asks that the path is there;
+  with a trailing `/`, that it is a folder rather than a link to one. Only the last part of the
+  path is checked for a link, so give a parent folder its own entry.
+- `folders_any = ["github.com", "golang.org"]` (artifact rules) needs at least one of these
+  names to be a folder directly inside it, and everything else there but `.DS_Store` to be a
+  folder too; a path, a file or a link to a folder does not count.
+- A folder matched through `children_only` or `folders_any` is also left alone at clean time
+  when git tracks files in it or a checkout is inside it.
 - `params.workspace = "xcode"` (artifact rules) reads the project a DerivedData folder
   was built from (`info.plist`, else the build system's PIF cache), links the item to that
   checkout, and marks it orphaned, so cold, once the project is gone.

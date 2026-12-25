@@ -91,6 +91,10 @@ impl NameSet {
     pub fn all(&self, names: &[String]) -> bool {
         self.globs.iter().all(|g| names.iter().any(|n| g.is_match(n)))
     }
+    /// Every name matches one of the patterns; no patterns allow any name.
+    pub fn allows(&self, names: &[String]) -> bool {
+        self.is_empty() || names.iter().all(|n| self.matches(n))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -112,6 +116,7 @@ pub struct Rule {
     pub children_any: NameSet,
     pub children_all: NameSet,
     pub children_none: NameSet,
+    pub children_only: NameSet,
     pub path_contains: Vec<String>,
     pub path_excludes: Vec<String>,
     /// (file inside the folder, text it must start with).
@@ -210,7 +215,7 @@ impl Rule {
         if !self.children_all.is_empty() && !self.children_all.all(children) {
             return false;
         }
-        if !self.children_none.is_empty() && self.children_none.any(children) {
+        if self.children_none.any(children) || !self.children_only.allows(children) {
             return false;
         }
         let p = path.to_string_lossy();
@@ -225,7 +230,14 @@ impl Rule {
                 return false;
             }
         }
-        true
+        self.has_wanted_folder(path)
+    }
+
+    /// `folders_any`: one of them is a folder of its own inside it, and nothing there but
+    /// folders. Nothing wanted, nothing to check.
+    fn has_wanted_folder(&self, path: &Path) -> bool {
+        let wanted = self.spec.folders_any.as_deref().unwrap_or_default();
+        wanted.is_empty() || only_folders(path).is_some_and(|folders| folders.iter().any(|name| wanted.contains(name)))
     }
 
     /// `path_excludes`: full paths this rule leaves alone, whatever else matches.
@@ -553,8 +565,8 @@ macro_rules! merge_opt {
 pub fn merge_rule(base: &mut RuleSpec, o: &RuleSpec) {
     merge_opt!(
         base, o, name, bucket, group, kind, description, recommend, tags, stacks, enabled, names, parent_any,
-        parent_all, parent_none, children_any, children_all, children_none, path_contains,
-        path_excludes, contains, ignored, paths, each, files, extensions, exclude, min_age_days, min_bytes, system, contents, running_apps,
+        parent_all, parent_none, children_any, children_all, children_none, children_only, path_contains,
+        path_excludes, contains, folders_any, ignored, paths, each, files, extensions, exclude, min_age_days, min_bytes, system, contents, running_apps,
         provider, params, cost, tier, rebuild, warm_days, idle_days, action, command, report_only,
         clean_command, probe, timeout_secs
     );
@@ -923,7 +935,7 @@ fn compile_rule(s: &RuleSpec, src: &str, dir: Option<PathBuf>, buckets: &[Bucket
         parent_none: ns(&s.parent_none)?,
         children_any: ns(&s.children_any)?,
         children_all: ns(&s.children_all)?,
-        children_none: ns(&s.children_none)?,
+        children_none: ns(&s.children_none)?, children_only: ns(&s.children_only)?,
         path_contains: s.path_contains.clone().unwrap_or_default(),
         path_excludes: s.path_excludes.clone().unwrap_or_default(),
         contains: s.contains.clone().unwrap_or_default().into_iter().collect(),
@@ -958,9 +970,31 @@ fn compile_rule(s: &RuleSpec, src: &str, dir: Option<PathBuf>, buckets: &[Bucket
     })
 }
 
+/// The names of the folders directly inside `path`, or None when it holds anything else: a file
+/// or a link, Finder's `.DS_Store` aside.
+fn only_folders(path: &Path) -> Option<Vec<String>> {
+    let entries = crate::fsutil::read_entries_lite(path).into_iter().filter(|e| e.name != ".DS_Store");
+    entries.map(|e| (e.is_dir && !e.is_symlink).then_some(e.name)).collect()
+}
+
+/// What an empty `contains` text asks: the path exists or, with a trailing `/`, is a folder of
+/// its own rather than a link to one.
+fn is_there(path: &Path) -> bool {
+    if path.as_os_str().as_encoded_bytes().ends_with(b"/") {
+        // Without the slash: with it, a link is followed.
+        std::fs::symlink_metadata(path.components().as_path()).is_ok_and(|m| m.is_dir())
+    } else {
+        path.exists()
+    }
+}
+
 /// Whether a file starts with `prefix` (reads at most that many bytes; missing files fail).
+/// An empty prefix only asks `is_there`, so it can name a folder.
 fn file_starts_with(path: &Path, prefix: &str) -> bool {
     use std::io::Read;
+    if prefix.is_empty() {
+        return is_there(path);
+    }
     let Ok(f) = std::fs::File::open(path) else { return false };
     let mut buf = Vec::with_capacity(prefix.len());
     if f.take(prefix.len() as u64).read_to_end(&mut buf).is_err() {

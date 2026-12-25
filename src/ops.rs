@@ -375,10 +375,22 @@ fn drop_paths(ctx: &Ctx, r: &mut Report, gone: &[String]) {
         .flatten()
         .filter_map(|v| v.as_str().map(String::from))
         .collect();
+    let mut dropped: Vec<(String, u64)> = vec![];
     r.items.retain(|i| {
         let under_kept = stayed.iter().any(|k| i.path == *k || i.path.starts_with(&format!("{}/", k)));
-        !gone.contains(i.path.as_str()) && (under_kept || !gone.iter().any(|g| i.path.starts_with(&format!("{}/", g))))
+        let keep = !gone.contains(i.path.as_str()) && (under_kept || !gone.iter().any(|g| i.path.starts_with(&format!("{}/", g))));
+        if !keep {
+            dropped.push((i.path.clone(), i.bytes));
+        }
+        keep
     });
+    // A folder that counted them in its total no longer holds them. Never below its own size:
+    // a cache sized without its inner items never counted them.
+    for i in &mut r.items {
+        let prefix = format!("{}/", i.path);
+        let held: u64 = dropped.iter().filter(|(p, _)| p.starts_with(&prefix)).map(|(_, b)| b).sum();
+        i.total_bytes = i.total_bytes.saturating_sub(held).max(i.bytes);
+    }
     r.total_bytes = r.items.iter().map(|i| i.bytes).sum();
     for b in &mut r.buckets {
         let mine: Vec<&Item> = r.items.iter().filter(|i| i.bucket == b.id).collect();

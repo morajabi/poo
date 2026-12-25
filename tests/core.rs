@@ -492,3 +492,38 @@ fn freed_total_respects_kept_subtrees() {
     a.meta.remove("inner");
     assert_eq!(poo::plan::freed_total(&[&a, &b]), 10);
 }
+
+#[test]
+fn contains_keys_are_literal_and_folders_any_wants_a_folder() {
+    let dir = std::env::temp_dir().join(format!("poo-contains-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("one/inner")).unwrap();
+    // A mod's own matchers, on top of a rule whose other matchers the folder passes.
+    let matches = |matchers: &str| {
+        let mut cfg = Config::default();
+        cfg.rule_overrides.insert("rust.target".into(), toml::from_str(matchers).unwrap());
+        let cat = catalog::load(&cfg);
+        cat.rule("rust.target").unwrap().matches_artifact("target", &dir, &["Cargo.toml".into()], &["debug".into()])
+    };
+    assert!(!matches(r#"contains = { "one|file" = "" }"#), "`|` is part of the name");
+    assert!(matches(r#"folders_any = ["two", "one"]"#));
+    assert!(!matches(r#"folders_any = ["two"]"#), "one of them has to be there");
+    assert!(!matches(r#"folders_any = ["one/inner"]"#), "only the folder's own entries count");
+    assert!(!matches(r#"folders_any = [".."]"#), "nothing outside it counts");
+    std::fs::write(dir.join(".DS_Store"), "").unwrap();
+    assert!(matches(r#"folders_any = ["one"]"#), "the file Finder adds is left aside");
+    assert!(!matches(r#"folders_any = [".DS_Store"]"#), "a file is not a folder");
+    std::fs::write(dir.join("file"), "").unwrap();
+    assert!(!matches(r#"folders_any = ["one", "file"]"#), "a file beside the wanted folder");
+    std::fs::remove_file(dir.join("file")).unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(dir.join("one"), dir.join("link")).unwrap();
+        assert!(!matches(r#"folders_any = ["link"]"#), "a link is not a folder of its own");
+        assert!(!matches(r#"folders_any = ["one"]"#), "a link beside the wanted folder");
+        assert!(matches(r#"contains = { "one/" = "", "link" = "" }"#));
+        assert!(!matches(r#"contains = { "link/" = "" }"#), "a trailing slash wants a folder, not a link");
+        std::fs::write(dir.join("one|file"), "").unwrap();
+        assert!(matches(r#"contains = { "one|file" = "" }"#));
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

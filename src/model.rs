@@ -223,11 +223,16 @@ pub struct RuleSpec {
     pub children_any: Option<Vec<String>>,
     pub children_all: Option<Vec<String>>,
     pub children_none: Option<Vec<String>>,
+    /// Every entry inside the folder must match one of these.
+    pub children_only: Option<Vec<String>>,
     pub path_contains: Option<Vec<String>>,
     pub path_excludes: Option<Vec<String>>,
     /// Files inside the folder that must start with this text (`{ "CACHEDIR.TAG" = "Signature: 8a47..." }`).
     /// Read only after every name matcher passed.
     pub contains: Option<BTreeMap<String, String>>,
+    /// At least one of these names must be a folder directly inside it, and everything there but `.DS_Store`
+    /// a folder too; a link is not one. Read after `contains`.
+    pub folders_any: Option<Vec<String>>,
     /// Only match when git ignores the folder (for generic names like dist or build).
     pub ignored: Option<bool>,
     // path matching
@@ -456,6 +461,14 @@ pub struct Item {
     /// What to do about it, often the owner's own UI.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub recommend: Option<String>,
+}
+
+impl Item {
+    /// Cleaning it takes the items inside it too: a worktree, or a folder whose total
+    /// includes them (an orphaned worktree).
+    pub fn takes_nested(&self) -> bool {
+        self.action.kind == ActionKind::WorktreeRemove || self.total_bytes > self.bytes
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

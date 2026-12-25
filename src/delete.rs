@@ -572,9 +572,9 @@ pub struct Recovered {
 }
 
 /// Staging folders whose clean died before it committed or undid them (a worktree's ignored
-/// folders, moved aside before `git worktree remove`): each folder goes back when the folder
-/// it came from is still there and nothing took its name, otherwise to the reaper. Staging
-/// folders of a running clean, and ones without a manifest, are left alone.
+/// folders and build output, moved aside before `git worktree remove`): each folder goes back
+/// when the folder it came from is still there and nothing took its name, otherwise to the
+/// reaper. Staging folders of a running clean, and ones without a manifest, are left alone.
 pub fn recover_staging() -> Recovered {
     let mut out = Recovered::default();
     for dir in staging_dirs() {
