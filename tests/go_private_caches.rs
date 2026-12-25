@@ -1,7 +1,7 @@
 //! Go build and module caches outside the default locations are recognised by their contents,
-//! in a plain folder and in a checkout's git-ignored folder, and cleaned once unused (a module
-//! cache only once nothing was written into it for 30 days). Throwaway HOME and POO_HOME. One
-//! test: env vars are process-wide.
+//! in a plain folder and in a checkout's git-ignored folder, and cleaned once unused. A module
+//! cache is always listed and stays in use for 30 days after a write into it, except under a
+//! checkout's shorter window. Throwaway HOME and POO_HOME. One test: env vars are process-wide.
 #![cfg(unix)]
 
 use poo::{catalog, clean::{self, CleanOptions}, config::Config, model::*, plan, scan::{self, ScanOptions}};
@@ -138,15 +138,15 @@ fn private_go_caches_are_listed_and_cleaned_once_unused() {
         });
         assert_eq!((item.rule.as_str(), item.tier), (*rule, Tier::Cold), "{:?}", item.reasons);
     }
-    for dir in [&recent_mod, &landed_cache] {
-        assert!(report.items.iter().all(|i| Path::new(&i.path) != dir), "listed {}", dir.display());
-    }
     for dir in decoys.iter().chain([&shared]) {
         assert!(report.items.iter().all(|i| !Path::new(&i.path).starts_with(dir)), "listed {}", dir.display());
     }
 
-    let busy_item = report.items.iter().find(|i| Path::new(&i.path) == busy_mod).unwrap();
-    assert_eq!(busy_item.tier, Tier::Warm, "{:?}", busy_item.reasons);
+    // Written within 30 days: in use, except in the landed worktree, whose window is shorter.
+    for (dir, tier) in [(&recent_mod, Tier::Warm), (&busy_mod, Tier::Warm), (&landed_cache, Tier::Idle)] {
+        let item = report.items.iter().find(|i| Path::new(&i.path) == dir).unwrap_or_else(|| panic!("no item for {}", dir.display()));
+        assert_eq!(item.tier, tier, "{}: {:?}", dir.display(), item.reasons);
+    }
 
     let stale = plan::evaluate(cat.plan("stale").unwrap(), &report, &plan::Filter::default(), None, &cat, plan::Admission::default());
     let result = clean::clean(&stale.items, &cat, &CleanOptions::default());
@@ -154,13 +154,13 @@ fn private_go_caches_are_listed_and_cleaned_once_unused() {
     assert!(caches.iter().all(|(dir, _)| !dir.exists()), "{:?}", result.results);
     assert!(!recent_build.exists(), "{:?}", result.results);
     assert!(recent_mod.join("golang.org").exists(), "{:?}", result.results);
-    assert!(landed_cache.join("golang.org").exists(), "{:?}", result.results);
+    assert!(!landed_cache.exists(), "{:?}", result.results);
     assert!(busy_mod.join("golang.org").exists(), "{:?}", result.results);
     assert!(repo.join(".gitignore").exists());
     assert!(decoys.iter().all(|dir| dir.join("notes.md").exists()), "{:?}", result.results);
     assert!(shared.join("results.txt").exists(), "{:?}", result.results);
     // The kept module caches are still read-only.
-    for dir in [&recent_mod, &landed_cache, &busy_mod] {
+    for dir in [&recent_mod, &busy_mod] {
         std::fs::set_permissions(dir.join("golang.org/x/text@v0.14.0"), std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     std::fs::remove_dir_all(base).unwrap();

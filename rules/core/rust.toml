@@ -229,9 +229,8 @@ contains = { "cache/download/" = "" }
 folders_any = ["github.com", "golang.org", "google.golang.org", "gopkg.in"]
 cost = "redownload"
 rebuild = "go mod download"
-# Go leaves no trace when it reads a module, so only writes show use: not listed, so no plan
-# can take it, until nothing has been written into it for 30 days.
-min_age_days = 30
+# Go leaves no trace when it reads a module, so only writes show use: a recent write keeps the
+# cache in use for 30 days, except under the shorter windows of the checkout around it.
 idle_days = 30
 warm_days = 30
 description = "A Go module cache outside the default location (GOMODCACHE or GOPATH in a worktree or scratch folder)."
