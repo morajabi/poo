@@ -1564,7 +1564,7 @@ pub fn clean_with(items: &[Item], cat: &Catalog, opts: &CleanOptions, progress: 
         opts
     };
     let total_count = items.len();
-    let total_bytes: u64 = items.iter().map(|i| i.total_bytes).sum();
+    let total_bytes = crate::plan::freed_total(&items.iter().collect::<Vec<_>>());
     let mut cancelled = false;
     let started = now();
     if !opts.dry_run {
@@ -1609,7 +1609,7 @@ pub fn clean_with(items: &[Item], cat: &Catalog, opts: &CleanOptions, progress: 
             path: item.path.clone(),
             name: item.name.clone(),
             status: "skipped".into(),
-            bytes: if item.action.kind == ActionKind::WorktreeRemove { item.total_bytes.saturating_sub(nested_in(item)) } else { item.total_bytes },
+            bytes: if item.takes_nested() { item.total_bytes.saturating_sub(nested_in(item)) } else { item.total_bytes },
             reason: None,
             warnings: vec![],
             notes: vec![],

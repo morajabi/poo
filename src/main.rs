@@ -1170,7 +1170,7 @@ fn run_clean_p(ctx: &Ctx, out: &Out, report: &mut poo::model::Report, items: Vec
         }
         return Ok(());
     }
-    let total: u64 = items.iter().map(|i| i.total_bytes).sum();
+    let total = poo::plan::freed_total(&items.iter().collect::<Vec<_>>());
     let mut opts = CleanOptions::from_config(&ctx.cfg, mode, dry, poo::telemetry::client());
     opts.trash = trash || ctx.cfg.backup.use_trash;
     opts.max_tier = Some(max_tier.unwrap_or(Tier::Warm));

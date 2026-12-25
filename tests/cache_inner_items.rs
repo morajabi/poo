@@ -7,6 +7,7 @@ use poo::catalog;
 use poo::clean::{self, CleanOptions};
 use poo::config::Config;
 use poo::model::*;
+use poo::ops;
 use poo::scan::{self, ScanOptions};
 use std::path::Path;
 
@@ -95,5 +96,13 @@ fn cache_items_add_up_and_keep_whats_listed() {
     let res = clean::clean(&[tp], &cat, &force);
     assert_eq!(res.results[0].status, "cleaned", "{:?}", res.results[0].reason);
     assert!(t.join("proj/target/debug/bin").exists() && !t.join("scratch.bin").exists());
+    // Forgetting a cleaned inner item leaves the cache's size alone: it never counted it.
+    let inner = report.items.iter().find(|i| Path::new(&i.path).starts_with(&dd)).cloned().expect("inner item");
+    let res = clean::clean(&[inner], &cat, &force);
+    assert_eq!(res.results[0].status, "cleaned", "{:?}", res.results[0].reason);
+    let mut after = report.clone();
+    ops::forget_cleaned(&ops::Ctx::load().unwrap(), &mut after, &res);
+    let left = after.items.iter().find(|i| i.id == parent.id).expect("cache item");
+    assert_eq!(left.total_bytes, parent.total_bytes);
     let _ = std::fs::remove_dir_all(&base);
 }
