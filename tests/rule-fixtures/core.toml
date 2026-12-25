@@ -320,6 +320,33 @@ matches = false
 note = "github.com is a file, not a folder"
 
 [[fixture]]
+rule = "go.private-mod-cache"
+name = "used"
+parent = ["main.go"]
+children = ["cache", "golang.org", "rsc.io", ".DS_Store"]
+files = { "cache/download/rsc.io/quote/@v/list" = "v1.5.2\n", "golang.org/x/text@v0.14.0/doc.go" = "", "rsc.io/quote@v1.5.2/quote.go" = "", ".DS_Store" = "" }
+matches = true
+note = "host folders Go writes, and what Finder leaves"
+
+[[fixture]]
+rule = "go.private-mod-cache"
+name = "shared"
+parent = ["main.go"]
+children = ["cache", "golang.org", "results.txt"]
+files = { "cache/download/golang.org/x/text/@v/list" = "v0.14.0\n", "golang.org/x/text@v0.14.0/doc.go" = "", "results.txt" = "my results" }
+matches = false
+note = "someone's file beside the cache"
+
+[[fixture]]
+rule = "go.private-mod-cache"
+name = "shared"
+parent = ["main.go"]
+children = ["cache", "golang.org", "analysis"]
+files = { "cache/download/golang.org/x/text/@v/list" = "v0.14.0\n", "golang.org/x/text@v0.14.0/doc.go" = "", "analysis/run.csv" = "" }
+matches = false
+note = "someone's folder beside the cache, not named like a module host"
+
+[[fixture]]
 rule = "go.private-build-cache"
 name = "used"
 parent = ["main.go"]

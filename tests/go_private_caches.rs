@@ -100,6 +100,14 @@ fn private_go_caches_are_listed_and_cleaned_once_unused() {
     let shared = root.join("plain/shared");
     build_cache(&shared);
     std::fs::write(shared.join("results.txt"), "my results").unwrap();
+    // The same for a GOMODCACHE: a loose file, and a folder no module host is named like.
+    let shared_mods = [root.join("plain/shared-file"), root.join("plain/shared-folder")];
+    for dir in &shared_mods {
+        module_cache(dir);
+    }
+    std::fs::write(shared_mods[0].join("results.txt"), "my results").unwrap();
+    std::fs::create_dir_all(shared_mods[1].join("analysis")).unwrap();
+    std::fs::write(shared_mods[1].join("analysis/results.txt"), "my results").unwrap();
     // A worktree whose branch has landed, where a task ran again two days ago.
     let app = root.join("app");
     std::fs::create_dir_all(&app).unwrap();
@@ -174,7 +182,7 @@ fn private_go_caches_are_listed_and_cleaned_once_unused() {
         });
         assert_eq!((item.rule.as_str(), item.tier), (*rule, Tier::Cold), "{:?}", item.reasons);
     }
-    for dir in decoys.iter().chain(&linked).chain([&shared]) {
+    for dir in decoys.iter().chain(&linked).chain([&shared]).chain(&shared_mods) {
         assert!(report.items.iter().all(|i| !Path::new(&i.path).starts_with(dir)), "listed {}", dir.display());
     }
 
@@ -199,9 +207,11 @@ fn private_go_caches_are_listed_and_cleaned_once_unused() {
     assert!(decoys.iter().all(|dir| dir.join("notes.md").exists()), "{:?}", result.results);
     assert!(linked.iter().all(|dir| dir.join("github.com/notes.md").exists()), "{:?}", result.results);
     assert!(shared.join("results.txt").exists(), "{:?}", result.results);
+    assert!(shared_mods[0].join("results.txt").exists(), "{:?}", result.results);
+    assert!(shared_mods[1].join("analysis/results.txt").exists(), "{:?}", result.results);
     // The kept module caches are still read-only.
     let kept_in_worktrees = [worked_in[0].join(".cache/go-mod"), worked_in[1].join(".gomodcache")];
-    for dir in [&recent_mod, &busy_mod].into_iter().chain(&kept_in_worktrees) {
+    for dir in [&recent_mod, &busy_mod].into_iter().chain(&shared_mods).chain(&kept_in_worktrees) {
         std::fs::set_permissions(dir.join("golang.org/x/text@v0.14.0"), std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     std::fs::remove_dir_all(base).unwrap();

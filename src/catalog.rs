@@ -233,10 +233,11 @@ impl Rule {
         self.has_wanted_folder(path)
     }
 
-    /// `folders_any`: one of them is a folder of its own inside it. Nothing wanted, nothing to check.
+    /// `folders_any`: one of them is a folder of its own inside it, and nothing there but
+    /// folders. Nothing wanted, nothing to check.
     fn has_wanted_folder(&self, path: &Path) -> bool {
         let wanted = self.spec.folders_any.as_deref().unwrap_or_default();
-        wanted.is_empty() || crate::fsutil::read_entries_lite(path).iter().any(|e| e.is_dir && !e.is_symlink && wanted.contains(&e.name))
+        wanted.is_empty() || only_folders(path).is_some_and(|folders| folders.iter().any(|name| wanted.contains(name)))
     }
 
     /// `path_excludes`: full paths this rule leaves alone, whatever else matches.
@@ -967,6 +968,13 @@ fn compile_rule(s: &RuleSpec, src: &str, dir: Option<PathBuf>, buckets: &[Bucket
         probe: s.probe.clone(),
         timeout_secs: s.timeout_secs.unwrap_or(600).clamp(1, 3600),
     })
+}
+
+/// The names of the folders directly inside `path`, or None when it holds anything else: a file
+/// or a link, Finder's `.DS_Store` aside.
+fn only_folders(path: &Path) -> Option<Vec<String>> {
+    let entries = crate::fsutil::read_entries_lite(path).into_iter().filter(|e| e.name != ".DS_Store");
+    entries.map(|e| (e.is_dir && !e.is_symlink).then_some(e.name)).collect()
 }
 
 /// What an empty `contains` text asks: the path exists or, with a trailing `/`, is a folder of

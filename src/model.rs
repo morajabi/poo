@@ -230,7 +230,8 @@ pub struct RuleSpec {
     /// Files inside the folder that must start with this text (`{ "CACHEDIR.TAG" = "Signature: 8a47..." }`).
     /// Read only after every name matcher passed.
     pub contains: Option<BTreeMap<String, String>>,
-    /// At least one of these names must be a folder directly inside it, not a link to one. Read after `contains`.
+    /// At least one of these names must be a folder directly inside it, and everything there but `.DS_Store`
+    /// a folder too; a link is not one. Read after `contains`.
     pub folders_any: Option<Vec<String>>,
     /// Only match when git ignores the folder (for generic names like dist or build).
     pub ignored: Option<bool>,

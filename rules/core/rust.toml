@@ -225,6 +225,9 @@ stacks = ["go"]
 names = ["*"]
 children_all = ["cache"]
 children_none = [".git", "go.mod"]
+# cache/ and module host folders, whose names have a dot. A loose file or any other folder is
+# someone's own, and cleaning would take it too. `folders_any` also asks that all are folders.
+children_only = ["cache", "[!.]*.*", ".DS_Store"]
 # A module host folder too (any one of them): cache/download alone could be anyone's.
 contains = { "cache/" = "", "cache/download/" = "" }
 folders_any = ["github.com", "golang.org", "google.golang.org", "gopkg.in"]

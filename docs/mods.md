@@ -122,7 +122,8 @@ Matching extras for any kind:
   with a trailing `/`, that it is a folder rather than a link to one. Only the last part of the
   path is checked for a link, so give a parent folder its own entry.
 - `folders_any = ["github.com", "golang.org"]` (artifact rules) needs at least one of these
-  names to be a folder directly inside it; a path or a link to a folder does not count.
+  names to be a folder directly inside it, and everything else there but `.DS_Store` to be a
+  folder too; a path, a file or a link to a folder does not count.
 - A folder matched through `children_only` or `folders_any` is also left alone at clean time
   when git tracks files in it or a checkout is inside it.
 - `params.workspace = "xcode"` (artifact rules) reads the project a DerivedData folder
