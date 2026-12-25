@@ -83,6 +83,18 @@ fn private_go_caches_are_listed_and_cleaned_once_unused() {
         std::fs::write(dir.join("github.com"), "").unwrap();
         std::fs::write(dir.join("notes.md"), vec![1; 2_000_000]).unwrap();
     }
+    // Folders whose cache/download, or cache itself, is a link to another folder.
+    let elsewhere = base.join("elsewhere");
+    std::fs::create_dir_all(elsewhere.join("download")).unwrap();
+    let linked = [root.join("plain/linked-download"), root.join("plain/linked-cache")];
+    std::fs::create_dir_all(linked[0].join("cache")).unwrap();
+    std::os::unix::fs::symlink(elsewhere.join("download"), linked[0].join("cache/download")).unwrap();
+    std::fs::create_dir_all(&linked[1]).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, linked[1].join("cache")).unwrap();
+    for dir in &linked {
+        std::fs::create_dir_all(dir.join("github.com")).unwrap();
+        std::fs::write(dir.join("github.com/notes.md"), vec![1; 2_000_000]).unwrap();
+    }
     // A GOCACHE pointed at a folder that already held someone's results.
     let shared = root.join("plain/shared");
     build_cache(&shared);
@@ -138,7 +150,7 @@ fn private_go_caches_are_listed_and_cleaned_once_unused() {
         });
         assert_eq!((item.rule.as_str(), item.tier), (*rule, Tier::Cold), "{:?}", item.reasons);
     }
-    for dir in decoys.iter().chain([&shared]) {
+    for dir in decoys.iter().chain(&linked).chain([&shared]) {
         assert!(report.items.iter().all(|i| !Path::new(&i.path).starts_with(dir)), "listed {}", dir.display());
     }
 
@@ -158,6 +170,7 @@ fn private_go_caches_are_listed_and_cleaned_once_unused() {
     assert!(busy_mod.join("golang.org").exists(), "{:?}", result.results);
     assert!(repo.join(".gitignore").exists());
     assert!(decoys.iter().all(|dir| dir.join("notes.md").exists()), "{:?}", result.results);
+    assert!(linked.iter().all(|dir| dir.join("github.com/notes.md").exists()), "{:?}", result.results);
     assert!(shared.join("results.txt").exists(), "{:?}", result.results);
     // The kept module caches are still read-only.
     for dir in [&recent_mod, &busy_mod] {

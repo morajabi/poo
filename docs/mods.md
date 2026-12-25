@@ -118,10 +118,11 @@ Matching extras for any kind:
 - `ignored = true` (artifact rules) only matches when git ignores the folder, so
   generic names like `dist` or `build` never hit committed folders.
 - `contains = { "README" = "Cache of" }` (artifact rules) needs that file inside the folder to
-  start with that text; every entry must hold. An empty text only asks that the path is there,
-  and a trailing `/` that it is a folder.
-- `folders_any = ["github.com", "golang.org"]` (artifact rules) needs at least one of these to
-  be a folder inside it; a link to a folder does not count.
+  start with that text; every entry must hold. An empty text only asks that the path is there;
+  with a trailing `/`, that it is a folder rather than a link to one. Only the last part of the
+  path is checked for a link, so give a parent folder its own entry.
+- `folders_any = ["github.com", "golang.org"]` (artifact rules) needs at least one of these
+  names to be a folder directly inside it; a path or a link to a folder does not count.
 - `params.workspace = "xcode"` (artifact rules) reads the project a DerivedData folder
   was built from (`info.plist`, else the build system's PIF cache), links the item to that
   checkout, and marks it orphaned, so cold, once the project is gone.

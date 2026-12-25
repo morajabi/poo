@@ -508,10 +508,15 @@ fn contains_keys_are_literal_and_folders_any_wants_a_folder() {
     assert!(!matches(r#"contains = { "one|file" = "" }"#), "`|` is part of the name");
     assert!(matches(r#"folders_any = ["two", "one"]"#));
     assert!(!matches(r#"folders_any = ["two", "file"]"#), "a file is not a folder");
+    std::fs::create_dir_all(dir.join("one/inner")).unwrap();
+    assert!(!matches(r#"folders_any = ["one/inner"]"#), "only the folder's own entries count");
+    assert!(!matches(r#"folders_any = [".."]"#), "nothing outside it counts");
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink(dir.join("one"), dir.join("link")).unwrap();
         assert!(!matches(r#"folders_any = ["link"]"#), "a link is not a folder of its own");
+        assert!(matches(r#"contains = { "one/" = "", "link" = "" }"#));
+        assert!(!matches(r#"contains = { "link/" = "" }"#), "a trailing slash wants a folder, not a link");
         std::fs::write(dir.join("one|file"), "").unwrap();
         assert!(matches(r#"contains = { "one|file" = "" }"#));
     }

@@ -236,7 +236,7 @@ impl Rule {
     /// `folders_any`: one of them is a folder of its own inside it. Nothing wanted, nothing to check.
     fn has_wanted_folder(&self, path: &Path) -> bool {
         let wanted = self.spec.folders_any.as_deref().unwrap_or_default();
-        wanted.is_empty() || wanted.iter().any(|f| std::fs::symlink_metadata(path.join(f)).is_ok_and(|m| m.is_dir()))
+        wanted.is_empty() || crate::fsutil::read_entries_lite(path).iter().any(|e| e.is_dir && !e.is_symlink && wanted.contains(&e.name))
     }
 
     /// `path_excludes`: full paths this rule leaves alone, whatever else matches.
@@ -969,12 +969,23 @@ fn compile_rule(s: &RuleSpec, src: &str, dir: Option<PathBuf>, buckets: &[Bucket
     })
 }
 
+/// What an empty `contains` text asks: the path exists or, with a trailing `/`, is a folder of
+/// its own rather than a link to one.
+fn is_there(path: &Path) -> bool {
+    if path.as_os_str().as_encoded_bytes().ends_with(b"/") {
+        // Without the slash: with it, a link is followed.
+        std::fs::symlink_metadata(path.components().as_path()).is_ok_and(|m| m.is_dir())
+    } else {
+        path.exists()
+    }
+}
+
 /// Whether a file starts with `prefix` (reads at most that many bytes; missing files fail).
-/// An empty prefix only asks that the path exists, so it can name a folder (a trailing `/` requires one).
+/// An empty prefix only asks `is_there`, so it can name a folder.
 fn file_starts_with(path: &Path, prefix: &str) -> bool {
     use std::io::Read;
     if prefix.is_empty() {
-        return path.exists();
+        return is_there(path);
     }
     let Ok(f) = std::fs::File::open(path) else { return false };
     let mut buf = Vec::with_capacity(prefix.len());
