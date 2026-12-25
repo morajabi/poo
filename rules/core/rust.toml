@@ -203,7 +203,9 @@ tags = ["go", "compiler-cache"]
 stacks = ["go"]
 names = ["*"]
 children_all = ["00", "ff", "README", "trim.txt"]
-children_none = [".git", "go.mod"]
+# Everything Go writes at the top, and the file Finder adds. A folder holding anything else has
+# someone's own files or another tool's in it, and cleaning would take those too.
+children_only = ["[0-9a-f][0-9a-f]", "README", "trim.txt", "log.txt", "testexpire.txt", "fuzz", ".DS_Store"]
 # An empty text only asks that it is there, and a trailing slash that it is a folder.
 contains = { "README" = "This directory holds cached build artifacts from the Go build system.", "00/" = "", "ff/" = "" }
 cost = "rebuild"

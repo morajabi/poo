@@ -223,6 +223,8 @@ pub struct RuleSpec {
     pub children_any: Option<Vec<String>>,
     pub children_all: Option<Vec<String>>,
     pub children_none: Option<Vec<String>>,
+    /// Every entry inside the folder must match one of these.
+    pub children_only: Option<Vec<String>>,
     pub path_contains: Option<Vec<String>>,
     pub path_excludes: Option<Vec<String>>,
     /// Files inside the folder that must start with this text (`{ "CACHEDIR.TAG" = "Signature: 8a47..." }`).

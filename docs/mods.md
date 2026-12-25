@@ -87,7 +87,8 @@ action = "delete"          # delete | trash | command
   homes. Matching uses the directory name plus entries of the parent and of the
   directory itself, which poo has already read, so matchers are free.
   Fields: `names`, `parent_any`, `parent_all`, `parent_none`, `children_any`,
-  `children_all`, `children_none`, `path_contains`, `path_excludes`.
+  `children_all`, `children_none`, `children_only` (every entry inside matches one of these), `path_contains`,
+  `path_excludes`.
 - `path` matches fixed locations. `paths` take `~`, `$TMPDIR` and globs; each match is
   one item. `each = true` lists the **children** of each match as separate items instead
   (every folder in `~/Library/Caches`). `files = true` includes files among those

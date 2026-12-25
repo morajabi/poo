@@ -83,6 +83,10 @@ fn private_go_caches_are_listed_and_cleaned_once_unused() {
         std::fs::write(dir.join("github.com"), "").unwrap();
         std::fs::write(dir.join("notes.md"), vec![1; 2_000_000]).unwrap();
     }
+    // A GOCACHE pointed at a folder that already held someone's results.
+    let shared = root.join("plain/shared");
+    build_cache(&shared);
+    std::fs::write(shared.join("results.txt"), "my results").unwrap();
     // A worktree whose branch has landed, where a task ran again two days ago.
     let app = root.join("app");
     std::fs::create_dir_all(&app).unwrap();
@@ -137,7 +141,7 @@ fn private_go_caches_are_listed_and_cleaned_once_unused() {
     for dir in [&recent_mod, &landed_cache] {
         assert!(report.items.iter().all(|i| Path::new(&i.path) != dir), "listed {}", dir.display());
     }
-    for dir in &decoys {
+    for dir in decoys.iter().chain([&shared]) {
         assert!(report.items.iter().all(|i| !Path::new(&i.path).starts_with(dir)), "listed {}", dir.display());
     }
 
@@ -154,6 +158,7 @@ fn private_go_caches_are_listed_and_cleaned_once_unused() {
     assert!(busy_mod.join("golang.org").exists(), "{:?}", result.results);
     assert!(repo.join(".gitignore").exists());
     assert!(decoys.iter().all(|dir| dir.join("notes.md").exists()), "{:?}", result.results);
+    assert!(shared.join("results.txt").exists(), "{:?}", result.results);
     // The kept module caches are still read-only.
     for dir in [&recent_mod, &landed_cache, &busy_mod] {
         std::fs::set_permissions(dir.join("golang.org/x/text@v0.14.0"), std::fs::Permissions::from_mode(0o755)).unwrap();

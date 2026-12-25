@@ -318,3 +318,111 @@ children = ["cache", "github.com", "notes.md"]
 files = { "cache/download/page.html" = "<html>", "github.com" = "" }
 matches = false
 note = "github.com is a file, not a folder"
+
+[[fixture]]
+rule = "go.private-build-cache"
+name = "used"
+parent = ["main.go"]
+children = ["00", "ff", "README", "trim.txt", "0a", "a9", "log.txt", "testexpire.txt", "fuzz", ".DS_Store"]
+files = { "README" = "This directory holds cached build artifacts from the Go build system.\n", "00/entry" = "", "ff/entry" = "" }
+matches = true
+note = "everything Go writes at the top, and what Finder leaves"
+
+[[fixture]]
+rule = "go.private-build-cache"
+name = "mixed"
+parent = ["main.go"]
+children = ["00", "ff", "README", "trim.txt", "results.txt"]
+files = { "README" = "This directory holds cached build artifacts from the Go build system.\n", "00/entry" = "", "ff/entry" = "" }
+matches = false
+note = "someone's file beside the cache"
+
+[[fixture]]
+rule = "go.private-build-cache"
+name = "mixed"
+parent = ["main.go"]
+children = ["00", "ff", "README", "trim.txt", "test-results"]
+files = { "README" = "This directory holds cached build artifacts from the Go build system.\n", "00/entry" = "", "ff/entry" = "" }
+matches = false
+note = "starts like testexpire.txt"
+
+[[fixture]]
+rule = "go.private-build-cache"
+name = "mixed"
+parent = ["main.go"]
+children = ["00", "ff", "README", "trim.txt", "fu"]
+files = { "README" = "This directory holds cached build artifacts from the Go build system.\n", "00/entry" = "", "ff/entry" = "" }
+matches = false
+note = "shorter than fuzz"
+
+[[fixture]]
+rule = "go.private-build-cache"
+name = "mixed"
+parent = ["main.go"]
+children = ["00", "ff", "README", "trim.txt", "fuzzy"]
+files = { "README" = "This directory holds cached build artifacts from the Go build system.\n", "00/entry" = "", "ff/entry" = "" }
+matches = false
+note = "longer than fuzz"
+
+[[fixture]]
+rule = "go.private-build-cache"
+name = "mixed"
+parent = ["main.go"]
+children = ["00", "ff", "README", "trim.txt", "0"]
+files = { "README" = "This directory holds cached build artifacts from the Go build system.\n", "00/entry" = "", "ff/entry" = "" }
+matches = false
+note = "one hex digit"
+
+[[fixture]]
+rule = "go.private-build-cache"
+name = "mixed"
+parent = ["main.go"]
+children = ["00", "ff", "README", "trim.txt", "000"]
+files = { "README" = "This directory holds cached build artifacts from the Go build system.\n", "00/entry" = "", "ff/entry" = "" }
+matches = false
+note = "three hex digits"
+
+[[fixture]]
+rule = "go.private-build-cache"
+name = "mixed"
+parent = ["main.go"]
+children = ["00", "ff", "README", "trim.txt", "0g"]
+files = { "README" = "This directory holds cached build artifacts from the Go build system.\n", "00/entry" = "", "ff/entry" = "" }
+matches = false
+note = "the second is not hex"
+
+[[fixture]]
+rule = "go.private-build-cache"
+name = "mixed"
+parent = ["main.go"]
+children = ["00", "ff", "README", "trim.txt", "g0"]
+files = { "README" = "This directory holds cached build artifacts from the Go build system.\n", "00/entry" = "", "ff/entry" = "" }
+matches = false
+note = "the first is not hex"
+
+[[fixture]]
+rule = "go.private-build-cache"
+name = "mixed"
+parent = ["main.go"]
+children = ["00", "ff", "README", "trim.txt", "README.md"]
+files = { "README" = "This directory holds cached build artifacts from the Go build system.\n", "00/entry" = "", "ff/entry" = "" }
+matches = false
+note = "not the README Go writes"
+
+[[fixture]]
+rule = "go.private-build-cache"
+name = "mixed"
+parent = ["main.go"]
+children = ["00", "ff", "README", "trim.txt", "trim.txt.bak"]
+files = { "README" = "This directory holds cached build artifacts from the Go build system.\n", "00/entry" = "", "ff/entry" = "" }
+matches = false
+note = "a copy of trim.txt"
+
+[[fixture]]
+rule = "go.private-build-cache"
+name = "mixed"
+parent = ["main.go"]
+children = ["00", "ff", "README", "trim.txt", "lint"]
+files = { "README" = "This directory holds cached build artifacts from the Go build system.\n", "00/entry" = "", "ff/entry" = "" }
+matches = false
+note = "another tool's folder"
