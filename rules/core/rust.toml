@@ -204,7 +204,8 @@ stacks = ["go"]
 names = ["*"]
 children_all = ["00", "ff", "README", "trim.txt"]
 # Everything Go writes at the top, and the file Finder adds. A folder holding anything else has
-# someone's own files or another tool's in it, and cleaning would take those too.
+# someone's own files or another tool's in it, and cleaning would take those too. A rule with
+# this key is also rechecked at clean time: git tracks nothing in it and no checkout is inside.
 children_only = ["[0-9a-f][0-9a-f]", "README", "trim.txt", "log.txt", "testexpire.txt", "fuzz", ".DS_Store"]
 # An empty text only asks that it is there; with a trailing slash, that it is a folder, not a link.
 contains = { "README" = "This directory holds cached build artifacts from the Go build system.", "00/" = "", "ff/" = "" }

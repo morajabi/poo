@@ -1,5 +1,5 @@
-//! A Go module cache that git tracks files in (a committed test fixture) is someone's source, and
-//! a checkout inside one is someone's work: the clean refuses both, the second also in a worktree
+//! A Go build or module cache that git tracks files in (a committed test fixture) is someone's
+//! source, and a checkout inside a module cache is someone's work: the clean refuses both, the second also in a worktree
 //! whose repository is gone. A real cache is still cleaned: uncommitted and ignored, holding the
 //! bare repositories Go keeps under cache/vcs, or in such a worktree, where git cannot be asked.
 //! So is a folder another tool tagged with CACHEDIR.TAG, which is not rechecked this way.
@@ -25,6 +25,15 @@ fn age(p: &Path, days: u64) {
     }
 }
 
+fn build_cache(dir: &Path) {
+    for d in ["00", "ff"] {
+        std::fs::create_dir_all(dir.join(d)).unwrap();
+        std::fs::write(dir.join(d).join("object"), vec![1; 1_000_000]).unwrap();
+    }
+    std::fs::write(dir.join("README"), "This directory holds cached build artifacts from the Go build system.\n").unwrap();
+    std::fs::write(dir.join("trim.txt"), "0").unwrap();
+}
+
 fn module_cache(dir: &Path) {
     let module = dir.join("golang.org/x/text@v0.14.0");
     let download = dir.join("cache/download/golang.org/x/text/@v");
@@ -46,7 +55,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
 }
 
 #[test]
-fn a_committed_module_cache_is_not_cleaned() {
+fn a_committed_go_cache_is_not_cleaned() {
     let base = std::env::temp_dir().join(format!("poo-go-tracked-{}", std::process::id()));
     std::fs::create_dir_all(base.join("home/dev/repo")).unwrap();
     let base = std::fs::canonicalize(base).unwrap();
@@ -58,6 +67,10 @@ fn a_committed_module_cache_is_not_cleaned() {
     let ignored = repo.join(".cache/go-mod");
     module_cache(&committed);
     module_cache(&ignored);
+    let committed_build = repo.join("testdata/gocache");
+    let ignored_build = repo.join(".cache/go-build");
+    build_cache(&committed_build);
+    build_cache(&ignored_build);
     git(&repo, &["add", "-A"]);
     git(&repo, &["commit", "-qm", "base"]);
     // What Go leaves after fetching a module straight from its repository.
@@ -74,7 +87,7 @@ fn a_committed_module_cache_is_not_cleaned() {
     let dep = worked_in.join("golang.org/x/dep");
     std::fs::create_dir_all(&dep).unwrap();
     git(&dep, &["init", "-q"]);
-    // Caches another tool tagged with CACHEDIR.TAG, not recognised by folders_any: one holding a
+    // Caches another tool tagged with CACHEDIR.TAG, not rechecked this way: one holding a
     // checkout (as a package manager's does), one with only its tag committed.
     let tagged = [root.join("scratch/toolcache"), root.join("tools/toolcache")];
     for dir in &tagged {
@@ -102,7 +115,7 @@ fn a_committed_module_cache_is_not_cleaned() {
     let stale = plan::evaluate(cat.plan("stale").unwrap(), &report, &plan::Filter::default(), None, &cat, plan::Admission::default());
     let result = clean::clean(&stale.items, &cat, &CleanOptions::default());
 
-    // The same for a rule that recognises it by folders_any alone.
+    // The same for a rule that reads no file contents to recognise it.
     let mut folders_only = Config::default();
     folders_only.rule_overrides.insert("go.private-mod-cache".into(), RuleSpec { contains: Some(Default::default()), ..Default::default() });
     let again = clean::clean(&stale.items, &catalog::load(&folders_only), &CleanOptions::default());
@@ -110,13 +123,14 @@ fn a_committed_module_cache_is_not_cleaned() {
     for results in [&result.results, &again.results] {
         assert!(committed.join("golang.org/x/text@v0.14.0/text.go").exists(), "stale deleted files git tracks: {:?}", results);
         assert!(dep.join(".git/HEAD").exists(), "stale deleted a checkout: {:?}", results);
-        for dir in [&committed, &worked_in] {
+        assert!(committed_build.join("00/object").exists(), "stale deleted files git tracks: {:?}", results);
+        for dir in [&committed, &committed_build, &worked_in] {
             let refused = results.iter().find(|r| Path::new(&r.path) == dir).unwrap_or_else(|| panic!("{:?}", results));
             assert_eq!(refused.status, "skipped", "{:?}", refused);
         }
     }
     assert_eq!(git(&repo, &["status", "--porcelain"]), "");
-    for dir in [&ignored, &orphaned] {
+    for dir in [&ignored, &ignored_build, &orphaned] {
         let cleaned = result.results.iter().find(|r| Path::new(&r.path) == dir).unwrap_or_else(|| panic!("{:?}", result.results));
         assert_eq!(cleaned.status, "cleaned", "{:?}", cleaned);
         assert!(!dir.exists());

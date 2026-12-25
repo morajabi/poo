@@ -517,17 +517,17 @@ fn still_matches(item: &Item, cat: &Catalog) -> Result<(), String> {
 }
 
 /// What matching the rule again cannot show. Known only from a hint: still declared, still
-/// untracked, still no checkout inside. Recognised by `folders_any`, it may be someone's
-/// committed copy (a test fixture) or hold their work: git tracks nothing in it and no checkout
-/// is inside. A worktree whose repository is gone tracks nothing and git cannot be asked there,
-/// so only the checkout is looked for.
+/// untracked, still no checkout inside. Recognised by what may be inside it (`children_only`,
+/// `folders_any`: the Go caches), it may be someone's committed copy (a test fixture) or hold
+/// their work: git tracks nothing in it and no checkout is inside. A worktree whose repository
+/// is gone tracks nothing and git cannot be asked there, so only the checkout is looked for.
 fn recheck_source(item: &Item, rule: &Rule) -> Result<(), String> {
     let path = Path::new(&item.path);
     if rule.provider.as_deref() == Some("hints") {
         return crate::hints::still_declared(path, item.project.as_deref().map(Path::new))
             .map_err(|e| format!("its hint no longer holds: {}", e));
     }
-    if rule.kind == RuleKind::Artifact && rule.spec.folders_any.is_some() {
+    if rule.kind == RuleKind::Artifact && (rule.spec.children_only.is_some() || rule.spec.folders_any.is_some()) {
         let check = if repository_gone(path) { crate::hints::no_checkout } else { crate::hints::deletable };
         check(path)?;
     }
