@@ -507,7 +507,7 @@ fn still_matches(item: &Item, cat: &Catalog) -> Result<(), String> {
             return Err("no longer matches its rule".into());
         }
         if rule.ignored && !git::is_ignored_dir(parent, &name) {
-            return Err("git no longer ignores it".into());
+            return Err("git does not confirm it is ignored".into());
         }
     }
     Ok(())

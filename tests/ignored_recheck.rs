@@ -7,11 +7,7 @@ use poo::{catalog, clean::{self, CleanOptions}, config::Config, model::RiskLevel
 use std::path::Path;
 
 fn git(dir: &Path, args: &[&str]) {
-    let out = std::process::Command::new("git")
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .unwrap();
+    let out = poo::providers::git::command(dir).args(args).output().unwrap();
     assert!(out.status.success(), "git {:?}: {}", args, String::from_utf8_lossy(&out.stderr));
 }
 
@@ -24,6 +20,7 @@ fn a_folder_the_scan_calls_ignored_is_cleaned_unless_that_changed() {
     let root = base.join("home/dev");
     std::env::set_var("HOME", base.join("home"));
     std::env::set_var("POO_HOME", base.join("poo"));
+    std::env::remove_var("POO_STATE_DIR");
     std::env::set_var("POO_ISOLATED", "1");
     std::env::set_var("POO_CLEAN_ONLY_UNDER", &base);
     std::env::set_var("POO_NO_TELEMETRY", "1");
@@ -66,7 +63,7 @@ fn a_folder_the_scan_calls_ignored_is_cleaned_unless_that_changed() {
     assert_eq!(outcome(nested), ("cleaned", None));
     assert!(!nested.exists());
     for kept in [changed, tracked] {
-        assert_eq!(outcome(kept), ("skipped", Some("git no longer ignores it")));
+        assert_eq!(outcome(kept), ("skipped", Some("git does not confirm it is ignored")));
         assert!(kept.join("lint/a").exists());
     }
 
