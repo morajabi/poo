@@ -1,7 +1,7 @@
 //! Cleaning. Every item carries risks; each risk names the mode (standard, force, danger)
 //! that may clean it anyway. Under all of that sits a floor no mode, mod or config lifts.
 
-use crate::catalog::Catalog;
+use crate::catalog::{Catalog, Rule};
 use crate::config::state_dir;
 use crate::fsutil::{names, read_entries};
 use crate::model::{ActionKind, Item, RiskLevel, RuleKind, Tier};
@@ -492,11 +492,7 @@ fn still_matches(item: &Item, cat: &Catalog) -> Result<(), String> {
     if !rule.enabled {
         return Err(format!("rule `{}` is disabled", item.rule));
     }
-    // Known only from a hint: still declared, still untracked, still no checkout inside.
-    if rule.provider.as_deref() == Some("hints") {
-        crate::hints::still_declared(Path::new(&item.path), item.project.as_deref().map(Path::new))
-            .map_err(|e| format!("its hint no longer holds: {}", e))?;
-    }
+    recheck_source(item, rule)?;
     if rule.kind == RuleKind::Artifact {
         let p = Path::new(&item.path);
         let parent = p.parent().ok_or("no parent")?;
@@ -518,6 +514,28 @@ fn still_matches(item: &Item, cat: &Catalog) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// What matching the rule again cannot show. Known only from a hint: still declared, still
+/// untracked, still no checkout inside. Recognised by its contents, it may be someone's
+/// committed copy (a test fixture): git tracks nothing in it. A worktree whose repository is
+/// gone tracks nothing, and git cannot be asked there.
+fn recheck_source(item: &Item, rule: &Rule) -> Result<(), String> {
+    let path = Path::new(&item.path);
+    if rule.provider.as_deref() == Some("hints") {
+        return crate::hints::still_declared(path, item.project.as_deref().map(Path::new))
+            .map_err(|e| format!("its hint no longer holds: {}", e));
+    }
+    if rule.kind == RuleKind::Artifact && !rule.contains.is_empty() && !repository_gone(path) {
+        crate::hints::deletable(path)?;
+    }
+    Ok(())
+}
+
+/// Whether the checkout around `path` has a `.git` file that points to nothing.
+fn repository_gone(path: &Path) -> bool {
+    let checkout = path.ancestors().skip(1).find(|a| a.join(".git").symlink_metadata().is_ok());
+    checkout.and_then(git::git_dir).is_some_and(|gd| matches!(gd.try_exists(), Ok(false)))
 }
 
 /// An exec guard that has not answered by then counts as "could not tell".

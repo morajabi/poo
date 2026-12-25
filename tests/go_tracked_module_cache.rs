@@ -1,0 +1,92 @@
+//! A Go module cache that git tracks files in (a committed test fixture) is someone's source: the
+//! clean refuses it. A real cache is still cleaned: uncommitted and ignored, holding the bare
+//! repositories Go keeps under cache/vcs, or in a worktree whose repository is gone, where git
+//! cannot be asked. Throwaway HOME and POO_HOME. One test: env vars are process-wide.
+#![cfg(unix)]
+
+use poo::{catalog, clean::{self, CleanOptions}, config::Config, plan, scan::{self, ScanOptions}};
+use std::path::Path;
+use std::process::Command;
+use std::time::{Duration, SystemTime};
+
+/// Sets the mtime of a path and everything inside it to `days` ago.
+fn age(p: &Path, days: u64) {
+    let t = SystemTime::now() - Duration::from_secs(days * 86400);
+    let md = std::fs::symlink_metadata(p).unwrap();
+    if md.is_dir() {
+        for e in std::fs::read_dir(p).unwrap().flatten() {
+            age(&e.path(), days);
+        }
+    }
+    if !md.file_type().is_symlink() {
+        std::fs::File::open(p).unwrap().set_modified(t).unwrap();
+    }
+}
+
+fn module_cache(dir: &Path) {
+    let module = dir.join("golang.org/x/text@v0.14.0");
+    let download = dir.join("cache/download/golang.org/x/text/@v");
+    std::fs::create_dir_all(&download).unwrap();
+    std::fs::create_dir_all(&module).unwrap();
+    std::fs::write(download.join("list"), "v0.14.0\n").unwrap();
+    std::fs::write(module.join("text.go"), vec![1; 2_000_000]).unwrap();
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=main", "-c", "commit.gpgsign=false"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {:?}: {}", args, String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+#[test]
+fn a_committed_module_cache_is_not_cleaned() {
+    let base = std::env::temp_dir().join(format!("poo-go-tracked-{}", std::process::id()));
+    std::fs::create_dir_all(base.join("home/dev/repo")).unwrap();
+    let base = std::fs::canonicalize(base).unwrap();
+    let root = base.join("home/dev");
+    let repo = root.join("repo");
+    git(&repo, &["init", "-q"]);
+    std::fs::write(repo.join(".gitignore"), ".cache/\n").unwrap();
+    let committed = repo.join("testdata/modcache");
+    let ignored = repo.join(".cache/go-mod");
+    module_cache(&committed);
+    module_cache(&ignored);
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "base"]);
+    // What Go leaves after fetching a module straight from its repository.
+    let vcs = ignored.join("cache/vcs/0f3a");
+    std::fs::create_dir_all(&vcs).unwrap();
+    git(&vcs, &["init", "-q", "--bare"]);
+    let orphan = root.join("orphan");
+    let orphaned = orphan.join(".gomodcache");
+    module_cache(&orphaned);
+    std::fs::write(orphan.join(".git"), "gitdir: /nowhere/.git/worktrees/orphan\n").unwrap();
+    age(&root, 40);
+    std::env::set_var("HOME", base.join("home"));
+    std::env::set_var("POO_HOME", base.join("poo"));
+    std::env::set_var("POO_ISOLATED", "1");
+    std::env::set_var("POO_CLEAN_ONLY_UNDER", &base);
+    std::env::set_var("POO_NO_TELEMETRY", "1");
+    let cfg = Config::default();
+    let cat = catalog::load(&cfg);
+    let opts = ScanOptions { roots: Some(vec![root.clone()]), full: true, ..Default::default() };
+    let report = scan::scan(&cfg, &cat, &opts);
+    let stale = plan::evaluate(cat.plan("stale").unwrap(), &report, &plan::Filter::default(), None, &cat, plan::Admission::default());
+    let result = clean::clean(&stale.items, &cat, &CleanOptions::default());
+
+    assert!(committed.join("golang.org/x/text@v0.14.0/text.go").exists(), "stale deleted files git tracks: {:?}", result.results);
+    assert_eq!(git(&repo, &["status", "--porcelain"]), "");
+    let refused = result.results.iter().find(|r| Path::new(&r.path) == committed).unwrap_or_else(|| panic!("{:?}", result.results));
+    assert_eq!(refused.status, "skipped", "{:?}", refused);
+    for dir in [&ignored, &orphaned] {
+        let cleaned = result.results.iter().find(|r| Path::new(&r.path) == dir).unwrap_or_else(|| panic!("{:?}", result.results));
+        assert_eq!(cleaned.status, "cleaned", "{:?}", cleaned);
+        assert!(!dir.exists());
+    }
+    std::fs::remove_dir_all(base).unwrap();
+}
