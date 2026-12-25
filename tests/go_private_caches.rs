@@ -1,7 +1,8 @@
 //! Go build and module caches outside the default locations are recognised by their contents,
 //! in a plain folder and in a checkout's git-ignored folder, and cleaned once unused. A module
 //! cache is always listed and stays in use for 30 days after a write into it, except under a
-//! checkout's shorter window. A landed worktree is kept when its module cache holds a checkout.
+//! checkout's shorter window. A landed worktree is kept when its module cache holds a checkout,
+//! and otherwise removed whole, read-only modules and all.
 //! Throwaway HOME and POO_HOME. One test: env vars are process-wide.
 #![cfg(unix)]
 
@@ -138,6 +139,8 @@ fn private_go_caches_are_listed_and_cleaned_once_unused() {
         wt
     };
     let finished = landed_with("finished", ".cache/go-mod");
+    // The same with a cache git does not ignore: git gives up on its read-only folders.
+    let visible = landed_with("finished-visible", ".gomodcache");
     let worked_in = [landed_with("ignored-dep", ".cache/go-mod"), landed_with("untracked-dep", ".gomodcache")];
     let deps = [worked_in[0].join(".cache/go-mod/golang.org/x/dep"), worked_in[1].join(".gomodcache/golang.org/x/dep")];
     for dep in &deps {
@@ -196,6 +199,11 @@ fn private_go_caches_are_listed_and_cleaned_once_unused() {
     let result = clean::clean(&stale.items, &cat, &CleanOptions::default());
     assert!(deps.iter().all(|dep| dep.join("dep.go").exists()), "stale deleted a checkout: {:?}", result.results);
     assert!(!finished.exists(), "a landed worktree without a checkout was kept: {:?}", result.results);
+    assert!(!visible.exists(), "a landed worktree was left half removed: {:?}", result.results);
+    let listed = Command::new("git").args(["worktree", "list", "--porcelain"]).current_dir(&app).output().unwrap();
+    assert!(!String::from_utf8_lossy(&listed.stdout).contains("/finished"), "git still lists a removed worktree");
+    let staged = std::fs::read_dir(poo::delete::graveyard()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(".staging")).count();
+    assert_eq!(staged, 0, "a staging folder was left behind");
     let refused = |r: &clean::ItemResult| r.status == "skipped" && worked_in.iter().any(|wt| Path::new(&r.path).starts_with(wt));
     assert!(result.results.iter().all(|r| r.status == "cleaned" || refused(r)), "{:?}", result.results);
     assert!(caches.iter().all(|(dir, _)| !dir.exists()), "{:?}", result.results);

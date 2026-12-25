@@ -1,7 +1,7 @@
 //! Fast deletion: parallel erase without following symlinks, burial in the graveyard with a
 //! background reaper (resumed after an interruption), the in-place fallback when the graveyard
-//! cannot be used, and worktree removal that moves ignored folders aside (and back when git
-//! refuses). Everything runs in a throwaway HOME and POO_HOME. One test: env vars are
+//! cannot be used, and worktree removal that moves ignored folders and build output aside (and
+//! back when git refuses). Everything runs in a throwaway HOME and POO_HOME. One test: env vars are
 //! process-wide.
 #![cfg(unix)]
 
@@ -233,9 +233,23 @@ cost = "none"
     git(&repo, &["worktree", "add", "-q", &wt2.to_string_lossy()]);
     tree(&wt2.join("node_modules"), &outside, 5);
 
+    // Build output poo knows moves aside too, so git never meets its read-only folders (a Go
+    // module cache git does not ignore). It overlaps what git ignores: the same folder, one
+    // inside an ignored folder, and an ignored folder inside one.
+    for w in [&wt, &wt2] {
+        let module = w.join("gomod/golang.org/x/text@v0.14.0");
+        std::fs::create_dir_all(&module).unwrap();
+        std::fs::write(module.join("text.go"), "package text").unwrap();
+        std::fs::set_permissions(&module, std::fs::Permissions::from_mode(0o555)).unwrap();
+        std::fs::create_dir_all(w.join("gomod/golang.org/x/build")).unwrap();
+        std::fs::write(w.join("gomod/golang.org/x/build/out.o"), "o").unwrap();
+    }
+
     let worktree = |p: &Path| {
         let mut i = item(p, "git.worktrees", ActionKind::WorktreeRemove, 500_000);
         i.repo = Some(repo.to_string_lossy().to_string());
+        let artifacts = ["gomod", "node_modules", "node_modules/pkg3/lib"].map(|a| p.join(a).to_string_lossy().to_string());
+        i.meta.insert("artifacts".into(), serde_json::json!(artifacts));
         i
     };
     let res = clean::clean(&[worktree(&wt)], &cat, &bg);
@@ -263,11 +277,15 @@ cost = "none"
     let stashed = Command::new("git").args(["show", "--name-only", "--format=", "stash@{0}^3"]).current_dir(&repo).output().unwrap();
     let stashed = String::from_utf8_lossy(&stashed.stdout);
     assert!(stashed.contains("newmod/lib.rs") && !stashed.contains("newmod/out"), "source stashed, build output not: {}", stashed);
+    assert!(clean::empty_graveyard() > 0, "its build output was moved aside");
 
     git(&repo, &["worktree", "lock", "--reason", "test", &wt2.to_string_lossy()]);
     let res = clean::clean(&[worktree(&wt2)], &cat, &bg);
     assert_eq!(res.results[0].status, "failed", "{:?}", res.results[0]);
     assert!(wt2.join("node_modules/pkg3/package.json").exists(), "ignored folders went back after git refused");
+    for back in ["node_modules/pkg3/lib/deep/er/f0.js", "gomod/golang.org/x/text@v0.14.0/text.go", "gomod/golang.org/x/build/out.o"] {
+        assert!(wt2.join(back).is_file(), "{} did not go back after git refused", back);
+    }
     assert!(wt2.join("index.js").exists());
     assert!(delete::pending().is_empty());
     let staged = std::fs::read_dir(delete::graveyard()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(".staging")).count();

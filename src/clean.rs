@@ -1176,11 +1176,11 @@ fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes:
     if has("locked") {
         let _ = git_out(&repo, &["worktree", "unlock", &registered]);
     }
-    // 4. Move ignored folders (node_modules, target, DerivedData) aside first, so git only
-    // deletes the checked-in files one by one; if git refuses, they go back.
-    let staged = stage_ignored(wt, ignored.as_deref());
-    // 5. Remove. What is left is committed, stashed, ignored or known build output, so
-    // --force only skips git's refusal over untracked build folders.
+    // 4. Move ignored folders (node_modules, DerivedData) and build output aside first, so git
+    // only deletes the checked-in files one by one; if git refuses, they go back.
+    let staged = stage_ignored(wt, ignored.as_deref(), &artifacts);
+    // 5. Remove. What is left is committed, stashed, ignored or build output that could not
+    // move, so --force only skips git's refusal over untracked build folders.
     // A bisect, rebase or merge paused since the clean began: nothing was removed yet.
     if let Err(e) = operation_check(wt, mode) {
         return match staged.map(|s| s.undo()) {
@@ -1207,24 +1207,35 @@ fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes:
             let mut errors = vec![];
             let background = finish_burial(Some(grave), opts.background_delete, &mut errors);
             if let Some(e) = errors.pop() {
-                notes.push(format!("removed the worktree; erasing its ignored folders failed: {}", e));
+                notes.push(format!("removed the worktree; erasing the folders moved aside failed: {}", e));
             }
             Ok(background)
         }
         Err(e) => {
-            notes.push(format!("removed the worktree; its ignored folders wait in the graveyard staging area ({})", e));
+            notes.push(format!("removed the worktree; the folders moved aside wait in the graveyard staging area ({})", e));
             Ok(false)
         }
     }
 }
 
-/// Moves a worktree's ignored folders into a staging area on the same volume, so removing the
-/// worktree leaves git only the checked-in files. Only real folders inside the worktree (no
-/// symlink on the way, same volume) move; a folder that cannot move stays for git to delete.
-fn stage_ignored(wt: &Path, listing: Option<&[u8]>) -> Option<crate::delete::Staging> {
+/// What step 4 moves aside: the folders git ignores and the worktree's build output. The two
+/// overlap. Sorted, a folder comes before what is inside it, so it moves first and takes that
+/// along (the later move then fails harmlessly): a killed clean leaves nothing split apart.
+fn folders_to_stage(wt: &Path, listing: Option<&[u8]>, artifacts: &[PathBuf]) -> Vec<PathBuf> {
+    let mut dirs = listing.map_or_else(Vec::new, |l| git::ignored_dirs_in(wt, l));
+    dirs.extend_from_slice(artifacts);
+    dirs.sort();
+    dirs
+}
+
+/// Moves a worktree's ignored folders and build output into a staging area on the same volume,
+/// so removing the worktree leaves git only the checked-in files: it gives up on read-only
+/// folders, such as Go modules. Only real folders inside the worktree (no symlink on the way,
+/// same volume) move; a folder that cannot move stays for git to delete.
+fn stage_ignored(wt: &Path, listing: Option<&[u8]>, artifacts: &[PathBuf]) -> Option<crate::delete::Staging> {
     let dev = |p: &Path| std::fs::symlink_metadata(p).ok().map(|m| crate::fsutil::dev(&m));
     let wt_dev = dev(wt)?;
-    let dirs: Vec<PathBuf> = git::ignored_dirs_in(wt, listing?)
+    let dirs: Vec<PathBuf> = folders_to_stage(wt, listing, artifacts)
         .into_iter()
         .filter(|d| {
             let Ok(rel) = d.strip_prefix(wt) else { return false };
@@ -1767,6 +1778,16 @@ fn snapshot_hint_for(listing: &str) -> Option<String> {
             crate::util::plural(n as u64, "local Time Machine snapshot")
         )
     })
+}
+
+#[cfg(test)]
+#[test]
+fn a_folder_is_staged_before_what_is_inside_it() {
+    let wt = Path::new("/wt");
+    let artifacts = [wt.join("a"), wt.join("c")];
+    let order = folders_to_stage(wt, Some(b"a/b/\0c/\0d.log\0".as_slice()), &artifacts);
+    assert_eq!(order, ["a", "a/b", "c", "c"].map(|d| wt.join(d)));
+    assert_eq!(folders_to_stage(wt, None, &artifacts), artifacts);
 }
 
 #[cfg(test)]
