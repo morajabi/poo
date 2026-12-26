@@ -612,8 +612,10 @@ mod tests {
             "lint": {"PostToolUse": [{"matcher": "run_command", "hooks": [{"command": "./lint.sh"}]}]}
         });
         assert!(!ag_has_ours(&v, "Stop"));
-        ag_add_ours(&mut v, "Stop", "\"/opt/poo\" hook agent-done --agent antigravity".into()).unwrap();
-        ag_add_ours(&mut v, "Stop", "\"/opt/poo\" hook agent-done --agent antigravity".into()).unwrap();
+        let exe = if cfg!(windows) { r"C:\Program Files\poo\poo.exe" } else { "/opt/Local Tools/poo" };
+        let installed = format!("\"{exe}\" hook agent-done --agent antigravity");
+        ag_add_ours(&mut v, "Stop", installed.clone()).unwrap();
+        ag_add_ours(&mut v, "Stop", installed).unwrap();
         assert!(ag_has_ours(&v, "Stop"));
         assert_eq!(v["poo"]["Stop"].as_array().unwrap().len(), 1, "installing twice keeps one handler");
         // Switched off in Antigravity: not installed as far as status goes.
