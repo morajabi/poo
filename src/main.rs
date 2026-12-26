@@ -158,11 +158,11 @@ enum Cmd {
         #[arg(long)]
         trash: bool,
         /// Also clean things in use: used in the last hour, a checkout with an agent or editor
-        /// open, worktrees with uncommitted work (stashed first), check-first items.
+        /// open, worktrees with uncommitted work that can be stashed, check-first items.
         #[arg(long = "include-in-use", alias = "force")]
         force: bool,
         /// Also protected things: running builds, data, kept projects, system paths, detached
-        /// commits (saved to a poo/ branch first). Asks you to type "dangerous".
+        /// commits. Review each item's safeguards first. Asks you to type "dangerous".
         #[arg(long = "dangerously-include-protected", alias = "danger")]
         danger: bool,
         /// Highest status to clean: junk, unused, idle or in-use (the default, which
@@ -1441,10 +1441,11 @@ fn real_main(cli: Cli) -> R {
             let r = ops::report(&ctx, false, scan_opts(&out, false))?;
             clear_progress(&out);
             let item = ops::find_item(&r, &id).ok_or_else(|| CliError::new("not_found", 3, format!("no item `{}`", id)).hint("ids come from `poo ls`; try `poo rules explain <path>` for paths poo did not list"))?;
+            let rule = ctx.cat.rule(&item.rule);
             if out.json {
-                emit(&out, &json!({"item": item, "rule": ctx.cat.rule(&item.rule).map(|r| json!({"id": r.id, "description": r.description, "recommend": r.recommend}))}));
+                emit(&out, &ops::inspect(item, rule));
             } else {
-                render::item_detail(item, ctx.cat.rule(&item.rule));
+                render::item_detail(&ops::reviewed_item(item, rule), rule);
             }
         }
         Cmd::Plan { plan, free, f, force, danger } => {
@@ -2374,8 +2375,12 @@ fn schedule_summary(ctx: &mut Ctx, s: &poo::config::Schedule) -> String {
     match poo::mcp::schedule_preview(ctx, s) {
         Ok(v) => {
             let w = &v["would_clean_now"];
+            if let Some(reason) = w["reason"].as_str() {
+                return format!("schedule `{}` runs plan `{}` {}. It would skip this run ({}).", s.id, s.plan, when, reason);
+            }
             let names: Vec<&str> = w["items"].as_array().map(|a| a.iter().take(8).filter_map(|i| i["name"].as_str()).collect()).unwrap_or_default();
-            format!("schedule `{}` runs plan `{}` {}; right now it would clean {} in {} ({}). Scheduled runs skip items with risks", s.id, s.plan, when, bytes(w["bytes"].as_u64().unwrap_or(0)), plural(w["count"].as_u64().unwrap_or(0), "item"), names.join(", "))
+            let listed = if names.is_empty() { String::new() } else { format!(" ({})", names.join(", ")) };
+            format!("schedule `{}` runs plan `{}` {}. Right now it would clean {} in {}{}. Scheduled runs skip items with risks", s.id, s.plan, when, bytes(w["bytes"].as_u64().unwrap_or(0)), plural(w["count"].as_u64().unwrap_or(0), "item"), listed)
         }
         Err(_) => format!("schedule `{}` runs plan `{}` {}", s.id, s.plan, when),
     }
@@ -2561,7 +2566,7 @@ fn backups_cmd(ctx: &Ctx, out: &Out, cmd: BackupsCmd) -> R {
             if out.json {
                 emit(out, &json!({"backups": list, "total_bytes": total, "dir": backup::dir(), "budget_bytes": ctx.cfg.backup.max_backup_bytes, "auto_prune_days": ctx.cfg.backup.auto_prune_days}));
             } else if list.is_empty() {
-                println!("No backups. poo saves ignored config files and data, stashes and rescue branches here before removing worktrees.");
+                println!("No backups. Depending on your settings, poo can save ignored files, stashes and rescue branches before removing linked worktrees.");
             } else {
                 render::backups(&list, total, &ctx.cfg.backup);
             }

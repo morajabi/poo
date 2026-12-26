@@ -760,28 +760,15 @@ pub fn busy_message() -> String {
     Busy { holder: holder().unwrap_or_default(), waited: 0, cancelled: false }.message()
 }
 
-/// Runs one schedule now. `dry_run` previews without deleting.
-pub fn run(ctx: &Ctx, s: &Schedule, dry_run: bool) -> Result<RunRecord> {
-    let dry_run = dry_run || crate::clean::read_only();
-    let disk = crate::fsutil::disk_info(&crate::util::home());
-    if let Some(b) = &s.when_free_below {
-        let threshold = parse_amount(b, disk.total)?;
-        if disk.free >= threshold {
-            return Ok(RunRecord {
-                at: now(),
-                status: "not-needed".into(),
-                free_after: disk.free,
-                message: format!("{} free, above {}", bytes(disk.free), b),
-                ..Default::default()
-            });
-        }
-    }
-    // Not needed is decided without the lock; a busy lock is retried on the next tick.
-    let Some(_lock) = RunLock::try_acquire(&format!("schedule:{}", s.id)) else {
-        return Ok(RunRecord { at: now(), status: "busy".into(), free_after: disk.free, message: busy_message(), ..Default::default() });
-    };
-    // Always rescan (from the journal when possible): never act on an old picture of the disk.
-    let report = crate::scan::scan_auto_saved(&ctx.cfg, &ctx.cat, &ScanOptions::default())?;
+/// Decide before taking the run lock or scanning, including in an approval preview.
+pub(crate) fn not_needed(s: &Schedule, disk: &crate::model::DiskInfo) -> Result<Option<String>> {
+    let Some(b) = &s.when_free_below else { return Ok(None) };
+    Ok((disk.free >= parse_amount(b, disk.total)?).then(|| format!("{} free, at or above {}", bytes(disk.free), b)))
+}
+
+/// Both approval previews and runs apply the same limits and low-disk escalation.
+pub(crate) fn selection(ctx: &Ctx, s: &Schedule, report: &crate::model::Report) -> Result<(crate::plan::PlanResult, Tier, bool)> {
+    let disk = &report.disk;
     let target = match &s.target_free {
         Some(t) => Some(parse_amount(t, disk.total)?.saturating_sub(report.disk.free)),
         None => None,
@@ -797,19 +784,17 @@ pub fn run(ctx: &Ctx, s: &Schedule, dry_run: bool) -> Result<RunRecord> {
     // says: what nothing is using goes first, and items in use stay.
     let mut cap = ctx.cfg.safety.auto_tier();
     let adm = |t: Tier| crate::plan::Admission { mode: RiskLevel::Standard, max_tier: Some(t), ..Default::default() };
-    let mut plan = crate::ops::make_plan(ctx, &report, &s.plan, target, &filter, adm(cap))?;
+    let mut plan = crate::ops::make_plan(ctx, report, &s.plan, target, &filter, adm(cap))?;
     // Unless that is not enough: a guard still below its trigger after cleaning everything up
     // to the cap is a disk about to fill, and builds failing for lack of space cost more than
     // rebuilding caches. Then the plan goes on, least regret first, as far as it allows.
-    let mut escalated = false;
     if let (Some(below), true) = (&s.when_free_below, cap.rank() < Tier::Warm.rank()) {
         let threshold = parse_amount(below, disk.total)?;
-        if report.disk.free + plan.bytes < threshold {
-            let wider = crate::ops::make_plan(ctx, &report, &s.plan, target, &filter, adm(Tier::Warm))?;
+        if disk.free.saturating_add(plan.bytes) < threshold {
+            let wider = crate::ops::make_plan(ctx, report, &s.plan, target, &filter, adm(Tier::Warm))?;
             if wider.bytes > plan.bytes {
                 plan = wider;
                 cap = Tier::Warm;
-                escalated = true;
             }
         }
     }
@@ -817,13 +802,39 @@ pub fn run(ctx: &Ctx, s: &Schedule, dry_run: bool) -> Result<RunRecord> {
         let cap = parse_amount(m, disk.total)?;
         let mut sum = 0;
         plan.items.retain(|i| {
-            if sum + i.total_bytes > cap {
+            if i.total_bytes > cap - sum {
                 return false;
             }
             sum += i.total_bytes;
             true
         });
+        plan.bytes = sum;
+        plan.count = plan.items.len();
     }
+    let escalated = plan.items.iter().any(|i| i.tier.rank() > ctx.cfg.safety.auto_tier().rank());
+    Ok((plan, cap, escalated))
+}
+
+/// Runs one schedule now. `dry_run` previews without deleting.
+pub fn run(ctx: &Ctx, s: &Schedule, dry_run: bool) -> Result<RunRecord> {
+    let dry_run = dry_run || crate::clean::read_only();
+    let disk = crate::fsutil::disk_info(&crate::util::home());
+    if let Some(message) = not_needed(s, &disk)? {
+        return Ok(RunRecord {
+            at: now(),
+            status: "not-needed".into(),
+            free_after: disk.free,
+            message,
+            ..Default::default()
+        });
+    }
+    // Not needed is decided without the lock; a busy lock is retried on the next tick.
+    let Some(_lock) = RunLock::try_acquire(&format!("schedule:{}", s.id)) else {
+        return Ok(RunRecord { at: now(), status: "busy".into(), free_after: disk.free, message: busy_message(), ..Default::default() });
+    };
+    // Always rescan (from the journal when possible): never act on an old picture of the disk.
+    let report = crate::scan::scan_auto_saved(&ctx.cfg, &ctx.cat, &ScanOptions::default())?;
+    let (plan, cap, escalated) = selection(ctx, s, &report)?;
     let mut opts = CleanOptions::from_config(&ctx.cfg, RiskLevel::Standard, dry_run, &format!("schedule:{}", s.id));
     opts.max_tier = Some(cap);
     // systemd closes a oneshot service's control group on exit. Finish erasing

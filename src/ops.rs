@@ -251,14 +251,43 @@ pub fn compact(i: &Item) -> Value {
     })
 }
 
-/// An orphan is deleted as a folder. Even an old report must not suggest
-/// that removing it goes through Git or leaves its branch recoverable.
+fn orphan_folder(i: &Item, rule: Option<&catalog::Rule>) -> bool {
+    i.action.kind == ActionKind::Delete && (rule.is_some_and(|r| r.provider.as_deref() == Some("git-worktrees"))
+        || i.meta.get("orphan_root").and_then(Value::as_str) == Some(&i.path))
+}
+
+/// Older reports copied the linked worktree's rebuild command and safeguards
+/// onto an orphan. Don't offer those promises when reviewing a cached item.
+pub fn reviewed_item<'a>(i: &'a Item, rule: Option<&catalog::Rule>) -> std::borrow::Cow<'a, Item> {
+    if orphan_folder(i, rule) && (i.rebuild.is_some() || i.cost != Cost::Data) {
+        let mut folder = i.clone();
+        folder.cost = Cost::Data;
+        folder.rebuild = None;
+        folder.recommend = Some(scan::ORPHAN_TIP.into());
+        folder.safeguards = vec!["Scan again before deleting this folder. Git cannot restore it.".into()];
+        return std::borrow::Cow::Owned(folder);
+    }
+    std::borrow::Cow::Borrowed(i)
+}
+
+/// Explain the action on this item. A single rule can describe both linked
+/// worktrees and orphaned folders, which have different recovery options.
 pub(crate) fn item_advice<'a>(i: &'a Item, rule: Option<&'a catalog::Rule>) -> (Option<&'a str>, Option<&'a str>) {
-    if i.action.kind == ActionKind::Delete && rule.is_some_and(|r| r.provider.as_deref() == Some("git-worktrees")) {
-        return (None, Some(scan::ORPHAN_TIP));
+    if orphan_folder(i, rule) {
+        return (Some("This worktree's repository is missing. Removing the folder also removes any uncommitted work."), Some(scan::ORPHAN_TIP));
     }
     let about = rule.map(|r| r.description.as_str()).filter(|s| !s.is_empty());
     (about, i.recommend.as_deref().or_else(|| rule?.recommend.as_deref()))
+}
+
+/// The same item-specific rule details for `show --json` and MCP `inspect`.
+pub fn inspect(i: &Item, rule: Option<&catalog::Rule>) -> Value {
+    let item = reviewed_item(i, rule);
+    let (about, tip) = item_advice(&item, rule);
+    json!({"item": item, "rule": rule.map(|r| json!({
+        "id": r.id, "name": r.name, "description": about.unwrap_or_default(),
+        "recommend": tip, "rebuild": item.rebuild, "source": r.source,
+    }))})
 }
 
 pub fn list<'a>(r: &'a Report, f: &Filter, sort: &str, limit: usize) -> Vec<&'a Item> {

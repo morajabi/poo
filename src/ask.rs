@@ -18,13 +18,21 @@ pub struct Brief {
     pub cwd: String,
 }
 
-const RULES: &str = "Ground rules: don't delete or move anything yourself. Inspect with read-only commands (git status, git log, git branch -vv, gh pr list --head <branch>, ls, du). If cleaning is right, tell me what and why, then use `poo clean <id> --dry-run` and only after I agree `poo clean <id>`; poo re-checks every item and backs up what removal would lose. If the poo skill isn't loaded, run `poo --skill` first.";
+const RULES: &str = "Don't delete or move anything yourself. Inspect with read-only commands (git status, git log, git branch -vv, gh pr list --head <branch>, ls, du). If cleaning is right, check each item's safeguards with `poo show <id>` and tell me what I could lose. Run `poo clean <id> --dry-run` and only after I agree `poo clean <id>`. If the poo skill isn't loaded, run `poo --skill` first.";
 
 fn item_facts(i: &Item, cat: &Catalog) -> String {
     let rule = cat.rule(&i.rule);
+    let i = crate::ops::reviewed_item(i, rule);
+    let (about, tip) = crate::ops::item_advice(&i, rule);
     let mut s = String::new();
     s.push_str(&format!("- Path: {}\n", i.path));
-    s.push_str(&format!("- What poo thinks it is: {} (rule `{}`){}\n", rule.map(|r| r.name.as_str()).unwrap_or(&i.group), i.rule, rule.map(|r| format!(": {}", r.description)).unwrap_or_default()));
+    s.push_str(&format!("- {} (rule `{}`)\n", i.name, i.rule));
+    if let Some(about) = about {
+        s.push_str(&format!("- {about}\n"));
+    }
+    if let Some(tip) = tip.filter(|tip| !i.safeguards.iter().any(|g| g.contains(*tip))) {
+        s.push_str(&format!("- {tip}\n"));
+    }
     s.push_str(&format!("- Size: {}{} in {} files\n", bytes(i.bytes), if i.total_bytes > i.bytes { format!(" ({} with build output inside)", bytes(i.total_bytes)) } else { String::new() }, i.files));
     s.push_str(&format!("- Status: {} ({})\n", i.tier.label(), i.tier.describe()));
     if let Some(t) = i.last_used {

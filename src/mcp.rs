@@ -11,8 +11,8 @@ use std::io::{BufRead, Write};
 
 const INSTRUCTIONS: &str = "poo inspects and safely frees disk space on a developer machine. \
 Start with `overview`. Use `list_items` and `inspect` to dig in, `plan` to preview a cleanup, and \
-`clean` to run it (dry run by default). Never delete files with shell commands; poo re-checks every \
-item and refuses uncommitted worktrees and running builds. Items above the configured autonomy tier \
+`clean` to run it (dry run by default). Never delete files with shell commands. Review each item's \
+risks and safeguards. Orphaned worktrees can hold the only copy of someone's work. Items above the configured autonomy tier \
 need `approved_by_user: true`, which you may only pass after the user approved those exact items. \
 To configure poo for the user, call `setup_brief` and follow it.";
 
@@ -50,7 +50,7 @@ fn tools() -> Value {
             "project": filter_props["project"], "min_size": filter_props["min_size"], "query": filter_props["query"],
             "dry_run": {"type": "boolean", "default": true},
             "approved_by_user": {"type": "boolean", "default": false, "description": "Only after the user explicitly approved these items"},
-            "mode": {"type": "string", "enum": ["safe", "in-use", "dangerous"], "default": "safe", "description": "in-use: also things in use (recent, agent open, uncommitted work which poo stashes first, check-first items). dangerous: also protected things (running builds, data, system paths, detached commits). Both need approved_by_user and the user's explicit OK for that mode."}
+            "mode": {"type": "string", "enum": ["safe", "in-use", "dangerous"], "default": "safe", "description": "in-use: also things in use (recent, agent open, uncommitted work that can be stashed, check-first items). dangerous: also protected things (running builds, data, system paths, detached commits). Check each item's safeguards with inspect. Both need approved_by_user and the user's explicit OK for that mode."}
          }}},
         {"name": "projects", "description": "Projects and worktrees with size, activity status and policy; plus repos grouped with their worktrees.",
          "inputSchema": {"type": "object", "properties": {}}},
@@ -174,8 +174,8 @@ fn size_arg(a: &Value, k: &str) -> Result<Option<u64>> {
 }
 
 /// Items for agents: the `ops::compact` fields minus nulls, `false` and empty lists, and a
-/// rule's `recommend` only on its first item (it is the same text for every item of a
-/// rule; `inspect` always has it). Keeps long lists a fraction of the size.
+/// rule's `recommend` only once per distinct tip. Orphans and linked worktrees
+/// share a rule but have different advice.
 fn lean<'a>(items: impl IntoIterator<Item = &'a crate::model::Item>) -> Vec<Value> {
     let mut told = std::collections::HashSet::new();
     items
@@ -184,7 +184,7 @@ fn lean<'a>(items: impl IntoIterator<Item = &'a crate::model::Item>) -> Vec<Valu
             let mut v = ops::compact(i);
             if let Some(o) = v.as_object_mut() {
                 o.retain(|_, x| !(x.is_null() || x == &json!(false) || x.as_array().is_some_and(|a| a.is_empty())));
-                if !told.insert(i.rule.clone()) {
+                if !told.insert((&i.rule, &i.recommend)) {
                     o.remove("recommend");
                 }
             }
@@ -228,7 +228,7 @@ fn approval_summary(ctx: &Ctx, v: &mut Value, items: &[crate::model::Item]) {
     }
     v["needs_approval"] = json!({
         "count": needs.len(),
-        "bytes": needs.iter().map(|i| i.bytes).sum::<u64>(),
+        "bytes": crate::plan::freed_total(&needs),
         "ids": needs.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
         "why": format!("above the autonomy tier `{}`; show them to the user and pass approved_by_user: true only after they agree", limit.as_str()),
     });
@@ -304,8 +304,7 @@ fn call_tool(ctx: &mut Ctx, name: &str, a: &Value) -> Result<Value> {
             let r = ops::report(ctx, false, ScanOptions::default())?;
             let key = s(a, "id").ok_or_else(|| anyhow!("id is required"))?;
             let item = ops::find_item(&r, &key).ok_or_else(|| anyhow!("no item `{}`", key))?;
-            let rule = ctx.cat.rule(&item.rule);
-            Ok(json!({"item": item, "rule": rule.map(|r| json!({"id": r.id, "name": r.name, "description": r.description, "recommend": r.recommend, "rebuild": r.rebuild, "source": r.source}))}))
+            Ok(ops::inspect(item, ctx.cat.rule(&item.rule)))
         }
         "plan" => {
             let r = ops::report(ctx, false, ScanOptions::default())?;
@@ -621,7 +620,8 @@ fn schedules_tool(ctx: &mut Ctx, a: &Value) -> Result<Value> {
                 return Err(anyhow!("no schedule `{}`", id));
             }
             if action == "enable" && !approved {
-                let x = ctx.cfg.schedule.iter().find(|y| y.id == id).cloned().unwrap();
+                let mut x = ctx.cfg.schedule.iter().find(|y| y.id == id).cloned().unwrap();
+                x.enabled = true;
                 return schedule_preview(ctx, &x);
             }
             let mut cfg = ctx.cfg.clone();
@@ -648,20 +648,22 @@ fn schedules_tool(ctx: &mut Ctx, a: &Value) -> Result<Value> {
 
 /// What a schedule would clean if it ran now, for the user to approve before it is saved.
 pub fn schedule_preview(ctx: &mut Ctx, x: &crate::config::Schedule) -> Result<Value> {
-    let r = ops::report(ctx, false, ScanOptions::default())?;
-    let filter = Filter {
-        buckets: x.buckets.clone(),
-        exclude_buckets: x.exclude_buckets.clone(),
-        tags: x.tags.clone(),
-        exclude_tags: x.exclude_tags.clone(),
-        ..Default::default()
+    let disk = crate::fsutil::disk_info(&crate::util::home());
+    let (preview, summary) = if let Some(reason) = crate::schedule::not_needed(x, &disk)? {
+        (json!({"plan": x.plan, "bytes": 0, "count": 0, "items": [], "reason": reason}), reason)
+    } else {
+        let mut r = ops::report(ctx, false, ScanOptions::default())?;
+        // The cached report can predate a change in free space.
+        r.disk = disk;
+        let (p, _, _) = crate::schedule::selection(ctx, x, &r)?;
+        let summary = format!("{} in {}", crate::util::bytes(p.bytes), crate::util::plural(p.count as u64, "item"));
+        (json!({"plan": p.plan, "bytes": p.bytes, "count": p.count, "items": lean(p.items.iter().take(15))}), summary)
     };
-    let p = ops::make_plan(ctx, &r, &x.plan, None, &filter, Admission::default())?;
     Ok(json!({
         "status": "needs_approval",
-        "message": format!("Not saved. Show the user this schedule and what it would clean right now ({} in {}; scheduled runs skip items with risks), then call again with approved_by_user: true after they say yes.", crate::util::bytes(p.bytes), crate::util::plural(p.count as u64, "item")),
+        "message": format!("Not saved. Show the user this schedule and its current preview ({}). Call again with approved_by_user: true only after they say yes.", summary),
         "schedule": x,
-        "would_clean_now": {"plan": p.plan, "bytes": p.bytes, "count": p.count, "items": lean(p.items.iter().take(15))},
+        "would_clean_now": preview,
     }))
 }
 

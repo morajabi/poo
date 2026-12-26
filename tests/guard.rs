@@ -68,8 +68,15 @@ cost = "rebuild"
         ..poo::schedule::presets().into_iter().find(|p| p.0 == "guard").unwrap().2
     };
     let run = |s: &Schedule| {
-        let ctx = poo::ops::Ctx::load().unwrap();
-        poo::schedule::run(&ctx, s, true).unwrap()
+        let mut ctx = poo::ops::Ctx::load().unwrap();
+        let rec = poo::schedule::run(&ctx, s, true).unwrap();
+        let preview = poo::mcp::schedule_preview(&mut ctx, s).unwrap();
+        let selected = &preview["would_clean_now"];
+        assert_eq!(selected["count"], rec.cleaned, "{preview}");
+        assert_eq!(selected["bytes"], rec.freed_bytes, "{preview}");
+        assert_eq!(selected["items"].as_array().unwrap().len(), rec.cleaned, "{preview}");
+        assert_eq!(selected["reason"].is_string(), rec.status == "not-needed", "{preview}");
+        rec
     };
 
     // The default cap: the cold cache goes, the one in use stays.
@@ -83,6 +90,15 @@ cost = "rebuild"
     // on to items in use, least regret first, rather than letting the disk fill.
     let rec = run(&guard(Some("100%")));
     assert_eq!(rec.cleaned, 2, "{:?}", rec);
+
+    // Both the approval and the run honor the trigger, target and maximum.
+    assert_eq!(run(&guard(Some("0%"))).status, "not-needed");
+    assert_eq!(run(&Schedule { target_free: Some("0%".into()), ..guard(None) }).cleaned, 0);
+    for (max, expected) in [("1M", 0), ("3M", 1)] {
+        let rec = run(&Schedule { max_bytes: Some(max.into()), ..guard(Some("100%")) });
+        assert_eq!(rec.cleaned, expected, "{rec:?}");
+        assert!(!rec.message.contains("also cleaned items in use"), "{rec:?}");
+    }
 
     // Junk only: nothing here is junk, and the emergency pass is still there when needed.
     config("[safety]\nauto_max_tier = \"junk\"\n");

@@ -1,9 +1,27 @@
 //! `poo mcp` over a real stdio session: the handshake, the tool list agents see, and
-//! calls that need no scan. Runs against an empty home.
+//! tools and previews. Each session runs against a disposable home.
 
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
+
+fn sandbox(case: &str) -> std::path::PathBuf {
+    let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let home = std::env::temp_dir().join(format!("poo-mcp-{case}-{}-{nonce}", std::process::id()));
+    std::fs::create_dir(&home).unwrap();
+    home.canonicalize().unwrap()
+}
+
+fn poo(home: &std::path::Path) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_poo"));
+    cmd.env("HOME", home)
+        .env("POO_HOME", home.join(".poo"))
+        .env("POO_ISOLATED", "1")
+        .env("POO_CLEAN_ONLY_UNDER", home)
+        .env("POO_NO_TELEMETRY", "1")
+        .env("POO_NO_UPDATE_CHECK", "1");
+    cmd
+}
 
 struct Session {
     child: std::process::Child,
@@ -12,14 +30,9 @@ struct Session {
 }
 
 impl Session {
-    fn start() -> Session {
-        let home = std::env::temp_dir().join(format!("poo-mcp-test-{}", std::process::id()));
-        std::fs::create_dir_all(&home).unwrap();
-        let mut child = Command::new(env!("CARGO_BIN_EXE_poo"))
+    fn start(home: &std::path::Path) -> Session {
+        let mut child = poo(home)
             .arg("mcp")
-            .env("HOME", &home)
-            .env("POO_HOME", home.join(".poo"))
-            .env("POO_NO_UPDATE_CHECK", "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -58,7 +71,8 @@ impl Drop for Session {
 
 #[test]
 fn handshake_tools_and_cheap_calls() {
-    let mut s = Session::start();
+    let home = sandbox("test");
+    let mut s = Session::start(&home);
     let init = s.send("initialize", json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}}));
     assert_eq!(init["result"]["serverInfo"]["name"], "poo");
     assert!(init["result"]["instructions"].as_str().unwrap().contains("overview"));
@@ -99,4 +113,79 @@ fn handshake_tools_and_cheap_calls() {
     assert!(r["structuredContent"]["error"]["message"].as_str().unwrap().contains("absolute"), "{r}");
 
     assert_eq!(s.send("ping", json!({}))["result"], json!({}));
+    drop(s);
+    std::fs::remove_dir_all(&home).unwrap();
+}
+
+#[test]
+fn enabling_a_schedule_previews_the_proposed_state_without_saving_it() {
+    let home = sandbox("enable");
+    let config = home.join(".poo/config/config.toml");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    let before = "[[schedule]]\nid='daily'\nplan='quick'\nevery='1d'\nenabled=false\nwhen_free_below='0%'\n";
+    std::fs::write(&config, before).unwrap();
+    let mut s = Session::start(&home);
+    let response = s.call("schedules", json!({"action": "enable", "id": "daily"}));
+    let preview = &response["structuredContent"];
+    assert_eq!(preview["status"], "needs_approval", "{response}");
+    assert_eq!(preview["schedule"]["enabled"], true);
+    assert_eq!(preview["would_clean_now"]["count"], 0);
+    assert!(preview["would_clean_now"]["reason"].is_string());
+    assert_eq!(std::fs::read_to_string(config).unwrap(), before);
+    drop(s);
+    std::fs::remove_dir_all(&home).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn orphan_advice_and_approval_cover_the_whole_folder() {
+    let home = sandbox("orphan");
+    let root = home.join("dev");
+    let orphan = root.join("orphan");
+    let target = orphan.join("target");
+    std::fs::create_dir_all(target.join("debug")).unwrap();
+    std::fs::write(orphan.join(".git"), "gitdir: /nowhere/.git/worktrees/orphan\n").unwrap();
+    std::fs::write(orphan.join("Cargo.toml"), "[package]\n").unwrap();
+    std::fs::write(target.join("debug/app"), vec![1u8; 2_000_000]).unwrap();
+    let cli = |args: &[&str]| -> Value {
+        let out = poo(&home).args(args).arg("--json").output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    cli(&["scan", "--root", root.to_str().unwrap()]);
+    let list = cli(&["ls"]);
+    let item = |path: &std::path::Path| list["items"].as_array().unwrap().iter().find(|i| i["path"].as_str() == path.to_str()).unwrap();
+    let folder = item(&orphan);
+    let id = folder["id"].as_str().unwrap();
+    let output = item(&target);
+    assert!(folder["total_bytes"].as_u64().unwrap() > folder["bytes"].as_u64().unwrap());
+    let mut s = Session::start(&home);
+    let inspect = s.call("inspect", json!({"id": id}));
+    let show = cli(&["show", id]);
+    assert_eq!(inspect["structuredContent"], show);
+    assert!(show["rule"]["rebuild"].is_null());
+    for detail in [show, cli(&["prompt", id])] {
+        let text = detail.to_string();
+        assert!(text.contains("only copy"), "{text}");
+        assert!(!text.contains("git worktree remove") && !text.contains("git worktree add") && !text.contains("backs up what removal would lose"), "{text}");
+    }
+
+    // Older reports copied the worktree rule onto the orphan.
+    let mut stale: poo::model::Item = serde_json::from_value(folder.clone()).unwrap();
+    stale.rebuild = Some("git worktree add".into());
+    stale.safeguards = vec!["Its branch stays".into()];
+    let reviewed = poo::ops::inspect(&stale, None);
+    assert!(reviewed["item"]["rebuild"].is_null());
+    assert!(reviewed["item"]["safeguards"][0].as_str().unwrap().contains("Scan again"));
+
+    // The parent contains the build whether or not the child id was selected.
+    for ids in [json!([id]), json!([id, output["id"]])] {
+        let response = s.call("clean", json!({"ids": ids, "dry_run": true, "mode": "in-use"}));
+        let preview = &response["structuredContent"];
+        assert_eq!(preview["needs_approval"]["bytes"], folder["total_bytes"], "{response}");
+        assert_eq!(preview["freed_bytes"], folder["total_bytes"], "{response}");
+    }
+    assert!(target.join("debug/app").is_file());
+    drop(s);
+    std::fs::remove_dir_all(&home).unwrap();
 }
