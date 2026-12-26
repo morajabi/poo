@@ -294,7 +294,7 @@ enum Cmd {
         #[arg(long, hide = true)]
         background: bool,
     },
-    /// Routine cleanups that run on their own (launchd).
+    /// Routine cleanups that run on their own (launchd or systemd user timer).
     Schedule {
         #[command(subcommand)]
         cmd: Option<ScheduleCmd>,
@@ -769,12 +769,12 @@ enum ScheduleCmd {
     },
     /// List presets.
     Presets,
-    /// Called by launchd every 15 minutes.
+    /// Called by the scheduler every 15 minutes.
     #[command(hide = true)]
     Tick,
-    /// Reinstall the launchd agent.
+    /// Reinstall the launchd agent or systemd user timer.
     Install,
-    /// Remove the launchd agent (schedules stay in config).
+    /// Remove the launchd agent or systemd user timer (schedules stay in config).
     Uninstall,
     /// Recent scheduler activity.
     Log {
@@ -2115,6 +2115,8 @@ fn real_main(cli: Cli) -> R {
         }
         Cmd::Doctor => {
             let (roots, detected) = ctx.cfg.effective_roots();
+            let state = poo::schedule::load_state();
+            let agent = poo::schedule::agent_status(&state);
             let st = poo::agent::status();
             let tools: std::collections::BTreeMap<String, bool> = ["git", "xcrun", "docker", "brew", "claude", "codex", "agy"]
                 .iter()
@@ -2132,13 +2134,15 @@ fn real_main(cli: Cli) -> R {
                 "staging_leftovers": poo::delete::staging_leftovers(),
                 "tools": tools,
                 "integrations": st,
+                "agent_installed": agent.installed, "agent_loaded": agent.loaded,
+                "agent_stopped": agent.problem, "last_tick": state.last_tick, "agent_needs_attention": agent.needs_attention(&ctx.cfg),
                 "managed_by": poo::update::manager(),
                 "release_build": poo::update::is_release_build(),
             });
             if out.json {
                 emit(&out, &v);
             } else {
-                print_doctor(&ctx, &roots, detected, &st);
+                print_doctor(&ctx, &roots, detected, &st, &agent);
             }
         }
         Cmd::Hint { path, checkout, registry, owner, by, session, kind, rebuild, cost, pid, process, expires, idle_hours, keep_until, keep, task, status, pr, outputs, keep_paths } => {
@@ -2206,7 +2210,7 @@ fn real_main(cli: Cli) -> R {
 }
 
 /// `poo doctor` for people: one line per check, with what to do when it fails.
-fn print_doctor(ctx: &Ctx, roots: &[std::path::PathBuf], detected: bool, integrations: &[poo::agent::Target]) {
+fn print_doctor(ctx: &Ctx, roots: &[std::path::PathBuf], detected: bool, integrations: &[poo::agent::Target], agent: &poo::schedule::AgentStatus) {
     let st = render::Style::new();
     let line = |ok: Option<bool>, what: String, hint: Option<String>| {
         let mark = match ok {
@@ -2339,18 +2343,21 @@ fn print_doctor(ctx: &Ctx, roots: &[std::path::PathBuf], detected: bool, integra
         line(Some(ok), format!("{}: {}", t.name, text), (!ok).then(|| format!("run `poo integration install {}`", t.id)));
     }
 
-    // Schedules need the launchd agent.
+    // Check both the scheduler and evidence of a recent tick.
     let enabled = ctx.cfg.schedule.iter().filter(|s| s.enabled).count();
     if enabled == 0 {
         line(None, "no schedules".into(), Some("see `poo schedule presets`".into()));
-    } else if !cfg!(target_os = "macos") {
-        line(None, format!("{} schedule{} on", enabled, if enabled == 1 { "" } else { "s" }), Some(poo::schedule::NO_LAUNCHD.into()));
-    } else if poo::schedule::agent_loaded() {
+    } else if !poo::schedule::can_install() {
+        line(None, format!("{} on", poo::util::plural(enabled as u64, "schedule")), Some(poo::schedule::NO_SCHEDULER.into()));
+    } else if let Some(reason) = agent.problem {
+        let label = if agent.waiting { "scheduler starting" } else { "scheduler needs attention" };
+        line((!agent.waiting).then_some(false), format!("{} on, {} ({})", poo::util::plural(enabled as u64, "schedule"), label, reason), Some(agent.advice().into()));
+    } else if agent.installed {
         line(Some(true), format!("scheduler running for {} schedule{}", enabled, if enabled == 1 { "" } else { "s" }), None);
     } else {
         line(
             Some(false),
-            format!("{} schedule{} on, but the scheduler is not {}", enabled, if enabled == 1 { "" } else { "s" }, if poo::schedule::agent_installed() { "loaded" } else { "installed" }),
+            format!("{} on, but the scheduler is not installed", poo::util::plural(enabled as u64, "schedule")),
             Some("run `poo schedule install`".into()),
         );
     }
@@ -2376,9 +2383,7 @@ fn schedule_summary(ctx: &mut Ctx, s: &poo::config::Schedule) -> String {
 
 fn schedule_cmd(ctx: &mut Ctx, out: &Out, cmd: ScheduleCmd) -> R {
     use poo::schedule as sch;
-    let save_sync = |cfg: &poo::config::Config, what: String| -> R {
-        cfg.save()?;
-        let note = sch::sync_agent(cfg).map_err(|e| CliError::new("schedule", 1, format!("{:#}", e)))?;
+    let report = |what: String, note: Option<String>| -> R {
         if out.json {
             emit(out, &json!({"ok": true, "changed": what, "agent": note}));
         } else {
@@ -2389,9 +2394,15 @@ fn schedule_cmd(ctx: &mut Ctx, out: &Out, cmd: ScheduleCmd) -> R {
         }
         Ok(())
     };
+    let save_sync = |cfg: &poo::config::Config, what| {
+        cfg.save()?;
+        let note = sch::sync_agent(cfg).map_err(|e| CliError::new("schedule", 1, format!("{:#}", e)))?;
+        report(what, note)
+    };
     match cmd {
         ScheduleCmd::Ls => {
             let state = sch::load_state();
+            let agent = sch::agent_status(&state);
             let list: Vec<Value> = ctx
                 .cfg
                 .schedule
@@ -2402,12 +2413,19 @@ fn schedule_cmd(ctx: &mut Ctx, out: &Out, cmd: ScheduleCmd) -> R {
                 })
                 .collect();
             if out.json {
-                emit(out, &json!({"schedules": list, "agent_installed": sch::agent_installed(), "agent_loaded": sch::agent_loaded(), "last_tick": state.last_tick}));
+                emit(out, &json!({"schedules": list, "agent_installed": agent.installed, "agent_loaded": agent.loaded,
+                    "agent_stopped": agent.problem, "last_tick": state.last_tick, "agent_needs_attention": agent.needs_attention(&ctx.cfg)}));
             } else if ctx.cfg.schedule.is_empty() {
                 println!("No schedules. Try `poo schedule add nightly` (see `poo schedule presets`).");
             } else {
-                let agent = if sch::agent_loaded() { "running" } else if sch::agent_installed() { "installed, not loaded" } else { "not installed" };
-                render::schedules(&ctx.cfg.schedule, &state, agent);
+                let status = match agent.problem {
+                    Some(reason) if agent.waiting => format!("starting ({reason}). {}", agent.advice()),
+                    Some(reason) => format!("needs attention ({reason}). {}", agent.advice()),
+                    None if agent.installed => "running".into(),
+                    None if !sch::can_install() => sch::NO_SCHEDULER.into(),
+                    None => "not installed".into(),
+                };
+                render::schedules(&ctx.cfg.schedule, &state, &status);
             }
             Ok(())
         }
@@ -2509,14 +2527,12 @@ fn schedule_cmd(ctx: &mut Ctx, out: &Out, cmd: ScheduleCmd) -> R {
         }
         ScheduleCmd::Install => {
             let p = sch::install_agent()?;
-            save_sync(&ctx.cfg, format!("installed {}", tilde(&p)))
+            let note = cfg!(target_os = "linux").then(|| sch::active_note(&p));
+            report(format!("installed {}", tilde(&p)), note)
         }
         ScheduleCmd::Uninstall => {
-            sch::uninstall_agent()?;
-            if !out.json {
-                println!("scheduler agent removed; schedules stay in config.toml");
-            }
-            Ok(())
+            let note = sch::uninstall_agent()?;
+            report("scheduler removed. Schedules stay in config.toml".into(), note)
         }
         ScheduleCmd::Log { limit } => {
             let text = std::fs::read_to_string(poo::config::state_dir().join("scheduler.log")).unwrap_or_default();

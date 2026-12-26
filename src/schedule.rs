@@ -1,6 +1,6 @@
-//! Routine cleanups. One launchd agent wakes poo every 15 minutes; poo runs whichever
-//! `[[schedule]]` entries are due. Scheduled runs rescan first and only ever clean in
-//! standard mode: no forced or dangerous items without a person.
+//! A launchd agent or systemd timer wakes poo every 15 minutes to run the
+//! `[[schedule]]` entries that are due. Scheduled runs rescan first and clean in
+//! standard mode only. Forced and dangerous items need a person.
 
 use crate::catalog::Catalog;
 use crate::clean::{self, CleanOptions};
@@ -15,9 +15,12 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+#[cfg(target_os = "linux")]
+mod systemd;
+
 pub const LABEL: &str = "com.morajabi.poo.scheduler";
 
-/// How often launchd wakes the scheduler (the agent's `StartInterval`).
+/// How often the scheduler wakes poo.
 pub const TICK_SECS: i64 = 900;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -172,7 +175,7 @@ pub fn next_run(s: &Schedule, state: &ScheduleState) -> i64 {
     let t = now();
     let last = state.last_run.get(&s.id).map(|r| r.at);
     let since = state.first_seen.get(&s.id).copied().unwrap_or(t);
-    let next_tick = if state.last_tick > 0 { state.last_tick + TICK_SECS } else { t };
+    let next_tick = if (1..=t).contains(&state.last_tick) { state.last_tick + TICK_SECS } else { t };
     due_at(s, last, since, t).max(next_tick).max(t)
 }
 
@@ -211,6 +214,7 @@ pub fn presets() -> Vec<(&'static str, &'static str, Schedule)> {
     ]
 }
 
+#[cfg(not(target_os = "linux"))]
 fn plist_path() -> PathBuf {
     crate::util::home().join("Library/LaunchAgents").join(format!("{}.plist", LABEL))
 }
@@ -224,64 +228,234 @@ fn uid() -> u32 {
 }
 
 pub fn agent_installed() -> bool {
-    plist_path().exists()
+    #[cfg(target_os = "linux")]
+    return systemd::installed();
+    #[cfg(not(target_os = "linux"))]
+    plist_path().symlink_metadata().is_ok()
 }
 
 pub fn agent_loaded() -> bool {
-    crate::util::run_capture(&["launchctl", "print", &format!("gui/{}/{}", uid(), LABEL)], 5).is_some()
+    #[cfg(target_os = "linux")]
+    return systemd::loaded();
+    #[cfg(not(target_os = "linux"))]
+    { cfg!(target_os = "macos") && crate::util::run_capture(&["launchctl", "print", &format!("gui/{}/{}", uid(), LABEL)], 5).is_some() }
+}
+
+pub fn can_install() -> bool {
+    #[cfg(target_os = "linux")]
+    return systemd::available();
+    #[cfg(not(target_os = "linux"))]
+    cfg!(target_os = "macos")
+}
+
+/// A loaded job can outlive its executable. Keep the raw flag for clients,
+/// but require evidence of a recent tick to say "running".
+pub struct AgentStatus {
+    pub installed: bool,
+    pub loaded: bool,
+    pub problem: Option<&'static str>,
+    pub waiting: bool,
+}
+
+impl AgentStatus {
+    pub fn needs_attention(&self, cfg: &Config) -> bool {
+        cfg.schedule.iter().any(|s| s.enabled) && (!self.installed || self.problem.is_some() && !self.waiting)
+    }
+
+    pub fn advice(&self) -> &'static str {
+        if self.loaded && !self.installed {
+            MISSING_FILES_ADVICE
+        } else if self.problem == Some(OTHER_CONFIG) {
+            "Check your POO_* and XDG_* settings. Run `poo schedule install` only if you intend to replace the other config's scheduler"
+        } else if self.waiting {
+            "If there is still no check after 15 minutes, run `poo schedule install`"
+        } else {
+            "Run `poo schedule install`"
+        }
+    }
+}
+
+const NO_TICK: &str = "no check recorded yet";
+const OTHER_CONFIG: &str = "the scheduler belongs to another poo config";
+const MISSING_FILES: &str = "loaded, but the scheduler files are missing";
+// With no file we cannot verify the owner. launchctl print is intended for
+// people and its output is not a stable interface for proving ownership.
+#[cfg(not(target_os = "linux"))]
+const MISSING_FILES_ADVICE: &str = "Inspect `launchctl print gui/$(id -u)/com.morajabi.poo.scheduler`. Only if it is your poo job, run `launchctl bootout gui/$(id -u)/com.morajabi.poo.scheduler` to stop it. To restore it, run `poo schedule install`";
+#[cfg(target_os = "linux")]
+const MISSING_FILES_ADVICE: &str = "Inspect `systemctl --user status com.morajabi.poo.scheduler.timer`. Only if it is your poo timer, run `systemctl --user stop com.morajabi.poo.scheduler.timer` to stop it. To restore it, run `poo schedule install`";
+
+pub fn agent_status(state: &ScheduleState) -> AgentStatus {
+    let installed = agent_installed();
+    let loaded = agent_loaded();
+    let problem = match (installed, loaded) {
+        (false, false) => None,
+        (false, true) => Some(MISSING_FILES),
+        (true, false) => Some("installed, not loaded"),
+        (true, true) => agent_problem(state),
+    };
+    // Installation returns before the first tick. Give a healthy, newly
+    // installed job one interval to check in before the app raises a warning.
+    #[cfg(target_os = "linux")]
+    let path = systemd::unit("timer");
+    #[cfg(not(target_os = "linux"))]
+    let path = plist_path();
+    let waiting = problem == Some(NO_TICK) && crate::fsutil::mtime(&path).is_some_and(|t| (0..TICK_SECS).contains(&now().saturating_sub(t)));
+    AgentStatus { installed, loaded, problem, waiting }
+}
+
+#[cfg(not(target_os = "linux"))]
+struct LaunchAgent {
+    bytes: Vec<u8>,
+    program: PathBuf,
+    same_config: bool,
+}
+
+/// Only replace or remove a recognizable poo job. Keep its exact bytes (including
+/// binary plists) in case launchd rejects the replacement.
+#[cfg(not(target_os = "linux"))]
+fn launchd_agent() -> Result<Option<LaunchAgent>, &'static str> {
+    let path = plist_path();
+    match path.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err("cannot inspect the launch agent"),
+        Ok(md) if !md.is_file() => return Err("the launch agent is not a regular file"),
+        _ => {}
+    }
+    let bytes = std::fs::read(path).map_err(|_| "cannot read the launch agent")?;
+    let plist = plist::Value::from_reader(std::io::Cursor::new(&bytes)).map_err(|_| "invalid launch agent")?;
+    let dict = plist.as_dictionary().ok_or("invalid launch agent")?;
+    if dict.get("Label").and_then(|v| v.as_string()) != Some(LABEL) {
+        return Err("the launch agent has the wrong label");
+    }
+    let args = dict.get("ProgramArguments").and_then(|a| a.as_array()).ok_or("the launch agent has no program")?;
+    if args.len() != 3 || args[1].as_string() != Some("schedule") || args[2].as_string() != Some("tick") {
+        return Err("the launch agent does not run schedule tick");
+    }
+    let arg = args[0].as_string().ok_or("the launch agent has no program")?;
+    // launchd uses Program in preference to ProgramArguments[0].
+    if dict.get("Program").is_some_and(|p| p.as_string() != Some(arg)) || dict.contains_key("BundleProgram") {
+        return Err("the launch agent runs another program");
+    }
+    let program = PathBuf::from(arg);
+    let ours = program.ends_with("poo") || crate::util::poo_bin().is_ok_and(|bin| bin == program);
+    if !program.is_absolute() || !ours {
+        return Err("the launch agent does not run poo");
+    }
+    let env = dict.get("EnvironmentVariables").and_then(|v| v.as_dictionary());
+    let same_home = env.and_then(|e| e.get("HOME")).is_none_or(|v| v.as_string() == crate::util::home().to_str());
+    let vars: Vec<_> = HOME_VARS.iter().filter_map(|&key| Some((key, env?.get(key)?.as_string()?.to_owned()))).collect();
+    Ok(Some(LaunchAgent { bytes, program, same_config: same_home && vars == home_vars() }))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn launchd_program() -> Result<PathBuf, &'static str> {
+    let agent = launchd_agent()?.ok_or("missing launch agent")?;
+    if !agent.same_config {
+        return Err(OTHER_CONFIG);
+    }
+    Ok(agent.program)
+}
+
+fn agent_problem(state: &ScheduleState) -> Option<&'static str> {
+    #[cfg(target_os = "linux")]
+    let program = systemd::program();
+    #[cfg(not(target_os = "linux"))]
+    let program = launchd_program();
+    let program = match program {
+        Ok(p) => p,
+        Err(e) => return Some(e),
+    };
+    let Ok(md) = std::fs::metadata(program) else { return Some("its program is gone") };
+    if !md.is_file() {
+        return Some("its program is not a file");
+    }
+    #[cfg(unix)]
+    if std::os::unix::fs::PermissionsExt::mode(&md.permissions()) & 0o111 == 0 {
+        return Some("its program is not executable");
+    }
+    // Allow sleep and a long scan. A future timestamp does not prove a recent tick.
+    if state.last_tick == 0 {
+        return Some(NO_TICK);
+    }
+    (!(0..=86_400).contains(&now().saturating_sub(state.last_tick))).then_some("no check in the last day")
 }
 
 const HOME_VARS: [&str; 5] = ["POO_HOME", "POO_CONFIG_DIR", "POO_STATE_DIR", "XDG_CONFIG_HOME", "XDG_STATE_HOME"];
 
 /// The variables that pick which config and state a poo run uses.
 fn home_vars() -> Vec<(&'static str, String)> {
-    HOME_VARS.iter().filter_map(|v| std::env::var(v).ok().map(|x| (*v, x))).collect()
-}
-
-/// The same variables as written into an installed agent's plist.
-fn plist_home_vars(text: &str) -> Vec<(&'static str, String)> {
-    HOME_VARS
-        .iter()
-        .filter_map(|v| {
-            let key = format!("<key>{}</key><string>", v);
-            let rest = &text[text.find(&key)? + key.len()..];
-            let val = &rest[..rest.find("</string>")?];
-            Some((*v, val.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")))
-        })
-        .collect()
+    HOME_VARS.iter().filter_map(|&key| {
+        let value = std::env::var(key).ok()?;
+        // config_dir and state_dir join an empty override to this working
+        // directory too. The scheduler usually starts in a different one.
+        let path = std::path::absolute(if value.is_empty() { "." } else { &value })
+            .ok().and_then(|p| p.into_os_string().into_string().ok());
+        Some((key, path.unwrap_or(value)))
+    }).collect()
 }
 
 /// There is one scheduler agent per user. A run with another config (a test sandbox under
 /// POO_HOME, say) must not replace or remove the agent the real config installed, nor
 /// install one that would clean the real disk on a throwaway config.
-fn agent_conflict() -> Option<String> {
+fn agent_conflict(installing: bool) -> Option<String> {
     let ours = home_vars();
-    if let Ok(text) = std::fs::read_to_string(plist_path()) {
-        if plist_home_vars(&text) != ours {
-            return Some("the scheduler agent belongs to another poo config; not touched (run `poo schedule install` to take it over)".into());
+    if agent_installed() {
+        #[cfg(target_os = "linux")]
+        let same = systemd::same_config();
+        #[cfg(not(target_os = "linux"))]
+        let same = matches!(launchd_agent(), Ok(Some(agent)) if agent.same_config);
+        if !same {
+            return Some("the scheduler belongs to another config or could not be verified. Check it before running `poo schedule install`".into());
         }
     }
     let tmp = std::env::temp_dir();
-    let throwaway = ours.iter().any(|(_, v)| {
+    let throwaway = installing && ours.iter().any(|(_, v)| {
         let p = std::path::Path::new(v);
         p.starts_with(&tmp) || p.starts_with("/tmp") || p.starts_with("/private/tmp") || p.starts_with("/private/var/folders")
     });
-    throwaway.then(|| "config lives in a temporary folder; launchd agent not touched".into())
+    throwaway.then(|| "config lives in a temporary folder. Scheduler unchanged".into())
 }
 
-/// Where launchd is missing (Linux), schedules run only from the user's own scheduler.
-pub const NO_LAUNCHD: &str = "poo installs its scheduler with launchd, which this system does not have; schedules are saved, and run when `poo schedule tick` runs: call it every 15 minutes from cron or a systemd user timer";
+pub const NO_SCHEDULER: &str = "No launchd or systemd user manager is available. Schedules are saved. Run `poo schedule tick` every 15 minutes from cron with the same POO_* and XDG_* settings.";
 
-/// Installs (or refreshes) the launchd agent that runs `poo schedule tick`.
 pub fn install_agent() -> Result<PathBuf> {
     if crate::clean::read_only() {
-        bail!("POO_READ_ONLY set: the launchd agent was not installed");
+        bail!("POO_READ_ONLY set. Scheduler unchanged");
     }
-    if !cfg!(target_os = "macos") {
-        bail!("{}", NO_LAUNCHD);
+    if !can_install() {
+        bail!("{}", NO_SCHEDULER);
+    }
+    if HOME_VARS.iter().any(|key| matches!(std::env::var(key), Err(std::env::VarError::NotUnicode(_))))
+        || home_vars().iter().any(|(_, path)| !std::path::Path::new(path).is_absolute())
+    {
+        bail!("the scheduler needs absolute UTF-8 paths for config and state");
     }
     let bin = crate::util::poo_bin()?;
-    let log = state_dir().join("scheduler.log");
+    #[cfg(target_os = "linux")]
+    return systemd::install(&bin);
+    #[cfg(not(target_os = "linux"))]
+    install_launchd(&bin)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn bootout_launchd() -> Result<bool> {
+    let out = std::process::Command::new("launchctl").args(["bootout", &format!("gui/{}/{}", uid(), LABEL)]).output()?;
+    // An absent job (ESRCH) needs no rollback. A permission or manager
+    // failure can break both bootout and print, even for a running job.
+    if !out.status.success() && (out.status.code() != Some(libc::ESRCH) || agent_loaded()) {
+        bail!("launchctl bootout failed ({}). {}", out.status, String::from_utf8_lossy(&out.stderr).trim());
+    }
+    Ok(out.status.success())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn install_launchd(bin: &std::path::Path) -> Result<PathBuf> {
+    let previous = launchd_agent().map_err(anyhow::Error::msg)?;
+    if previous.is_none() && agent_loaded() {
+        bail!("{MISSING_FILES}. {MISSING_FILES_ADVICE}");
+    }
+    let log = std::path::absolute(state_dir().join("scheduler.log"))?;
     std::fs::create_dir_all(state_dir())?;
     let path = std::env::var("PATH").unwrap_or_default();
     let path = format!("{}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", path);
@@ -315,49 +489,77 @@ pub fn install_agent() -> Result<PathBuf> {
     );
     let p = plist_path();
     std::fs::create_dir_all(p.parent().unwrap())?;
-    std::fs::write(&p, plist)?;
     let domain = format!("gui/{}", uid());
-    let _ = std::process::Command::new("launchctl").args(["bootout", &format!("{}/{}", domain, LABEL)]).output();
-    let out = std::process::Command::new("launchctl").args(["bootstrap", &domain, &p.to_string_lossy()]).output()?;
-    if !out.status.success() {
-        bail!("launchctl bootstrap failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+    let bootstrap = || -> Result<()> {
+        let out = std::process::Command::new("launchctl").args(["bootstrap", &domain, &p.to_string_lossy()]).output()?;
+        if !out.status.success() {
+            bail!("launchctl bootstrap failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+        }
+        Ok(())
+    };
+    let was_loaded = previous.is_some() && bootout_launchd()?;
+    let error = match crate::util::replace_file(&p, plist) {
+        Err(e) => e.into(),
+        Ok(()) => {
+            let Err(e) = bootstrap() else { return Ok(p) };
+            let restore = match previous {
+                Some(old) => crate::util::replace_file(&p, old.bytes),
+                None => std::fs::remove_file(&p),
+            };
+            restore.with_context(|| format!("{e}. Could not restore the previous launch agent file"))?;
+            e
+        }
+    };
+    if was_loaded {
+        bootstrap().with_context(|| format!("{error}. Could not reload the previous launch agent"))?;
     }
-    Ok(p)
+    Err(error)
 }
 
-pub fn uninstall_agent() -> Result<()> {
+pub fn uninstall_agent() -> Result<Option<String>> {
     if crate::clean::read_only() {
-        bail!("POO_READ_ONLY set: the launchd agent was not touched");
+        bail!("POO_READ_ONLY set. Scheduler unchanged");
     }
-    let _ = std::process::Command::new("launchctl").args(["bootout", &format!("gui/{}/{}", uid(), LABEL)]).output();
-    let p = plist_path();
-    if p.exists() {
-        std::fs::remove_file(p)?;
+    #[cfg(target_os = "linux")]
+    return systemd::uninstall();
+    #[cfg(not(target_os = "linux"))]
+    {
+        if cfg!(target_os = "macos") {
+            if launchd_agent().map_err(anyhow::Error::msg)?.is_some() {
+                bootout_launchd()?;
+                std::fs::remove_file(plist_path())?;
+            } else if agent_loaded() {
+                bail!("{MISSING_FILES}. {MISSING_FILES_ADVICE}");
+            }
+        }
+        Ok(None)
     }
-    Ok(())
 }
 
-/// Keeps the launchd agent in step with config: installed while any schedule is enabled.
+pub fn active_note(path: &std::path::Path) -> String {
+    let note = if cfg!(target_os = "linux") { ". To keep the user timer running after logout, see `loginctl enable-linger`." } else { "" };
+    format!("scheduler active ({}){}", crate::util::tilde(path), note)
+}
+
+/// Keep the scheduler in step with config while at least one schedule is enabled.
 pub fn sync_agent(cfg: &Config) -> Result<Option<String>> {
     if crate::clean::read_only() {
-        return Ok(Some("POO_READ_ONLY set; launchd agent not touched (schedules saved to config only)".into()));
+        return Ok(Some("POO_READ_ONLY set. Schedules saved to config only".into()));
     }
     if std::env::var_os("POO_NO_LAUNCHD").is_some() {
-        return Ok(Some("POO_NO_LAUNCHD set; launchd agent not touched".into()));
-    }
-    if !cfg!(target_os = "macos") {
-        return Ok(cfg.schedule.iter().any(|s| s.enabled).then(|| NO_LAUNCHD.to_string()));
-    }
-    if let Some(why) = agent_conflict() {
-        return Ok(Some(why));
+        return Ok(Some("POO_NO_LAUNCHD set. Scheduler unchanged".into()));
     }
     let any = cfg.schedule.iter().any(|s| s.enabled);
+    if any && !can_install() {
+        return Ok(Some(NO_SCHEDULER.into()));
+    }
+    if let Some(why) = agent_conflict(any) {
+        return Ok(Some(why));
+    }
     if any {
-        let p = install_agent()?;
-        Ok(Some(format!("scheduler agent active ({})", crate::util::tilde(&p))))
+        Ok(Some(active_note(&install_agent()?)))
     } else if agent_installed() {
-        uninstall_agent()?;
-        Ok(Some("no enabled schedules; scheduler agent removed".into()))
+        Ok(Some(uninstall_agent()?.unwrap_or_else(|| "no enabled schedules. Scheduler removed".into())))
     } else {
         Ok(None)
     }
@@ -624,6 +826,10 @@ pub fn run(ctx: &Ctx, s: &Schedule, dry_run: bool) -> Result<RunRecord> {
     }
     let mut opts = CleanOptions::from_config(&ctx.cfg, RiskLevel::Standard, dry_run, &format!("schedule:{}", s.id));
     opts.max_tier = Some(cap);
+    // systemd closes a oneshot service's control group on exit. Finish erasing
+    // here so a detached graveyard helper would not be cut short.
+    #[cfg(target_os = "linux")]
+    { opts.background_delete = false; }
     let res = clean::clean(&plan.items, &ctx.cat, &opts);
     let mut report = report;
     if !dry_run {
@@ -648,7 +854,7 @@ pub fn run(ctx: &Ctx, s: &Schedule, dry_run: bool) -> Result<RunRecord> {
     Ok(rec)
 }
 
-/// Called by launchd: runs whatever is due.
+/// Run whichever schedules are due at this tick.
 pub fn tick() -> Result<Vec<(String, RunRecord)>> {
     let ctx = Ctx::load().context("loading config")?;
     let mut state = load_state();

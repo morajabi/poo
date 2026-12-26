@@ -77,7 +77,7 @@ fn tools() -> Value {
          }, "required": ["action"]}},
         {"name": "setup_brief", "description": "A brief for configuring poo to this user's workflows: machine, space, projects, duplication, everything poo knows, questions to ask and commands to apply.",
          "inputSchema": {"type": "object", "properties": {}}},
-        {"name": "schedules", "description": "Routine cleanups run by a launchd agent (standard mode only, rescan first). Actions: list, presets, add (preset, or id with plan+every; optional at HH:MM, when_free_below, target_free, max_bytes, buckets, exclude_buckets, tags, exclude_tags), remove, enable, disable, run (id, dry_run). add, enable and a real run return a preview of what the schedule would clean until you pass approved_by_user: true, which you may only do after showing that preview to the user and getting a yes, even when they asked for the schedule.",
+        {"name": "schedules", "description": "Routine cleanups run by a launchd agent or systemd user timer (standard mode only, rescan first). Actions: list, presets, add (preset, or id with plan+every; optional at HH:MM, when_free_below, target_free, max_bytes, buckets, exclude_buckets, tags, exclude_tags), remove, enable, disable, run (id, dry_run). add, enable and a real run return a preview of what the schedule would clean until you pass approved_by_user: true, which you may only do after showing that preview to the user and getting a yes, even when they asked for the schedule.",
          "inputSchema": {"type": "object", "properties": {
             "action": {"type": "string", "enum": ["list", "presets", "add", "remove", "enable", "disable", "run"]},
             "id": {"type": "string"}, "preset": {"type": "string"}, "plan": {"type": "string"},
@@ -580,10 +580,12 @@ fn schedules_tool(ctx: &mut Ctx, a: &Value) -> Result<Value> {
     match action.as_str() {
         "list" => {
             let state = sch::load_state();
+            let agent = sch::agent_status(&state);
             Ok(json!({"schedules": ctx.cfg.schedule.iter().map(|x| {
                 let last = state.last_run.get(&x.id);
                 json!({"schedule": x, "last_run": last, "next_run": sch::next_run(x, &state)})
-            }).collect::<Vec<_>>(), "agent_loaded": sch::agent_loaded()}))
+            }).collect::<Vec<_>>(), "agent_installed": agent.installed, "agent_loaded": agent.loaded,
+                "agent_stopped": agent.problem, "last_tick": state.last_tick, "agent_needs_attention": agent.needs_attention(&ctx.cfg)}))
         }
         "presets" => Ok(json!({"presets": sch::presets().into_iter().map(|(id, d, x)| json!({"id": id, "description": d, "schedule": x})).collect::<Vec<_>>()})),
         "add" => {

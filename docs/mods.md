@@ -357,9 +357,21 @@ order = 200
 ## Schedules
 
 Schedules live in `config.toml` and are managed with `poo schedule` (presets: nightly,
-quick, guard, weekly) or the MCP `schedules` tool. A launchd agent
-(`com.morajabi.poo.scheduler`) wakes poo every 15 minutes; due schedules rescan, evaluate
-their plan with their filters, and clean in standard mode.
+quick, guard, weekly) or the MCP `schedules` tool. A macOS launchd agent or a Linux
+systemd user timer wakes poo every 15 minutes. Due schedules rescan, apply their filters
+and clean in standard mode.
+
+`poo schedule` and `poo doctor` check the installed program and the last recorded tick.
+If an upgrade removed the executable, run `poo schedule install` from the current
+installation. New Homebrew installs use the stable link when it points at the running
+binary. Reinstalling the scheduler keeps the schedules in your config.
+
+On Linux, disabling the last schedule removes poo's timer and service while any current
+job finishes. A user manager normally stops after logout. See `loginctl enable-linger`
+if you need checks to continue. Without a user manager, run `poo schedule tick` every
+15 minutes from cron, using the same `POO_*` and `XDG_*` settings. If the manager is
+unreachable during removal, stop any still-loaded timer when it is back with
+`systemctl --user stop com.morajabi.poo.scheduler.timer`.
 
 ```toml
 [[schedule]]
