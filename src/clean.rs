@@ -650,6 +650,26 @@ pub(crate) fn check_container(rule: &crate::catalog::Rule, path: &Path, inner: O
     }
 }
 
+/// A restored or replaced checkout needs a fresh review in every mode. Older
+/// reports offered a plain deletion without identifying the broken registration.
+fn check_orphan(item: &Item, cat: &Catalog) -> Result<(), String> {
+    let Some(root) = item.meta.get("orphan_root").and_then(|v| v.as_str()).map(Path::new) else {
+        if item.action.kind == ActionKind::Delete && cat.rule(&item.rule).and_then(|r| r.provider.as_deref()) == Some("git-worktrees") {
+            return Err("this report did not record the missing worktree registration. Scan again".into());
+        }
+        return Ok(());
+    };
+    let path = Path::new(&item.path);
+    let prior = item.meta.get("orphan_git_dir").and_then(|v| v.as_str()).map(Path::new);
+    if !git::still_orphaned(root, path) || prior.is_none() || git::git_dir(root).as_deref() != prior {
+        return Err("the worktree registration changed. Scan again".into());
+    }
+    if path != root && crate::hints::git_below(path)?.is_some() {
+        return Err("the folder is in or contains another checkout".into());
+    }
+    Ok(())
+}
+
 /// Re-checks that an artifact still looks like what its rule describes.
 fn still_matches(item: &Item, cat: &Catalog) -> Result<(), String> {
     let Some(rule) = cat.rule(&item.rule) else {
@@ -1729,6 +1749,7 @@ pub fn admit(item: &Item, cat: &Catalog, opts: &CleanOptions, procs_list: &[Proc
     }
     item_mount_check(item)?;
     if !item.path.contains("://") {
+        check_orphan(item, cat)?;
         if let Err(e) = still_matches(item, cat) {
             if opts.mode < RiskLevel::Danger || e == "no longer exists" {
                 return Err(e);
@@ -1824,7 +1845,7 @@ pub fn clean_with(items: &[Item], cat: &Catalog, opts: &CleanOptions, progress: 
         opts
     };
     let total_count = items.len();
-    let total_bytes: u64 = items.iter().map(|i| i.total_bytes).sum();
+    let total_bytes = crate::plan::freed_total(&items.iter().collect::<Vec<_>>());
     let mut cancelled = false;
     let started = now();
     if !opts.dry_run {
@@ -1869,7 +1890,7 @@ pub fn clean_with(items: &[Item], cat: &Catalog, opts: &CleanOptions, progress: 
             path: item.path.clone(),
             name: item.name.clone(),
             status: "skipped".into(),
-            bytes: if item.action.kind == ActionKind::WorktreeRemove { item.total_bytes.saturating_sub(nested_in(item)) } else { item.total_bytes },
+            bytes: if item.takes_nested() { item.total_bytes.saturating_sub(nested_in(item)) } else { item.total_bytes },
             reason: None,
             warnings: vec![],
             notes: vec![],

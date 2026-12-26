@@ -158,7 +158,7 @@ fn start_clean(app: &mut App, tx: &Sender<Msg>, busy: &Arc<AtomicBool>, items: V
         }
     };
     let opts = app.clean_options(mode, trash, dry);
-    let total_bytes: u64 = items.iter().map(|i| i.total_bytes).sum();
+    let total_bytes = crate::plan::freed_total(&items.iter().collect::<Vec<_>>());
     app.modal = Modal::Cleaning(Cleaning { total: items.len(), total_bytes, progress: None, started: Instant::now(), cancel_requested: false, dry });
     clean::CANCEL.store(false, Ordering::SeqCst);
     busy.store(true, Ordering::SeqCst);

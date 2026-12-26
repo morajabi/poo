@@ -189,6 +189,45 @@ rebuild = "go mod download"
 warm_days = 30
 description = "Downloaded Go modules (read-only files; cleaned through go clean)."
 
+# Agents often set GOCACHE or GOMODCACHE per task. Never run the ambient
+# `go clean` here. It can select an entirely different cache.
+[[rule]]
+id = "go.private-build-cache"
+name = "Go build cache folders"
+bucket = "caches"
+group = "Go"
+kind = "artifact"
+provider = "go-build-cache"
+tags = ["go", "compiler-cache"]
+stacks = ["go"]
+names = ["*"]
+children_all = ["00", "ff", "README", "trim.txt"]
+children_none = [".git", "go.mod", "fuzz"]
+contains = { "README" = "This directory holds cached build artifacts from the Go build system." }
+cost = "rebuild"
+rebuild = "Refilled by the next go build or go test"
+warm_days = 14
+description = "A private Go build cache with all 256 cache folders and only Go cache entries."
+
+[[rule]]
+id = "go.private-mod-cache"
+name = "Private Go module caches"
+bucket = "elsewhere"
+group = "Go"
+kind = "artifact"
+provider = "go-module-cache"
+tags = ["go", "package-cache"]
+stacks = ["go"]
+names = ["*"]
+children_all = ["cache"]
+children_any = ["*.*"]
+children_none = [".git", "go.mod"]
+cost = "redownload"
+action = "none"
+report_only = true
+description = "Go modules with matching downloaded archives. Extracted modules can contain local edits."
+recommend = "Check for local changes and confirm the exact folder with `go env GOMODCACHE` in the task's environment before using `go clean -modcache`. That command removes the entire selected module cache."
+
 [[rule]]
 id = "go.toolchains"
 name = "Go toolchain downloads"

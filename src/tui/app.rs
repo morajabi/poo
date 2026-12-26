@@ -127,15 +127,8 @@ pub struct Review {
 
 impl Review {
     pub fn cleanable(&self) -> (usize, u64) {
-        let mut n = 0;
-        let mut b = 0;
-        for (i, a) in self.items.iter().zip(&self.admits) {
-            if a.is_ok() {
-                n += 1;
-                b += i.total_bytes;
-            }
-        }
-        (n, b)
+        let ok: Vec<&Item> = self.items.iter().zip(&self.admits).filter(|(_, a)| a.is_ok()).map(|(i, _)| i).collect();
+        (ok.len(), crate::plan::freed_total(&ok))
     }
 }
 
@@ -419,7 +412,9 @@ impl App {
                     (Some(true), _) => "changes",
                     (_, Some(true)) => "merged",
                     _ if w["kind"] == "repo" => "main",
-                    _ => "clean",
+                    _ if w["kind"] == "orphan" => "orphan",
+                    (Some(false), _) => "clean",
+                    _ => "unknown",
                 };
                 out.push(WRow {
                     repo: false,
@@ -428,7 +423,7 @@ impl App {
                     state: state.into(),
                     tier: item["tier"].as_str().and_then(Tier::parse),
                     agent: w["agent"].as_str().unwrap_or("").to_string(),
-                    branch: w["branch"].as_str().unwrap_or("(detached)").to_string(),
+                    branch: w["branch"].as_str().unwrap_or(if w["kind"] == "orphan" { "" } else { "(detached)" }).to_string(),
                     item_id: item["id"].as_str().map(String::from),
                     checkouts: 0,
                     last_activity: w["last_activity"].as_i64(),
@@ -506,7 +501,7 @@ impl App {
 
     pub fn selection_bytes(&self) -> u64 {
         let Some(r) = &self.report else { return 0 };
-        r.items.iter().filter(|i| self.selected.contains(&i.id)).map(|i| i.total_bytes).sum()
+        crate::plan::freed_total(&r.items.iter().filter(|i| self.selected.contains(&i.id)).collect::<Vec<_>>())
     }
 
     /// Items under the cursor row (an item, or all items in a bucket/group/plan/worktree).

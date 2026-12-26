@@ -257,6 +257,10 @@ tags = ["node", "bundler-cache"]
 stacks = ["node"]
 names = [".cache", ".eslintcache", ".vite", ".rollup.cache", ".webpack-cache", ".swc"]
 parent_any = ["package.json"]
+# In a mixed project, the same .cache may also hold a task's Go caches.
+children_none = ["trim.txt", "fuzz"]
+params.artifacts_below = 1
+params.artifacts_below_rules = ["go.private-build-cache", "go.private-mod-cache"]
 ignored = true
 cost = "rebuild"
 rebuild = "Rebuilt by the next build, lint or dev server run"

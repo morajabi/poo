@@ -147,7 +147,7 @@ pub fn for_items(r: &Report, ids: &[&str]) -> Option<Brief> {
     if items.is_empty() {
         return None;
     }
-    let total: u64 = items.iter().map(|i| i.total_bytes).sum();
+    let total = crate::plan::freed_total(&items);
     let mut facts = format!("{}, {} in total:\n", crate::util::plural(items.len() as u64, "item"), bytes(total));
     for i in &items {
         facts.push_str(&item_line(i));

@@ -175,6 +175,24 @@ fn incremental_scans_match_full_scans() {
     assert_eq!(full.get("/app/target delete"), Some(&3), "{:?}", full);
 }
 
+/// An incremental scan lists an orphaned worktree and the build output in it as a full scan
+/// does.
+#[test]
+fn incremental_scans_match_full_scans_for_an_orphaned_worktree() {
+    let env = Env::new("orphan");
+    let orphan = env.root().join("orphan");
+    write_mb(&orphan.join("target/debug/a.bin"), 3);
+    std::fs::write(orphan.join(".git"), "gitdir: /nowhere/.git/worktrees/orphan\n").unwrap();
+    std::fs::write(orphan.join("Cargo.toml"), "[package]\n").unwrap();
+    settle();
+    let (full, _) = env.items(true);
+    assert_eq!(full.get("/orphan/target delete"), Some(&3), "{:?}", full);
+
+    let (inc, was_inc) = env.items(false);
+    assert!(was_inc, "expected an incremental scan");
+    assert_eq!(inc, full);
+}
+
 #[test]
 fn removing_a_subfolder_is_not_use() {
     let env = Env::new("age");

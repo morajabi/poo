@@ -85,9 +85,16 @@ action = "delete"          # delete | trash | command
 
 - `artifact` matches directories found while walking your dev roots and agent worktree
   homes. Matching uses the directory name plus entries of the parent and of the
-  directory itself, which poo has already read, so matchers are free.
-  Fields: `names`, `parent_any`, `parent_all`, `parent_none`, `children_any`,
-  `children_all`, `children_none`, `path_contains`, `path_excludes`.
+  directory itself. The common matchers are `names`, `parent_any`, `parent_all`,
+  `parent_none`, `children_any`, `children_all`, `children_none`, `path_contains` and
+  `path_excludes`. After those match, `contains` can verify a regular file's prefix.
+  The built-in Go rules add a layout check. `provider = "go-build-cache"` verifies
+  all 256 cache directories and their entries, skipping caches with fuzz inputs
+  or unfamiliar files. `provider = "go-module-cache"` checks that an extracted
+  module has matching archives and requires `report_only = true`.
+  Inside a worktree whose repository is missing, build output is listed separately
+  for review because Git cannot say which files were tracked. A verified Go build
+  cache keeps its usual age checks because the detector checks every entry.
 - `path` matches fixed locations. `paths` take `~`, `$TMPDIR` and globs; each match is
   one item. `each = true` lists the **children** of each match as separate items instead
   (every folder in `~/Library/Caches`). `files = true` includes files among those

@@ -16,6 +16,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
+pub(crate) const ORPHAN_TIP: &str =
+    "Copy any work you need elsewhere before deleting this folder. With the repository missing, this may be the only copy.";
+
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct Progress {
     pub phase: String,
@@ -1036,6 +1039,10 @@ fn worktree_items_with(rule: &Rule, cat: &Catalog, projects: &[FoundProject], ra
                 action: Some(ActionKind::WorktreeRemove),
                 ..Default::default()
             };
+            if nested.iter().any(|r| cat.rule(&r.rule).and_then(|r| r.provider.as_deref()) == Some("go-module-cache")) {
+                raw.tier = Some(Tier::Review);
+                raw.reasons.push("removing this worktree also removes its private module cache, which can hold edited source".into());
+            }
             if let Some(b) = &p.branch {
                 raw.meta.insert("branch".into(), Value::String(b.clone()));
             }
@@ -1682,11 +1689,38 @@ fn build_report(
     }
     raws.sort_by(|a, b| a.path.cmp(&b.path));
     let mut kept: Vec<Raw> = Vec::with_capacity(raws.len());
-    for r in raws {
+    let mut orphan: Option<PathBuf> = None;
+    for mut r in raws {
         if !r.is_virtual {
-            if let Some(last) = kept.iter().rev().find(|k| !k.is_virtual && k.action != Some(ActionKind::WorktreeRemove)) {
+            // Both kinds of worktree are measured without their build output.
+            if let Some(last) = kept.iter().rev().find(|k| !k.is_virtual && k.origin != "worktree") {
                 if r.path == last.path || (!last.disjoint && r.path.starts_with(&last.path)) {
                     continue;
+                }
+            }
+            // Sorted paths keep all descendants together. A nested checkout or pack
+            // inside an orphan is already counted in the surrounding folder.
+            if orphan.as_ref().is_some_and(|p| !r.path.starts_with(p)) {
+                orphan = None;
+            }
+            if orphan.is_some() && matches!(r.origin.as_str(), "worktree" | "pack-garbage") {
+                continue;
+            }
+            if r.origin == "worktree" && r.action == Some(ActionKind::Delete) {
+                orphan = Some(r.path.clone());
+                // This folder might be the only copy of the user's work. Git
+                // cannot promise recovery when its registration is gone.
+                r.cost = Some(Cost::Data);
+            }
+            // Disabling whole-worktree removal must not make its contents
+            // disposable. Project discovery knows about broken links either way.
+            let root = orphan.as_deref().or_else(|| {
+                r.path.ancestors().find(|p| proj_paths.get(p).is_some_and(|f| f.kind == "orphan"))
+            });
+            if let Some(root) = root {
+                r.meta.insert("orphan_root".into(), Value::from(root.to_string_lossy().to_string()));
+                if let Some(target) = git::git_dir(root) {
+                    r.meta.insert("orphan_git_dir".into(), Value::from(target.to_string_lossy().to_string()));
                 }
             }
         }
@@ -1769,14 +1803,18 @@ fn build_report(
     // folder leaves it (`inner`). Anything else inside another item (a version's gem cache) is
     // part of it and goes with it. `kept` is sorted by path, so what is inside follows.
     for i in 0..kept.len() {
-        if kept[i].is_virtual || kept[i].action == Some(ActionKind::WorktreeRemove) {
+        // A worktree, linked or orphaned, takes everything inside with it: nothing is `inner`.
+        if kept[i].is_virtual || kept[i].origin == "worktree" {
             continue;
         }
         let opted = cat.rule(&kept[i].rule).is_some_and(|r| r.param_u64("artifacts_below").unwrap_or(0) > 0);
         // Too small to be listed (min_item_bytes): not its own item, so part of this one again.
         let listed = |k: &Raw| {
             let min = cfg.scan.min_item_bytes.max(cat.rule(&k.rule).map_or(0, |r| r.min_bytes));
-            k.action == Some(ActionKind::WorktreeRemove)
+            // Report-only items and verified private caches must keep their own
+            // protections even below the display threshold.
+            k.report_only || cat.rule(&k.rule).is_some_and(|r| r.report_only || r.provider.as_deref() == Some("go-build-cache"))
+                || k.action == Some(ActionKind::WorktreeRemove)
                 || k.meta.get("size_unknown").and_then(|v| v.as_bool()) == Some(true)
                 || k.sized.as_ref().is_some_and(|s| s.0.bytes >= min)
         };
@@ -1892,7 +1930,8 @@ fn build_report(
         let Some(rule) = cat.rule(&raw.rule) else { continue };
         let (sized, children) = raw.sized.take().unwrap_or((Sized::default(), vec![]));
         let size_unknown = raw.meta.get("size_unknown").and_then(|v| v.as_bool()) == Some(true);
-        if sized.bytes < cfg.scan.min_item_bytes.max(rule.min_bytes) && raw.action != Some(ActionKind::WorktreeRemove) && !size_unknown {
+        // An orphaned worktree and its build output count together toward the minimum.
+        if sized.bytes + raw.nested_bytes < cfg.scan.min_item_bytes.max(rule.min_bytes) && raw.action != Some(ActionKind::WorktreeRemove) && !size_unknown {
             continue;
         }
         let fp = raw.project.as_deref().and_then(find_project);
@@ -2003,7 +2042,13 @@ fn build_report(
             raw.meta.insert("measure".into(), Value::from("path"));
         }
         let report_only = rule.report_only || raw.report_only;
-        let recommend = raw.meta.remove("recommend").and_then(|v| v.as_str().map(String::from)).or_else(|| rule.recommend.clone());
+        let (rebuild, recommend) = if raw.origin == "worktree" && action_kind == ActionKind::Delete {
+            (None, Some(ORPHAN_TIP.to_string()))
+        } else {
+            let rebuild = raw.hint.as_ref().and_then(|h| h.rebuild.clone()).or_else(|| rule.rebuild.clone());
+            let recommend = raw.meta.remove("recommend").and_then(|v| v.as_str().map(String::from)).or_else(|| rule.recommend.clone());
+            (rebuild, recommend)
+        };
         let path_s = raw.path.to_string_lossy().to_string();
         let safeguards = if report_only {
             vec![match &recommend {
@@ -2037,7 +2082,7 @@ fn build_report(
             tier,
             cost,
             reasons,
-            rebuild: raw.hint.as_ref().and_then(|h| h.rebuild.clone()).or_else(|| rule.rebuild.clone()),
+            rebuild,
             project: proj_key,
             repo: raw.repo.as_ref().map(|r| r.to_string_lossy().to_string()),
             agent: raw.agent.clone(),

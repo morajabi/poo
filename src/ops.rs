@@ -251,6 +251,16 @@ pub fn compact(i: &Item) -> Value {
     })
 }
 
+/// An orphan is deleted as a folder. Even an old report must not suggest
+/// that removing it goes through Git or leaves its branch recoverable.
+pub(crate) fn item_advice<'a>(i: &'a Item, rule: Option<&'a catalog::Rule>) -> (Option<&'a str>, Option<&'a str>) {
+    if i.action.kind == ActionKind::Delete && rule.is_some_and(|r| r.provider.as_deref() == Some("git-worktrees")) {
+        return (None, Some(scan::ORPHAN_TIP));
+    }
+    let about = rule.map(|r| r.description.as_str()).filter(|s| !s.is_empty());
+    (about, i.recommend.as_deref().or_else(|| rule?.recommend.as_deref()))
+}
+
 pub fn list<'a>(r: &'a Report, f: &Filter, sort: &str, limit: usize) -> Vec<&'a Item> {
     let mut v: Vec<&Item> = r.items.iter().filter(|i| f.matches(i)).collect();
     match sort {
@@ -366,6 +376,12 @@ fn save_cleaned(ctx: &Ctx, mine: Report, gone: &[String]) {
 
 fn drop_paths(ctx: &Ctx, r: &mut Report, gone: &[String]) {
     let gone: std::collections::HashSet<&str> = gone.iter().map(|g| g.as_str()).collect();
+    // A worktree removal takes everything under it, even what a cache cleanup
+    // in the same batch left inside that cache.
+    let removed: Vec<_> = r.projects.iter()
+        .filter(|p| matches!(p.kind.as_str(), "worktree" | "orphan") && gone.contains(p.path.as_str()))
+        .map(|p| PathBuf::from(&p.path)).collect();
+    let checkout_gone = |path: &str| removed.iter().any(|root| Path::new(path).starts_with(root));
     // Items a cleaned folder kept (`inner`) are still there.
     let stayed: std::collections::HashSet<String> = r
         .items
@@ -375,11 +391,39 @@ fn drop_paths(ctx: &Ctx, r: &mut Report, gone: &[String]) {
         .flatten()
         .filter_map(|v| v.as_str().map(String::from))
         .collect();
+    let mut dropped: Vec<(String, u64)> = vec![];
     r.items.retain(|i| {
         let under_kept = stayed.iter().any(|k| i.path == *k || i.path.starts_with(&format!("{}/", k)));
-        !gone.contains(i.path.as_str()) && (under_kept || !gone.iter().any(|g| i.path.starts_with(&format!("{}/", g))))
+        let keep = !checkout_gone(&i.path) && !gone.contains(i.path.as_str()) && (under_kept || !gone.iter().any(|g| i.path.starts_with(&format!("{}/", g))));
+        if !keep {
+            dropped.push((i.path.clone(), i.bytes));
+        }
+        keep
     });
-    r.total_bytes = r.items.iter().map(|i| i.bytes).sum();
+    // A folder that counted them in its total no longer holds them. Never below its own size:
+    // a cache sized without its inner items never counted them.
+    for i in r.items.iter_mut().filter(|i| i.total_bytes > i.bytes) {
+        let held: u64 = dropped.iter().filter(|(p, _)| Path::new(p).starts_with(&i.path)).map(|(_, b)| b).sum();
+        i.total_bytes = i.total_bytes.saturating_sub(held).max(i.bytes);
+    }
+    r.total_bytes = r.items.iter().filter(|i| !i.report_only).map(|i| i.bytes).sum();
+    r.report_only_bytes = r.items.iter().filter(|i| i.report_only).map(|i| i.bytes).sum();
+    let mut totals = std::collections::HashMap::new();
+    for i in &r.items {
+        if let Some(project) = i.project.as_deref() {
+            let (bytes, count) = totals.entry(project).or_insert((0, 0));
+            *bytes += i.bytes;
+            *count += 1;
+        }
+    }
+    r.projects.retain_mut(|p| {
+        if checkout_gone(&p.path) {
+            return false;
+        }
+        (p.artifact_bytes, p.item_count) = totals.get(p.path.as_str()).copied().unwrap_or_default();
+        true
+    });
+    r.projects.sort_by_key(|p| std::cmp::Reverse(p.artifact_bytes));
     for b in &mut r.buckets {
         let mine: Vec<&Item> = r.items.iter().filter(|i| i.bucket == b.id).collect();
         b.bytes = mine.iter().map(|i| i.bytes).sum();
@@ -403,7 +447,10 @@ pub fn worktrees(r: &Report) -> Value {
     let mut repos: std::collections::BTreeMap<String, Vec<Value>> = Default::default();
     for p in r.projects.iter().filter(|p| p.kind == "worktree" || p.kind == "repo" || p.kind == "orphan") {
         let key = p.repo.clone().unwrap_or_else(|| p.path.clone());
-        let item = r.items.iter().find(|i| i.path == p.path && i.action.kind == ActionKind::WorktreeRemove);
+        let item = r.items.iter().find(|i| {
+            i.path == p.path && !i.report_only && (i.action.kind == ActionKind::WorktreeRemove
+                || (p.kind == "orphan" && i.action.kind == ActionKind::Delete && i.meta.get("orphan_root").and_then(Value::as_str) == Some(&p.path)))
+        });
         repos.entry(key).or_default().push(json!({
             "path": p.path, "kind": p.kind, "branch": p.branch, "agent": p.agent,
             "last_activity": p.last_activity, "status": p.status, "policy": p.policy,

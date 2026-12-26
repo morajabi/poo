@@ -420,13 +420,12 @@ pub fn item_detail(i: &Item, rule: Option<&crate::catalog::Rule>) {
         ActionKind::None => "none (manage it yourself)".into(),
     };
     kv(&st, "clean", &action);
-    if let Some(r) = rule {
-        if !r.description.is_empty() {
-            kv(&st, "about", &st.dim(&r.description));
-        }
-        if let Some(rec) = &r.recommend {
-            kv(&st, "tip", &st.dim(rec));
-        }
+    let (about, tip) = crate::ops::item_advice(i, rule);
+    if let Some(about) = about {
+        kv(&st, "about", &st.dim(about));
+    }
+    if let Some(tip) = tip.filter(|_| !i.report_only) {
+        kv(&st, "tip", &st.dim(tip));
     }
     if let Some(files) = pack_files {
         println!();
@@ -666,10 +665,13 @@ pub fn worktrees(v: &serde_json::Value) {
                 (Some(true), _) => ("changes", |s, x| s.note(x)),
                 (_, Some(true)) => ("merged", |s, x| s.good(x)),
                 _ if wt["kind"] == "repo" => ("main", |s, x| s.dim(x)),
-                _ => ("clean", |s, x| s.dim(x)),
+                _ if wt["kind"] == "orphan" => ("orphan", |s, x| s.note(x)),
+                (Some(false), _) => ("clean", |s, x| s.dim(x)),
+                _ => ("unknown", |s, x| s.dim(x)),
             };
             let tier = item["tier"].as_str().and_then(Tier::parse).map(|t| st.tier(t)).unwrap_or_else(|| st.dim(&pad("–", 11)));
             let path = std::path::Path::new(wt["path"].as_str().unwrap_or(""));
+            let branch = wt["branch"].as_str().unwrap_or(if wt["kind"] == "orphan" { "" } else { "(detached)" });
             if two_line {
                 let line = format!(
                     "  {}  {}  {}  {}",
@@ -679,7 +681,7 @@ pub fn worktrees(v: &serde_json::Value) {
                     fit_mid(&tilde(path), path_w)
                 );
                 println!("{}", line.trim_end());
-                let extra = [wt["branch"].as_str().unwrap_or("(detached)"), item["id"].as_str().unwrap_or(""), wt["agent"].as_str().unwrap_or("")]
+                let extra = [branch, item["id"].as_str().unwrap_or(""), wt["agent"].as_str().unwrap_or("")]
                     .iter()
                     .filter(|s| !s.is_empty())
                     .cloned()
@@ -695,7 +697,7 @@ pub fn worktrees(v: &serde_json::Value) {
                 tier,
                 if show_agent { format!("{}  ", st.dim(&pad(wt["agent"].as_str().unwrap_or(""), 10))) } else { String::new() },
                 pad(&fit_mid(&tilde(path), path_w), path_w),
-                st.dim(&format!("{}  {}", pad(&fit(wt["branch"].as_str().unwrap_or("(detached)"), branch_w), branch_w), item["id"].as_str().unwrap_or("")))
+                st.dim(&format!("{}  {}", pad(&fit(branch, branch_w), branch_w), item["id"].as_str().unwrap_or("")))
             );
             println!("{}", line.trim_end());
         }

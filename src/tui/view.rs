@@ -674,7 +674,12 @@ pub fn item_lines(i: &Item, app: &App, w: usize, th: &Theme) -> Vec<Line<'static
         lines.push(Line::from(vec![Span::styled("⚑ ", th.note()), Span::raw(r.message.clone()), Span::styled(format!("  ({} mode)", r.level.as_str()), th.dim())]));
     }
     for g in &i.safeguards {
-        lines.push(Line::from(vec![Span::styled("↺ ", th.good()), Span::styled(g.clone(), th.dim())]));
+        let mark = if i.cost == Cost::Data && g.contains("cannot bring it back") {
+            Span::styled("! ", th.note())
+        } else {
+            Span::styled("↺ ", th.good())
+        };
+        lines.push(Line::from(vec![mark, Span::styled(g.clone(), th.dim())]));
     }
     let action = if i.report_only { "none; manage it in its app".into() } else { match i.action.kind {
         ActionKind::Command => format!("runs `{}`", crate::util::shown_command(&i.action.command.clone().unwrap_or_default())),
@@ -685,11 +690,10 @@ pub fn item_lines(i: &Item, app: &App, w: usize, th: &Theme) -> Vec<Line<'static
     } };
     lines.push(Line::raw(""));
     lines.push(kv("action", Span::raw(action), th));
-    if let Some(rule) = app.ctx.cat.rule(&i.rule) {
-        // Report-only items already say this in their safeguard line.
-        if let Some(rec) = rule.recommend.as_ref().filter(|rec| !i.safeguards.iter().any(|g| g.contains(rec.as_str()))) {
-            lines.push(kv("tip", Span::styled(rec.clone(), th.dim()), th));
-        }
+    // Report-only items already say this in their safeguard line.
+    let (_, tip) = crate::ops::item_advice(i, app.ctx.cat.rule(&i.rule));
+    if let Some(tip) = tip.filter(|tip| !i.safeguards.iter().any(|g| g.contains(*tip))) {
+        lines.push(kv("tip", Span::styled(tip.to_string(), th.dim()), th));
     }
     if !i.children.is_empty() {
         lines.push(Line::raw(""));
@@ -824,7 +828,7 @@ fn worktrees(f: &mut Frame, area: Rect, app: &mut App, th: &Theme) {
         let sel = r.item_id.as_ref().map_or(false, |id| app.selected.contains(id));
         let name = format!("{}  {}", std::path::Path::new(&r.path).file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(), r.branch);
         let git_style = match r.state.as_str() {
-            "changes" => th.note(),
+            "changes" | "orphan" => th.note(),
             "merged" => th.good(),
             _ => th.dim(),
         };

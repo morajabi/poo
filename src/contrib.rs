@@ -292,11 +292,22 @@ pub fn read_fixtures(dir: &Path) -> Result<Vec<(String, Fixture)>> {
 
 pub fn fixture_matches(rule: &Rule, fx: &Fixture) -> bool {
     if !fx.files.is_empty() {
-        // Content checks read real files: build the folder in a temp dir.
+        // A content or layout matcher sees a real folder. Each child without
+        // a file entry is a directory. Keep nested fixture paths inside it.
+        let relative = |p: &str| !p.is_empty() && Path::new(p).components().all(|c| matches!(c, std::path::Component::Normal(_)));
+        if !crate::catalog::is_single_name(&fx.name) || !fx.files.keys().all(|p| relative(p))
+            || !fx.children.iter().all(|p| crate::catalog::is_single_name(p)) {
+            return false;
+        }
         let base = std::env::temp_dir().join(format!("poo-fixture-{}-{}", std::process::id(), crate::util::short_hash(&format!("{:?}", fx))));
+        if std::fs::create_dir(&base).is_err() { return false; }
         let dir = base.join(&fx.name);
-        let ok = std::fs::create_dir_all(&dir).is_ok()
-            && fx.files.iter().all(|(n, t)| std::fs::write(dir.join(n), t).is_ok())
+        let ok = std::fs::create_dir(&dir).is_ok()
+            && fx.children.iter().filter(|n| !fx.files.contains_key(*n)).all(|n| std::fs::create_dir(dir.join(n)).is_ok())
+            && fx.files.iter().all(|(n, t)| {
+                let file = dir.join(n);
+                std::fs::create_dir_all(file.parent().unwrap()).is_ok() && std::fs::write(file, t).is_ok()
+            })
             && rule.matches_artifact(&fx.name, &dir, &fx.parent, &fx.children);
         let _ = std::fs::remove_dir_all(&base);
         return ok;
