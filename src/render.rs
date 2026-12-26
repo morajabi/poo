@@ -176,23 +176,24 @@ pub fn overview(r: &Report) {
     }
 
     section(&st, "Areas");
-    let shown: Vec<&BucketSummary> = r.buckets.iter().filter(|b| !b.hidden && !b.report_only && b.count > 0).collect();
+    let areas: Vec<_> = crate::tui::app::areas(r).collect();
+    let shown: Vec<_> = areas.iter().filter(|a| !a.bucket.hidden && a.count > 0).collect();
     let max = shown.iter().map(|b| b.bytes).max().unwrap_or(1).max(1);
-    let name_w = shown.iter().map(|b| cells(&b.name)).max().unwrap_or(10).clamp(10, 26);
+    let name_w = shown.iter().map(|a| cells(&a.bucket.name)).max().unwrap_or(10).clamp(10, 26);
     let bar_w = if w >= 100 { 24 } else if w >= 72 { 12 } else { 4 };
     println!("{}", st.dim(&format!("  {}  {:>9}  {}  {:>10}  {:>6}", pad("", name_w), "size", " ".repeat(bar_w), "not in use", "items")));
-    for b in &shown {
-        let cold = crate::tui::app::bucket_not_in_use(b);
+    for a in &shown {
+        let cold = a.idle;
         println!(
             "  {}  {:>9}  {}  {}  {}",
-            pad(&b.name, name_w),
-            bytes(b.bytes),
-            st.bar(b.bytes as f64 / max as f64, bar_w, Some(&b.color)),
+            pad(&a.bucket.name, name_w),
+            bytes(a.bytes),
+            st.bar(a.bytes as f64 / max as f64, bar_w, Some(&a.bucket.color)),
             if cold > 0 { st.good(&rpad(&bytes(cold), 10)) } else { st.dim(&rpad("–", 10)) },
-            st.dim(&rpad(&b.count.to_string(), 6))
+            st.dim(&rpad(&a.count.to_string(), 6))
         );
     }
-    let hidden: u64 = r.buckets.iter().filter(|b| b.hidden).map(|b| b.bytes).sum();
+    let hidden: u64 = areas.iter().filter(|a| a.bucket.hidden).map(|a| a.bytes).sum();
     if hidden > 0 {
         println!("  {}  {}", st.dim(&pad("hidden areas", name_w)), st.dim(&rpad(&bytes(hidden), 9)));
     }
@@ -200,7 +201,7 @@ pub fn overview(r: &Report) {
     // Report-only areas: shown for context, never counted or cleaned by poo.
     for (name, b, _) in crate::tui::app::elsewhere(r) {
         let id = r.buckets.iter().find(|x| x.name == name).map(|x| x.id.clone()).unwrap_or_default();
-        let tail = format!("  ·  managed in their own apps; see `poo ls {}`", id);
+        let tail = format!("  ·  report only · see `poo ls {}`", id);
         println!("{}", st.dim(&fit(&format!("  {}  {:>9}{}", pad(&name, name_w), bytes(b), tail), w)));
     }
 
@@ -340,7 +341,7 @@ pub fn items(list: &[&Item], show_bucket: bool) {
             st.dim(&pad(&i.id, id_w)),
             st.bold(&rpad(&size, 9)),
             bar,
-            if i.report_only { st.dim(&pad("in its app", 11)) } else { st.tier(i.tier) },
+            if i.report_only { st.dim(&pad("report only", 11)) } else { st.tier(i.tier) },
             if show_used { format!("{}  ", st.dim(&rpad(&used, 9))) } else { String::new() },
             name,
             if grp_w > 4 { format!("  {}", st.dim(&fit(&grp, grp_w))) } else { String::new() }
@@ -370,7 +371,7 @@ pub fn item_detail(i: &Item, rule: Option<&crate::catalog::Rule>) {
     let nested = if i.total_bytes > i.bytes { format!("  ({} with nested items)", bytes(i.total_bytes)) } else { String::new() };
     kv(&st, "size", &format!("{}  {}{}", st.bold(&bytes(i.bytes)), st.dim(&format!("{} files", crate::tui::view::thousands(i.files))), st.dim(&nested)));
     if i.report_only {
-        kv(&st, "status", &st.dim("report only: poo shows it for context and never cleans it; manage it in its app"));
+        kv(&st, "status", &st.dim("report only · poo shows this for context and never cleans it"));
     } else {
         kv(&st, "status", &format!("{}{}", st.tier_w(i.tier, cells(i.tier.label()) + 2), st.dim(i.tier.describe())));
     }

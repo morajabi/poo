@@ -225,7 +225,7 @@ pub fn thousands(n: u64) -> String {
 
 /// Disk parts: other files, found by poo and in use, found and not in use, free.
 pub fn disk_parts(r: &Report) -> [u64; 4] {
-    let not_used: u64 = r.buckets.iter().map(bucket_not_in_use).sum();
+    let not_used: u64 = areas(r).map(|a| a.idle).sum();
     let found = r.total_bytes.min(r.disk.used);
     let in_use = found.saturating_sub(not_used);
     let other = r.disk.used.saturating_sub(found);
@@ -268,8 +268,8 @@ fn overview(f: &mut Frame, area: Rect, app: &mut App, th: &Theme) {
     let [disk, _g, rest, fresh] = Layout::vertical([Constraint::Length(3), Constraint::Length(1), Constraint::Min(4), Constraint::Length(2)]).areas(area);
     f.render_widget(Paragraph::new(disk_block(r, disk.width as usize, th)), disk);
 
-    let mut bs: Vec<&BucketSummary> = r.buckets.iter().filter(|b| !b.hidden && bucket_not_in_use(b) > 0).collect();
-    bs.sort_by_key(|b| std::cmp::Reverse(bucket_not_in_use(b)));
+    let mut bs: Vec<_> = areas(r).filter(|a| !a.bucket.hidden && a.idle > 0).collect();
+    bs.sort_by_key(|a| std::cmp::Reverse(a.idle));
     let away = elsewhere(r);
     let area_h = (bs.len().max(1) + 2 + if away.is_empty() { 0 } else { away.len() + 1 }) as u16;
     let plans_h = (r.plans.len() * 2 + 2) as u16;
@@ -303,17 +303,18 @@ fn overview(f: &mut Frame, area: Rect, app: &mut App, th: &Theme) {
     f.render_widget(Paragraph::new(lines), fresh);
 }
 
-fn areas_panel(f: &mut Frame, area: Rect, bs: &[&BucketSummary], away: &[(String, u64, Option<String>)], th: &Theme) {
+fn areas_panel(f: &mut Frame, area: Rect, bs: &[Area<'_>], away: &[(String, u64, Option<String>)], th: &Theme) {
     let block = panel("Not in use, by area", th, false);
     let inner = block.inner(area);
     f.render_widget(block, area);
-    let max = bs.first().map(|b| bucket_not_in_use(b)).unwrap_or(1).max(1);
+    let max = bs.first().map(|a| a.idle).unwrap_or(1).max(1);
     let w = inner.width as usize;
     let name_w = (w / 3).clamp(10, 24);
     let bar_w = w.saturating_sub(name_w + 10 + 12 + 3).min(30);
     let mut lines = vec![];
-    for b in bs {
-        let n = bucket_not_in_use(b);
+    for a in bs {
+        let b = a.bucket;
+        let n = a.idle;
         let mut l = vec![Span::raw(pad(&b.name, name_w)), Span::raw(" ")];
         if bar_w >= 4 {
             l.extend(bar_spans(n as f64 / max as f64, bar_w, th.hex(&b.color), th));
@@ -321,7 +322,7 @@ fn areas_panel(f: &mut Frame, area: Rect, bs: &[&BucketSummary], away: &[(String
         }
         l.push(Span::styled(rpad(&bytes(n), 9), th.good()));
         if w > name_w + bar_w + 24 {
-            l.push(Span::styled(format!("  of {}", bytes(b.bytes)), th.dim()));
+            l.push(Span::styled(format!("  of {}", bytes(a.bytes)), th.dim()));
         }
         lines.push(Line::from(l));
     }
@@ -335,7 +336,7 @@ fn areas_panel(f: &mut Frame, area: Rect, bs: &[&BucketSummary], away: &[(String
     for (name, b, _) in away {
         lines.push(Line::from(vec![
             Span::styled(pad(name, name_w), th.dim()),
-            Span::styled(fit(&format!(" {} · manage in their apps", bytes(*b)), w.saturating_sub(name_w)), th.dim()),
+            Span::styled(fit(&format!(" {} · report only", bytes(*b)), w.saturating_sub(name_w)), th.dim()),
         ]));
     }
     f.render_widget(Paragraph::new(lines), inner);
@@ -522,7 +523,7 @@ fn browse(f: &mut Frame, area: Rect, app: &mut App, th: &Theme) {
         l.push(Span::styled(rpad(&bytes(r.bytes), 9), th.bold()));
         l.push(Span::raw("  "));
         match r.tier {
-            _ if r.report_only => l.push(Span::styled(pad("in its app", 11), th.dim())),
+            _ if r.report_only => l.push(Span::styled(pad("report only", 11), th.dim())),
             Some(t) => l.push(tier_span(t, 11, th)),
             None => l.push(Span::styled(pad(&if r.free_bytes > 0 { bytes(r.free_bytes) } else { "–".into() }, 11), if r.free_bytes > 0 { th.good() } else { th.dim() })),
         }
@@ -640,7 +641,7 @@ pub fn item_lines(i: &Item, app: &App, w: usize, th: &Theme) -> Vec<Line<'static
     let size = if i.total_bytes > i.bytes { format!("{}  ({} with nested)", bytes(i.bytes), bytes(i.total_bytes)) } else { bytes(i.bytes) };
     lines.push(kv("size", Span::raw(format!("{}  ·  {} files", size, thousands(i.files))), th));
     if i.report_only {
-        lines.push(Line::from(vec![Span::styled(format!("{:<10}", "status"), th.dim()), Span::styled("report only  shown for context; manage it in its app".to_string(), th.dim())]));
+        lines.push(Line::from(vec![Span::styled(format!("{:<10}", "status"), th.dim()), Span::styled("report only  shown for context".to_string(), th.dim())]));
     } else {
         lines.push(Line::from(vec![Span::styled(format!("{:<10}", "status"), th.dim()), Span::styled(i.tier.label().to_string(), th.tier(i.tier)), Span::styled(format!("  {}", i.tier.describe()), th.dim())]));
     }
@@ -681,7 +682,7 @@ pub fn item_lines(i: &Item, app: &App, w: usize, th: &Theme) -> Vec<Line<'static
         };
         lines.push(Line::from(vec![mark, Span::styled(g.clone(), th.dim())]));
     }
-    let action = if i.report_only { "none; manage it in its app".into() } else { match i.action.kind {
+    let action = if i.report_only { "none (report only)".into() } else { match i.action.kind {
         ActionKind::Command => format!("runs `{}`", crate::util::shown_command(&i.action.command.clone().unwrap_or_default())),
         ActionKind::WorktreeRemove => "git worktree remove".into(),
         ActionKind::Delete => "delete".into(),
@@ -1200,6 +1201,26 @@ mod tests {
         assert_eq!(disk_parts(&r)[2], 100);
         assert_eq!(bucket_not_in_use(&r.buckets[1]), 0);
         assert_eq!(elsewhere(&r).len(), 1);
+
+        // An ordinary bucket has 100 cold, 100 warm and another 40 cold
+        // bytes for context only. Its raw inventory stays available in Browse.
+        let mut r = r;
+        r.total_bytes = 200;
+        r.buckets[0].bytes = 240;
+        r.buckets[0].count = 3;
+        r.buckets[0].tiers.insert("warm".into(), 100);
+        r.buckets[0].tiers.insert("cold".into(), 140);
+        r.items.push(serde_json::from_value(serde_json::json!({
+            "id": "ignored", "path": "/repo/output", "name": "output", "rule": "git.ignored",
+            "bucket": "build", "group": "Git", "bytes": 40, "total_bytes": 40, "files": 1,
+            "tier": "cold", "cost": "data", "reasons": [], "action": {"kind": "none"},
+            "report_only": true, "recommend": "Keep these files."
+        })).unwrap());
+        let a = areas(&r).next().unwrap();
+        assert_eq!((a.bytes, a.count, a.idle), (200, 2, 100));
+        assert_eq!(a.bucket.bytes, 240);
+        assert_eq!(disk_parts(&r), [500, 100, 100, 300]);
+        assert_eq!(elsewhere(&r)[0], ("build".into(), 40, Some("Keep these files.".into())));
     }
 
     #[test]

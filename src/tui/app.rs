@@ -288,20 +288,19 @@ impl App {
         let level = &self.nav.last().unwrap().level;
         let searching = !self.query.is_empty() && !matches!(level, Level::Items { .. });
         let mut rows: Vec<BRow> = match level {
-            Level::Buckets if !searching => r
-                .buckets
-                .iter()
-                .filter(|b| !b.hidden && b.count > 0)
-                .map(|b| BRow {
-                    name: b.name.clone(),
-                    bytes: b.bytes,
-                    count: b.count,
-                    free_bytes: bucket_not_in_use(b),
-                    report_only: b.report_only,
+            Level::Buckets if !searching => areas(r)
+                .filter(|a| !a.bucket.hidden && a.bucket.count > 0)
+                .map(|a| BRow {
+                    name: a.bucket.name.clone(),
+                    // Browse includes every row, even the ones shown only for context.
+                    bytes: a.bucket.bytes,
+                    count: a.bucket.count,
+                    free_bytes: a.idle,
+                    report_only: a.count == 0,
                     tier: None,
                     last_used: None,
-                    color: Some(b.color.clone()),
-                    kind: BKind::Bucket(b.id.clone()),
+                    color: Some(a.bucket.color.clone()),
+                    kind: BKind::Bucket(a.bucket.id.clone()),
                 })
                 .collect(),
             Level::Groups { bucket, .. } if !searching => {
@@ -319,6 +318,7 @@ impl App {
                         color: None,
                         kind: BKind::Group { bucket: bucket.clone(), group: i.group.clone() },
                     });
+                    g.report_only &= i.report_only;
                     g.bytes += i.bytes;
                     g.count += 1;
                     if cleanable(i) {
@@ -920,14 +920,42 @@ pub fn bucket_not_in_use(b: &crate::model::BucketSummary) -> u64 {
     }
 }
 
-/// Report-only areas with something in them: (name, bytes, owner hint from the largest item).
-pub fn elsewhere(r: &crate::model::Report) -> Vec<(String, u64, Option<String>)> {
-    r.buckets
-        .iter()
-        .filter(|b| b.report_only && b.bytes > 0)
-        .map(|b| {
-            let hint = r.items.iter().filter(|i| i.bucket == b.id && i.recommend.is_some()).max_by_key(|i| i.bytes).and_then(|i| i.recommend.clone());
-            (b.name.clone(), b.bytes, hint)
+/// The saved bucket is an inventory. For the overview, count only the
+/// rows included in Report.total_bytes, even when one rule in an ordinary
+/// bucket (e.g. git.ignored) is report-only.
+pub(crate) struct Area<'a> {
+    pub bucket: &'a BucketSummary,
+    pub bytes: u64,
+    pub count: usize,
+    pub idle: u64,
+}
+
+pub(crate) fn areas(r: &Report) -> impl Iterator<Item = Area<'_>> {
+    r.buckets.iter().map(|b| {
+        if b.report_only {
+            return Area { bucket: b, bytes: 0, count: 0, idle: 0 };
+        }
+        let mut a = Area { bucket: b, bytes: b.bytes, count: b.count, idle: bucket_not_in_use(b) };
+        for i in r.items.iter().filter(|i| i.report_only && i.bucket == b.id) {
+            a.count = a.count.saturating_sub(1);
+            a.bytes = a.bytes.saturating_sub(i.bytes);
+            if cleanable_tier(i.tier) {
+                a.idle = a.idle.saturating_sub(i.bytes);
+            }
+        }
+        a
+    })
+}
+
+/// Report-only rows by area, including the report-only part of mixed buckets.
+pub fn elsewhere(r: &Report) -> Vec<(String, u64, Option<String>)> {
+    areas(r)
+        .filter(|a| a.bucket.bytes > a.bytes)
+        .map(|a| {
+            let b = a.bucket;
+            let hint = r.items.iter().filter(|i| i.report_only && i.bucket == b.id && i.recommend.is_some())
+                .max_by_key(|i| i.bytes).and_then(|i| i.recommend.clone());
+            (b.name.clone(), b.bytes - a.bytes, hint)
         })
         .collect()
 }
