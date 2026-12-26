@@ -1536,8 +1536,20 @@ const PROBE_TIMEOUT_SECS: u64 = 30;
 pub fn admit_static(item: &Item, cat: &Catalog, mode: RiskLevel, max_tier: Option<Tier>, allowed_roots: &[PathBuf]) -> Result<Vec<String>, String> {
     let mut warnings = vec![];
     // Report-only items are never cleaned, in any mode.
-    if item.report_only || cat.rule(&item.rule).map_or(false, |r| r.report_only) {
+    let rule = cat.rule(&item.rule);
+    if item.report_only || rule.is_some_and(|r| r.report_only) {
         return Err(report_only_message(item));
+    }
+    // A cached report can predate a rule split. Session data moved out of
+    // a scratch rule, for example, has lost that rule's approval.
+    if let Some(r) = rule.filter(|r| r.kind == RuleKind::Path) {
+        let p = Path::new(&item.path);
+        let name = p.file_name().unwrap_or_default().to_string_lossy();
+        let base = if r.each { p.parent() } else { Some(p) };
+        if r.path_excluded(p) || r.exclude.matches(&name) || (r.each && name == ".DS_Store")
+            || !base.is_some_and(|b| r.paths.iter().any(|pattern| crate::fsutil::matches_path_glob(&expand(pattern), b))) {
+            return Err("this path is no longer covered by its rule. Scan again".into());
+        }
     }
     // A Docker item from a scan that did not record its daemon (an older report) is refused.
     if item.path.starts_with("docker://") && item.action.kind == ActionKind::Command {
@@ -1569,7 +1581,7 @@ pub fn admit_static(item: &Item, cat: &Catalog, mode: RiskLevel, max_tier: Optio
             warnings.push(format!("{}: {}", r.tag, r.message));
         }
     }
-    warnings.extend(floor_check_rule(item, cat.rule(&item.rule), mode, allowed_roots)?);
+    warnings.extend(floor_check_rule(item, rule, mode, allowed_roots)?);
     Ok(warnings)
 }
 

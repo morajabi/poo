@@ -102,7 +102,8 @@ cost = "data"
 tier = "review"
 tags = ["ai", "agent", "claude", "history"]
 stacks = ["ai", "claude"]
-description = "Conversation history per project that Claude Code uses for resume and memory; projects you no longer work on can go."
+description = "Claude Code transcripts and auto memory for one project. Deleting the folder loses both."
+recommend = "Claude Code normally removes old transcripts after 30 days. Adjust cleanupPeriodDays in ~/.claude/settings.json or check /status for retention warnings. To preview removing a project's history and memory, run `claude purge <project-path> --dry-run` with the actual project path."
 
 [[rule]]
 id = "claude.file-history"
@@ -118,12 +119,26 @@ stacks = ["ai", "claude"]
 description = "Snapshots Claude Code keeps so it can rewind edits."
 
 [[rule]]
+id = "claude.session-data"
+name = "Claude Code pastes and session variables"
+bucket = "ai"
+group = "Agent history"
+kind = "path"
+paths = ["~/.claude/paste-cache", "~/.claude/session-env"]
+cost = "data"
+tier = "review"
+tags = ["ai", "agent", "claude", "history"]
+stacks = ["ai", "claude"]
+description = "Large pastes used when recalling prompts and environment variables saved by session hooks."
+recommend = "Leave these to Claude Code's retention sweep. Deleting them early can lose pasted text in recalled prompts or variables saved by hooks."
+
+[[rule]]
 id = "claude.scratch"
 name = "Claude Code scratch state"
 bucket = "ai"
 group = "Agent caches"
 kind = "path"
-paths = ["~/.claude/shell-snapshots", "~/.claude/debug", "~/.claude/statsig", "~/.claude/todos", "~/.claude/paste-cache", "~/.claude/telemetry", "~/.claude/session-env", "~/.claude/downloads", "~/.cache/claude/staging"]
+paths = ["~/.claude/shell-snapshots", "~/.claude/debug", "~/.claude/statsig", "~/.claude/todos", "~/.claude/telemetry", "~/.claude/downloads", "~/.cache/claude/staging"]
 cost = "none"
 contents = true
 min_age_days = 7
@@ -474,6 +489,26 @@ running_apps = ["Cursor"]
 tags = ["ai", "cursor", "history"]
 stacks = ["ai", "cursor"]
 description = "Cursor's local database of AI-written code attribution, which can grow to gigabytes; Cursor starts a new one when it is gone."
+
+[[rule]]
+id = "cursor.state-db"
+name = "Cursor chat database"
+bucket = "elsewhere"
+group = "Agent history"
+kind = "path"
+paths = [
+  "~/Library/Application Support/Cursor/User/globalStorage/state.vscdb",
+  "~/Library/Application Support/Cursor/User/globalStorage/state.vscdb-wal",
+  "~/Library/Application Support/Cursor/User/globalStorage/state.vscdb-shm",
+  "~/Library/Application Support/Cursor/User/globalStorage/state.vscdb.backup",
+]
+cost = "data"
+action = "none"
+report_only = true
+tags = ["ai", "editor", "cursor", "history"]
+stacks = ["ai", "cursor"]
+description = "Cursor's chat history, checkpoints and global state, including pending database writes and older backups."
+recommend = "Keep the database and its write-ahead log together. In Cursor's Command Palette, run GC Agent KV Blobs to remove unused data while keeping chats. Let it finish, then fully quit Cursor. The file may stay the same size. Delete Old Chats removes history by age."
 
 [[rule]]
 id = "copilot.cli-versions"

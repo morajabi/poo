@@ -527,6 +527,25 @@ pub fn has_glob(s: &str) -> bool {
     s.contains('*') || s.contains('?') || s.contains('[') || s.contains('{')
 }
 
+/// Match a cached path the same way `expand_glob` walks it, without listing
+/// siblings. A wildcard covers one component, never the rest of the path.
+pub(crate) fn matches_path_glob(pattern: &Path, path: &Path) -> bool {
+    let mut parts = path.components();
+    for component in pattern.components() {
+        let Some(actual) = parts.next() else { return false };
+        let text = component.as_os_str().to_string_lossy();
+        if has_glob(&text) {
+            let Ok(glob) = globset::Glob::new(&text) else { return false };
+            if !matches!(actual, std::path::Component::Normal(_)) || !glob.compile_matcher().is_match(actual.as_os_str()) {
+                return false;
+            }
+        } else if component != actual {
+            return false;
+        }
+    }
+    parts.next().is_none()
+}
+
 /// Expands a path pattern component by component. Only matching components read directories.
 pub fn expand_glob(pattern: &Path) -> Vec<PathBuf> {
     let mut current: Vec<PathBuf> = vec![PathBuf::from("/")];
