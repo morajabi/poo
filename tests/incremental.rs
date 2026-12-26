@@ -478,3 +478,76 @@ fn swiftpm_nested_output_updates() {
     let (incremental, _) = items(false);
     assert_eq!(incremental, items(true).0);
 }
+
+#[test]
+fn linked_checkout_changes_outside_the_watched_roots_are_not_cached() {
+    let env = Env::new("linked-head");
+    let repo = env.dir.join("external");
+    let wt = env.root().join("topic");
+    std::fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join("Cargo.toml"), "[package]\n").unwrap();
+    std::fs::write(repo.join(".gitignore"), "/target/\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "base"]);
+    git(&repo, &["worktree", "add", "-qb", "topic", wt.to_str().unwrap()]);
+    let target = wt.join("target");
+    write_mb(&target.join("debug/tool"), 2);
+    let read = |full: bool| {
+        let args = if full { &["scan", "--full", "--json"][..] } else { &["scan", "--json"][..] };
+        let (_, log) = env.poo_with(args, &[("POO_NO_GH", "1".into())]);
+        let report: poo::model::Report = serde_json::from_slice(&std::fs::read(env.dir.join("poo/state/report.json")).unwrap()).unwrap();
+        let at = |path: &Path| report.items.iter().find(|i| Path::new(&i.path) == path).cloned().unwrap();
+        (at(&wt), at(&target), log)
+    };
+    settle();
+    let (parent, _, _) = read(true);
+    assert_eq!(parent.meta["merged"], true);
+    git(&wt, &["checkout", "-qb", "next"]);
+    git(&repo, &["worktree", "lock", wt.to_str().unwrap()]);
+    settle();
+    let (locked, artifact, log) = read(false);
+    assert!(log.contains("ms  replay") && !log.contains("full walk:"), "{log}");
+    assert_eq!(locked.meta["branch"], "next");
+    assert_eq!(artifact.meta["branch"], "next");
+    assert!(locked.risks.iter().any(|r| r.tag == "locked"));
+    git(&repo, &["worktree", "unlock", wt.to_str().unwrap()]);
+    std::fs::write(wt.join("unsent"), "new work").unwrap();
+    git(&wt, &["add", "unsent"]);
+    git(&wt, &["commit", "-qm", "unmerged"]);
+    settle();
+    assert_eq!(read(false).0.meta["merged"], false);
+
+    // Nothing changes in the watched checkout. Only main moves.
+    git(&repo, &["merge", "--ff-only", "next"]);
+    let (merged, _, _) = read(false);
+    assert_eq!(merged.meta["merged"], true);
+    assert_eq!(merged.meta, read(true).0.meta);
+
+    std::fs::rename(&repo, env.dir.join("offline")).unwrap();
+    let (orphan, artifact, _) = read(false);
+    assert_eq!(orphan.tier, poo::model::Tier::Review);
+    assert_eq!(artifact.tier, poo::model::Tier::Review);
+    assert_eq!(artifact.meta["orphan_root"], wt.to_str().unwrap());
+    assert_eq!(artifact.meta, read(true).1.meta);
+}
+
+#[test]
+fn incremental_scan_drops_a_go_build_cache_that_gained_a_fuzz_corpus() {
+    let env = Env::new("go-fuzz");
+    let cache = env.root().join("project/private");
+    for shard in 0..256 {
+        std::fs::create_dir_all(cache.join(format!("{shard:02x}"))).unwrap();
+    }
+    std::fs::write(cache.join("README"), "This directory holds cached build artifacts from the Go build system.\n").unwrap();
+    std::fs::write(cache.join("trim.txt"), "1735689600").unwrap();
+    write_mb(&cache.join(format!("00/{}-d", "0".repeat(64))), 2);
+    settle();
+    let (before, _) = env.items(true);
+    assert_eq!(before.get("/project/private delete"), Some(&2));
+    write_mb(&cache.join("fuzz/seed"), 1);
+    settle();
+    let (after, _) = env.items(false);
+    assert!(!after.contains_key("/project/private delete"));
+    assert_eq!(after, env.items(true).0);
+}

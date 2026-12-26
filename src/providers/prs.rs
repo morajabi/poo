@@ -24,6 +24,12 @@ struct Entry {
     answer: Option<Answer>,
 }
 
+impl Entry {
+    fn expires_at(&self) -> i64 {
+        self.checked_at.saturating_add(if self.answer.is_some() { RECHECK } else { FAILED_RETRY })
+    }
+}
+
 struct Remote {
     slug: String,
     info: git::GitHubRepo,
@@ -34,6 +40,8 @@ type Entries = HashMap<String, Entry>;
 
 pub struct PrCache {
     enabled: bool,
+    cache_only: bool,
+    next_check: Mutex<Option<i64>>,
     path: PathBuf,
     entries: Mutex<Entries>,
     changes: Mutex<Entries>,
@@ -45,26 +53,51 @@ fn read_entries(path: &Path) -> Entries {
 }
 
 impl PrCache {
+    pub(crate) fn enabled(requested: bool) -> bool {
+        requested && std::env::var_os("POO_NO_GH").is_none() && which("gh").is_some()
+    }
+
     pub fn load(enabled: bool) -> Self {
         let path = crate::config::state_dir().join("prs.json");
-        let enabled = enabled && std::env::var_os("POO_NO_GH").is_none() && which("gh").is_some();
+        let enabled = Self::enabled(enabled);
         let entries = if enabled { read_entries(&path) } else { Entries::new() };
-        Self { enabled, path, entries: Mutex::new(entries), changes: Mutex::default(), remotes: Mutex::default() }
+        Self { enabled, cache_only: false, next_check: Mutex::default(), path, entries: Mutex::new(entries), changes: Mutex::default(), remotes: Mutex::default() }
+    }
+
+    /// Admission can use the scan's still-current proof. Never start a
+    /// network lookup or extend the life of a stale answer during cleanup.
+    pub(crate) fn for_clean(enabled: bool) -> Self {
+        Self { cache_only: true, ..Self::load(enabled) }
+    }
+
+    /// An incremental scan must not extend an existing answer's lifetime by
+    /// another full interval. Only count answers this scan actually used.
+    pub(crate) fn next_check(&self) -> Option<i64> {
+        *self.next_check.lock().unwrap()
+    }
+
+    fn use_entry(&self, entry: &Entry) -> Option<Answer> {
+        let mut next = self.next_check.lock().unwrap();
+        *next = Some(next.unwrap_or(i64::MAX).min(entry.expires_at()));
+        entry.answer.clone()
     }
 
     fn cached(&self, key: String, lookup: impl FnOnce() -> Option<Answer>) -> Option<Answer> {
         let checked_at = now();
         if let Some(e) = self.entries.lock().unwrap().get(&key) {
             // Even a merged result can be superseded when someone reuses a branch.
-            let ttl = if e.answer.is_some() { RECHECK } else { FAILED_RETRY };
-            if (0..ttl).contains(&checked_at.saturating_sub(e.checked_at)) {
-                return e.answer.clone();
+            if (e.checked_at..e.expires_at()).contains(&checked_at) {
+                return self.use_entry(e);
             }
+        }
+        if self.cache_only {
+            return None;
         }
         let entry = Entry { checked_at, answer: lookup() };
         self.entries.lock().unwrap().insert(key.clone(), entry.clone());
-        self.changes.lock().unwrap().insert(key, entry.clone());
-        entry.answer
+        let answer = self.use_entry(&entry);
+        self.changes.lock().unwrap().insert(key, entry);
+        answer
     }
 
     fn remote(&self, repo: &Path) -> Option<Remote> {
@@ -146,5 +179,29 @@ impl PrCache {
         if let Ok(data) = serde_json::to_vec(&entries) {
             let _ = replace_file(&self.path, data);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_used_answers_set_the_next_scan_deadline() {
+        let cache = PrCache::for_clean(false);
+        let at = now();
+        let reply = |age| Entry { checked_at: at - age, answer: Some(Answer::Pulls(vec![])) };
+        cache.entries.lock().unwrap().extend([
+            ("old".into(), reply(RECHECK - 60)),
+            ("new".into(), reply(5)),
+            ("expired".into(), reply(RECHECK)),
+        ]);
+        let lookup = |key: &str| cache.cached(key.into(), || panic!("cleanup must be offline"));
+        assert!(lookup("expired").is_none());
+        assert_eq!(cache.next_check(), None);
+        assert!(lookup("new").is_some());
+        assert_eq!(cache.next_check(), Some(at - 5 + RECHECK));
+        assert!(lookup("old").is_some());
+        assert_eq!(cache.next_check(), Some(at + 60));
     }
 }

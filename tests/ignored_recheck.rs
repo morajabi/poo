@@ -27,7 +27,7 @@ fn a_folder_the_scan_calls_ignored_is_cleaned_unless_that_changed() {
 
     // .gitignore names a folder inside .cache, not .cache itself. The package sits below the
     // checkout's root, so the clean asks about it from there.
-    let caches = ["nested", "changed", "tracked", "checkout"].map(|name| {
+    let caches = ["nested", "changed", "tracked", "checkout", "overlap"].map(|name| {
         let repo = root.join(name);
         let cache = repo.join("web/.cache");
         std::fs::create_dir_all(cache.join("lint")).unwrap();
@@ -49,7 +49,7 @@ fn a_folder_the_scan_calls_ignored_is_cleaned_unless_that_changed() {
     });
 
     // After the scan: a file git does not ignore appears in one, another's file is staged.
-    let [nested, changed, tracked, checkout] = &caches;
+    let [nested, changed, tracked, checkout, overlap] = &caches;
     let explained = |p: &Path| ops::explain(&ctx, Some(&report), p.to_str().unwrap())["git_ignored"].as_bool().unwrap();
     assert!(explained(nested));
     std::fs::write(changed.join("notes.txt"), "mine").unwrap();
@@ -59,9 +59,21 @@ fn a_folder_the_scan_calls_ignored_is_cleaned_unless_that_changed() {
     git(checkout, &["init", "-q", "lint/repo"]);
     std::fs::write(checkout.join("lint/repo/work"), "mine").unwrap();
     assert!(explained(checkout), "only the outer repository was queried");
+    // The local index can truthfully report .cache/ as ignored while a
+    // containing checkout tracks an edited file inside it.
+    let web = overlap.parent().unwrap();
+    git(web, &["add", "-f", ".cache/lint/a"]);
+    std::fs::write(overlap.join("lint/a"), vec![2; 100_000]).unwrap();
+    git(web, &["init", "-q"]);
+    std::fs::write(web.join(".gitignore"), "/.cache/lint/\n").unwrap();
+    assert!(poo::providers::git::is_ignored_dir(web, std::ffi::OsStr::new(".cache")));
     let refreshed = scan::scan(&ctx.cfg, &ctx.cat, &opts);
     let guarded = refreshed.items.iter().find(|i| Path::new(&i.path) == checkout).unwrap();
     assert_eq!(guarded.tier, poo::model::Tier::Protected);
+    let edited = refreshed.items.iter().find(|i| Path::new(&i.path) == overlap).unwrap();
+    assert_eq!(edited.tier, poo::model::Tier::Protected);
+    let danger = CleanOptions { mode: RiskLevel::Danger, ..Default::default() };
+    assert!(clean::admit(edited, &ctx.cat, &danger, &[]).is_err());
 
     // Force: the folders were written a moment ago.
     let force = CleanOptions { mode: RiskLevel::Force, ..Default::default() };
@@ -74,6 +86,8 @@ fn a_folder_the_scan_calls_ignored_is_cleaned_unless_that_changed() {
     assert!(!nested.exists());
     assert_eq!(outcome(checkout), ("skipped", Some("the ignored folder contains a Git repository")));
     assert!(checkout.join("lint/repo/work").exists());
+    assert_eq!(outcome(overlap), ("skipped", Some("Git may track files in this folder")));
+    assert_eq!(std::fs::read(overlap.join("lint/a")).unwrap(), vec![2; 100_000]);
     for kept in [changed, tracked] {
         assert_eq!(outcome(kept), ("skipped", Some("git does not confirm it is ignored")));
         assert!(kept.join("lint/a").exists());

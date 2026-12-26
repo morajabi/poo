@@ -232,6 +232,13 @@ impl Rule {
         }
     }
 
+    /// Recheck a cached artifact using the same evidence as a fresh walk.
+    pub(crate) fn still_matches_artifact(&self, path: &Path) -> bool {
+        use crate::fsutil::{names, read_entries_lite};
+        let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else { return false };
+        self.matches_artifact(&name.to_string_lossy(), path, &names(&read_entries_lite(parent)), &names(&read_entries_lite(path)))
+    }
+
     /// `path_excludes`: full paths this rule leaves alone, whatever else matches.
     pub fn path_excluded(&self, path: &Path) -> bool {
         let p = path.to_string_lossy();

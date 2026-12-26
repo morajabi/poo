@@ -3,7 +3,7 @@
 
 use crate::catalog::Catalog;
 use crate::config::state_dir;
-use crate::fsutil::{names, read_entries};
+use crate::fsutil::read_entries;
 use crate::model::{ActionKind, Item, RiskLevel, RuleKind, Tier};
 use crate::procs::{self, Proc};
 use crate::providers::git;
@@ -37,6 +37,8 @@ pub struct CleanOptions {
     pub unattended: bool,
     /// `scan.hot_minutes`: a worktree with git activity this recent is in use.
     pub hot_minutes: u64,
+    /// Reuse a scan's still-current PR evidence when allowed. Never fetch at clean time.
+    pub pr_lookup: bool,
     /// The user's configured roots on external volumes (`safe_configured_roots`).
     pub allowed_roots: Vec<PathBuf>,
 }
@@ -54,6 +56,7 @@ impl Default for CleanOptions {
             safety: Default::default(),
             unattended: false,
             hot_minutes: 60,
+            pr_lookup: true,
             allowed_roots: vec![],
         }
     }
@@ -73,6 +76,7 @@ impl CleanOptions {
             safety: std::sync::Arc::new(crate::safety::Safety::new(&cfg.safety)),
             unattended: false,
             hot_minutes: cfg.scan.hot_minutes as u64,
+            pr_lookup: cfg.scan.pr_lookup,
             allowed_roots: safe_configured_roots(&cfg.roots),
         }
     }
@@ -653,19 +657,43 @@ pub(crate) fn check_container(rule: &crate::catalog::Rule, path: &Path, inner: O
 /// A restored or replaced checkout needs a fresh review in every mode. Older
 /// reports offered a plain deletion without identifying the broken registration.
 fn check_orphan(item: &Item, cat: &Catalog) -> Result<(), String> {
+    let path = Path::new(&item.path);
     let Some(root) = item.meta.get("orphan_root").and_then(|v| v.as_str()).map(Path::new) else {
-        if item.action.kind == ActionKind::Delete && cat.rule(&item.rule).and_then(|r| r.provider.as_deref()) == Some("git-worktrees") {
+        let rule = cat.rule(&item.rule);
+        if item.action.kind == ActionKind::Delete && rule.and_then(|r| r.provider.as_deref()) == Some("git-worktrees") {
             return Err("this report did not record the missing worktree registration. Scan again".into());
         }
         return Ok(());
     };
-    let path = Path::new(&item.path);
     let prior = item.meta.get("orphan_git_dir").and_then(|v| v.as_str()).map(Path::new);
     if !git::still_orphaned(root, path) || prior.is_none() || git::git_dir(root).as_deref() != prior {
         return Err("the worktree registration changed. Scan again".into());
     }
-    if path != root && crate::hints::git_below(path)?.is_some() {
+    // Ignore only this orphan's own broken gitfile. A separate checkout
+    // inside it would be lost even if only the parent ID were selected.
+    let own = root.join(".git");
+    let dev = crate::fsutil::dev_of(path).ok_or("could not inspect the folder")?;
+    let other = crate::hints::first_below(path, &|p, _| {
+        if p != own && crate::hints::git_marker(p) { crate::hints::Look::Hit } else { crate::hints::Look::Go }
+    }, Some(dev))?;
+    if other.is_some() {
         return Err("the folder is in or contains another checkout".into());
+    }
+    Ok(())
+}
+
+/// A build directory can contain tracked fixtures, even in a checkout
+/// where an inner repository ignores the same path. A stale report or a
+/// failed index read never authorizes deleting a tracked edit.
+pub(crate) fn artifact_index_check(rule: &crate::catalog::Rule, path: &Path, orphan: Option<&Path>) -> Result<(), String> {
+    if rule.kind != RuleKind::Artifact {
+        return Ok(());
+    }
+    if rule.ignored && !git::is_ignored_dir(path.parent().ok_or("no parent")?, path.file_name().ok_or("no folder name")?) {
+        return Err("git does not confirm it is ignored".into());
+    }
+    if orphan.is_some_and(|root| !git::still_orphaned(root, path)) || crate::hints::tracked_in_checkout(path, orphan) {
+        return Err("Git may track files in this folder".into());
     }
     Ok(())
 }
@@ -683,22 +711,8 @@ fn still_matches(item: &Item, cat: &Catalog) -> Result<(), String> {
         crate::hints::still_declared(Path::new(&item.path), item.project.as_deref().map(Path::new))
             .map_err(|e| format!("its hint no longer holds: {}", e))?;
     }
-    if rule.kind == RuleKind::Artifact {
-        let p = Path::new(&item.path);
-        let parent = p.parent().ok_or("no parent")?;
-        let name = p.file_name().ok_or("no folder name")?;
-        let parent_names = names(&read_entries(parent));
-        let child_names = names(&read_entries(p));
-        if !rule.matches_artifact(&name.to_string_lossy(), p, &parent_names, &child_names) {
-            return Err("no longer matches its rule".into());
-        }
-        let orphan = item.meta.get("orphan_root").and_then(|v| v.as_str()).map(Path::new);
-        if rule.provider.as_deref() == Some("go-build-cache") && crate::hints::tracked_in_checkout(p, orphan) {
-            return Err("Git may track files in this build cache".into());
-        }
-        if rule.ignored && !git::is_ignored_dir(parent, name) {
-            return Err("git does not confirm it is ignored".into());
-        }
+    if rule.kind == RuleKind::Artifact && !rule.still_matches_artifact(Path::new(&item.path)) {
+        return Err("no longer matches its rule".into());
     }
     check_container(rule, Path::new(&item.path), item.meta.get("inner"))
 }
@@ -1047,6 +1061,48 @@ fn operation_check(wt: &Path, mode: RiskLevel) -> Result<(), String> {
     }
 }
 
+/// A worktree path can be reused or switched without touching the build
+/// directory. A lock added since the scan must stop us before a stash or move.
+fn checkout_check(item: &Item, wt: &Path) -> Result<(), String> {
+    let Some(saved) = item.meta.get("checkout_head").and_then(|v| v.as_str()) else {
+        if item.meta.get("merged").is_some_and(|v| v == true) {
+            return Err("this report did not record the checkout commit. Scan again".into());
+        }
+        return Ok(());
+    };
+    let Some((head, branch)) = git::checkout_head(wt) else {
+        return Err("could not verify the checkout commit. Scan again".into());
+    };
+    let repo = git::common_dir(wt).and_then(|c| git::repo_for_common(&c));
+    if head != saved || branch.as_deref() != item.meta.get("branch").and_then(|v| v.as_str())
+        || repo.is_none() || repo.as_deref() != item.repo.as_deref().map(Path::new) {
+        return Err("the checkout, branch or commit changed. Scan again".into());
+    }
+    if git::git_dir(wt).is_none_or(|d| d.join("locked").try_exists().unwrap_or(true))
+        && !item.risks.iter().any(|r| r.tag == "locked") {
+        return Err("the worktree may have been locked since this scan. Scan again".into());
+    }
+    Ok(())
+}
+
+fn landing_check(item: &Item, opts: &CleanOptions) -> Result<(), String> {
+    if !item.meta.get("merged").is_some_and(|v| v == true) {
+        return Ok(());
+    }
+    let repo = Path::new(item.repo.as_deref().ok_or("worktree has no repo")?);
+    let head = item.meta.get("checkout_head").and_then(|v| v.as_str()).ok_or("missing checkout commit")?;
+    let branch = item.meta.get("branch").and_then(|v| v.as_str());
+    let default = git::default_branch(repo);
+    let targets = default.as_ref().map(|d| git::default_targets(repo, d)).unwrap_or_default();
+    let remote = item.meta.contains_key("landed_in") || item.meta.contains_key("pr");
+    let prs = crate::providers::prs::PrCache::for_clean(opts.pr_lookup && remote);
+    let (found, _) = prs.landed(repo, head, default.as_deref(), &targets, branch);
+    if !found.is_some_and(|l| l.complete()) {
+        return Err("could not confirm this work is still landed. Scan again".into());
+    }
+    Ok(())
+}
+
 /// What a worktree holds now that removing it would lose for good, whatever the report said:
 /// checkouts inside it (a clone in vendor/, an agent's worktree, a submodule) go with it, and
 /// poo cannot stash or rescue their work. Refused below danger mode; warnings in it.
@@ -1058,6 +1114,8 @@ fn worktree_admit(item: &Item, cat: &Catalog, opts: &CleanOptions, procs_list: &
     let wt = Path::new(&item.path);
     operation_check(wt, mode)?;
     mount_check(wt)?;
+    checkout_check(item, wt)?;
+    landing_check(item, opts)?;
     let present = procs::presence_inside(procs_list, wt);
     if !present.is_empty() {
         let e = format!("{} is open here; cleaning costs it a rebuild", present.join(", "));
@@ -1295,6 +1353,7 @@ fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes:
                 let mut stash = git::command_without_drivers(wt).ok_or("could not read the repository's git config")?;
                 stash.args(&args);
                 // Stashing untracked files can remove them from a newly mounted volume.
+                checkout_check(item, wt)?;
                 mount_check(wt)?;
                 run_git(stash)?;
                 let again = git::dirty_state(wt, &artifacts).ok_or("could not read git status after stashing")?;
@@ -1362,6 +1421,7 @@ fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes:
     }
     // 4. Move ignored folders (node_modules, target, DerivedData) aside first, so git only
     // deletes the checked-in files one by one. Check before a move could hide a mount.
+    checkout_check(item, wt)?;
     mount_check(wt)?;
     let staged = stage_ignored(wt, ignored.as_deref());
     let mut keep_backup = || made.take().map(|(id, _)| format!("; its ignored files stay in backup {}", id)).unwrap_or_default();
@@ -1369,7 +1429,7 @@ fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes:
     // --force only skips git's refusal over untracked build folders.
     // A bisect, rebase or merge paused since the clean began, or a volume mounted inside it
     // since: nothing was removed yet.
-    if let Err(e) = operation_check(wt, mode).and_then(|_| mount_check(wt)) {
+    if let Err(e) = operation_check(wt, mode).and_then(|_| checkout_check(item, wt)).and_then(|_| mount_check(wt)) {
         return match staged.map(|s| s.undo()) {
             Some(Err(stuck)) => Err(format!("{}; {}{}", e, stuck, keep_backup())),
             _ => Err(e),
@@ -1663,6 +1723,9 @@ pub fn admit_static(item: &Item, cat: &Catalog, mode: RiskLevel, max_tier: Optio
     if item.report_only || rule.is_some_and(|r| r.report_only) {
         return Err(report_only_message(item));
     }
+    if let Some(blocked) = item.risks.iter().find(|r| r.tag == "protected-contents") {
+        return Err(blocked.message.clone());
+    }
     // A cached report can predate a rule split. Session data moved out of
     // a scratch rule, for example, has lost that rule's approval.
     if let Some(r) = rule.filter(|r| r.kind == RuleKind::Path) {
@@ -1750,8 +1813,19 @@ pub fn admit(item: &Item, cat: &Catalog, opts: &CleanOptions, procs_list: &[Proc
     item_mount_check(item)?;
     if !item.path.contains("://") {
         check_orphan(item, cat)?;
+        if let Some(rule) = cat.rule(&item.rule) {
+            let orphan = item.meta.get("orphan_root").and_then(|v| v.as_str()).map(Path::new);
+            artifact_index_check(rule, Path::new(&item.path), orphan)?;
+            if rule.kind == RuleKind::Artifact && item.meta.contains_key("checkout_head") {
+                let wt = Path::new(item.project.as_deref().ok_or("missing checkout path")?);
+                checkout_check(item, wt)?;
+            }
+        }
         if let Err(e) = still_matches(item, cat) {
-            if opts.mode < RiskLevel::Danger || e == "no longer exists" {
+            // An ignored folder or a cache recognized solely by its contents
+            // could now contain a person's work, even at the identical path.
+            if opts.mode < RiskLevel::Danger || e == "no longer exists"
+                || cat.rule(&item.rule).is_some_and(|r| r.ignored || r.provider.as_deref() == Some("go-build-cache")) {
                 return Err(e);
             }
             warnings.push(e);
@@ -1866,17 +1940,13 @@ pub fn clean_with(items: &[Item], cat: &Catalog, opts: &CleanOptions, progress: 
     let mut procs_list = procs_known.unwrap_or_default();
     // A long clean lists processes again, so a build started meanwhile is still seen.
     let mut procs_at = Instant::now();
-    let mut results = vec![];
+    let mut results: Vec<ItemResult> = vec![];
     let mut freed = 0u64;
     let mut erasing_bytes = 0u64;
-    // Bytes of batch items nested in a worktree are counted on their own, not twice.
-    let nested_in = |wt: &Item| -> u64 {
-        let prefix = format!("{}/", wt.path);
-        items.iter().filter(|o| o.path.starts_with(&prefix)).map(|o| o.bytes).sum()
-    };
-    // Nested artifacts first, worktrees last, so git worktree remove sees fewer files.
+    // Always see the result for a selected child before considering an
+    // enclosing worktree, including an orphan removed as a plain folder.
     let mut ordered: Vec<&Item> = items.iter().collect();
-    ordered.sort_by_key(|i| (i.action.kind == ActionKind::WorktreeRemove, std::cmp::Reverse(i.path.len())));
+    ordered.sort_by_key(|i| std::cmp::Reverse(i.path.len()));
     for item in ordered {
         if CANCEL.load(std::sync::atomic::Ordering::SeqCst) {
             cancelled = true;
@@ -1890,11 +1960,26 @@ pub fn clean_with(items: &[Item], cat: &Catalog, opts: &CleanOptions, progress: 
             path: item.path.clone(),
             name: item.name.clone(),
             status: "skipped".into(),
-            bytes: if item.takes_nested() { item.total_bytes.saturating_sub(nested_in(item)) } else { item.total_bytes },
+            bytes: item.total_bytes,
             reason: None,
             warnings: vec![],
             notes: vec![],
         };
+        if item.takes_nested() {
+            let prefix = format!("{}/", item.path);
+            for child in results.iter().filter(|r| r.path.starts_with(&prefix)) {
+                if matches!(child.status.as_str(), "cleaned" | "would-clean") {
+                    res.bytes = res.bytes.saturating_sub(child.bytes);
+                } else {
+                    res.reason = Some(format!("kept because the selected item inside it was not cleaned: {}", child.name));
+                    break;
+                }
+            }
+            if res.reason.is_some() {
+                results.push(res);
+                continue;
+            }
+        }
         if procs_at.elapsed() >= std::time::Duration::from_secs(2) {
             let fresh = procs::try_list();
             procs_unknown = fresh.is_none();

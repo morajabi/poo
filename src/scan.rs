@@ -865,10 +865,17 @@ fn scan_walk(cfg: &Config, cat: &Catalog, opts: &ScanOptions) -> Report {
         add_declared_outputs(cat, &found_projects, &mut raws, &ctx, &HashMap::new());
         // Whole worktrees.
         *phase.lock().unwrap_or_else(|e| e.into_inner()) = "checking worktrees".into();
-        if let Some(rule) = rule_with_provider(cat, "git-worktrees").into_iter().next() {
-            let wts = worktree_items(rule, cat, &found_projects, &raws, &ctx, cfg);
+        let worktree_rule = rule_with_provider(cat, "git-worktrees").into_iter().next();
+        let refs = if worktree_rule.is_some() && opts.roots.is_none() {
+            worktree_refs(&found_projects)
+        } else {
+            HashMap::new()
+        };
+        let next_pr_check = worktree_rule.and_then(|rule| {
+            let (wts, next) = worktree_items(rule, cat, &found_projects, &raws, &ctx, cfg);
             raws.extend(wts);
-        }
+            next
+        });
         trace(&started, "worktree items");
         // Save what this scan saw, so the next one only re-measures what changed.
         if opts.roots.is_none() && !opts.no_providers && !opts.roots_only {
@@ -884,6 +891,8 @@ fn scan_walk(cfg: &Config, cat: &Catalog, opts: &ScanOptions) -> Report {
                 full_at: now(),
                 updated_at: now(),
                 roots: roots.clone(),
+                worktree_refs: refs,
+                next_pr_check,
                 raws: raws.clone(),
                 projects: found_projects.clone(),
                 slow_at: now(),
@@ -985,11 +994,25 @@ fn add_declared_outputs(cat: &Catalog, projects: &[FoundProject], raws: &mut Vec
     raws.extend(items);
 }
 
-fn worktree_items(rule: &Rule, cat: &Catalog, projects: &[FoundProject], raws: &[Raw], ctx: &SizeCtx, cfg: &Config) -> Vec<Raw> {
+/// The main checkout can be outside the scan roots. Its refs and remotes
+/// determine where linked branches landed. Never record the URLs themselves.
+fn worktree_refs(projects: &[FoundProject]) -> HashMap<PathBuf, String> {
+    projects.iter().filter(|p| p.kind == "worktree")
+        .filter_map(|p| p.repo.as_deref()).collect::<HashSet<_>>()
+        .into_par_iter()
+        .filter_map(|repo| {
+            let refs = git::git(repo, &["for-each-ref", "--format=%(refname) %(objectname) %(symref) %(upstream)", "refs/heads", "refs/remotes"], 10)?;
+            let bare_head = crate::hints::is_git_dir(repo).then(|| git::current_branch(repo)).flatten().unwrap_or_default();
+            let remotes = git::git(repo, &["remote", "-v"], 5)?;
+            Some((repo.to_owned(), crate::util::short_hash(&format!("{refs}\n{remotes}\n{bare_head}"))))
+        }).collect()
+}
+
+fn worktree_items(rule: &Rule, cat: &Catalog, projects: &[FoundProject], raws: &[Raw], ctx: &SizeCtx, cfg: &Config) -> (Vec<Raw>, Option<i64>) {
     let prs = providers::prs::PrCache::load(cfg.scan.pr_lookup);
     let items = worktree_items_with(rule, cat, projects, raws, ctx, cfg, &prs);
     prs.save();
-    items
+    (items, prs.next_check())
 }
 
 fn worktree_items_with(rule: &Rule, cat: &Catalog, projects: &[FoundProject], raws: &[Raw], ctx: &SizeCtx, cfg: &Config, prs: &providers::prs::PrCache) -> Vec<Raw> {
@@ -1102,7 +1125,12 @@ fn worktree_items_with(rule: &Rule, cat: &Catalog, projects: &[FoundProject], ra
                     raw.tier.get_or_insert(Tier::Review);
                     raw.reasons.push(format!("uncommitted work: {}", d.summary()));
                     raw.meta.insert("dirty".into(), Value::Bool(true));
-                    raw.risks.push(Risk::new("dirty", RiskLevel::Force, format!("{}; poo stashes it (git stash -u) before removing, so it stays recoverable from `git stash list`", d.summary())));
+                    let (level, effect) = if cfg.backup.stash_dirty {
+                        (RiskLevel::Force, "poo stashes it (git stash -u) before removing, so it stays recoverable from `git stash list`")
+                    } else {
+                        (RiskLevel::Danger, "removal discards it because backup.stash_dirty is off")
+                    };
+                    raw.risks.push(Risk::new("dirty", level, format!("{}; {effect}", d.summary())));
                 }
                 None => {
                     raw.tier = Some(Tier::Review);
@@ -1207,7 +1235,7 @@ fn worktree_git(p: &FoundProject, explainer: &crate::ignored::Explainer, default
     let data = counted.map(|(_, d)| d);
     let dirty = git::dirty_state(&p.path, artifacts);
     // Only asked when it decides something: not merged and not on a branch.
-    let reachable = !merged && p.branch.is_none() && head_ref.is_some_and(|head| git::reachable(&repo, &head));
+    let reachable = !merged && p.branch.is_none() && head_ref.is_some_and(|head| git::reachable(&repo, head));
     Some(WorktreeGit { default, destination, landed, config_files, data, dirty, reachable, nested: Some(nested) })
 }
 
@@ -1392,16 +1420,6 @@ fn classify(raw: &Raw, rule: &Rule, cat: &Catalog, cfg: &Config, safety: &crate:
         }
         v
     };
-    if let Err(reason) = crate::clean::check_container(rule, &raw.path, raw.meta.get("inner")) {
-        v.reasons.push(reason.clone());
-        v.risks.push(Risk::new("protected-contents", RiskLevel::Danger, reason));
-        return finish(v, Tier::Protected);
-    }
-    if go_build && (orphan.is_some_and(|root| !git::still_orphaned(root, &raw.path))
-        || crate::hints::tracked_in_checkout(&raw.path, orphan)) {
-        v.reasons.push("Git may track files in this build cache".into());
-        return finish(v, Tier::Protected);
-    }
     // Running apps and builds make anything hot, even provider-tiered items.
     if let Some(app) = rule.running_apps.iter().find(|a| procs_list.iter().any(|p| &p.name == *a)) {
         v.reasons.push(format!("{} is running", app));
@@ -1923,6 +1941,15 @@ fn build_report(
         }
     }
 
+    // These checks can walk folders or query Git. Run them in the scan
+    // pool and repeat them for cached items, whose indexes may have changed.
+    let protected_contents: HashMap<_, _> = kept.par_iter().filter_map(|raw| {
+        let rule = cat.rule(&raw.rule)?;
+        let orphan = raw.meta.get("orphan_root").and_then(Value::as_str).map(Path::new);
+        crate::clean::check_container(rule, &raw.path, raw.meta.get("inner"))
+            .and_then(|_| crate::clean::artifact_index_check(rule, &raw.path, orphan))
+            .err().map(|reason| (raw.path.clone(), reason))
+    }).collect();
     let credential_checks = crate::credentials::checks(&kept, cat, cfg);
     let safety = crate::safety::Safety::new(&cfg.safety);
     let mut items: Vec<Item> = vec![];
@@ -1946,6 +1973,14 @@ fn build_report(
             }
             if raw.agent.is_none() {
                 raw.agent = fp.agent.clone();
+            }
+            if rule.kind == RuleKind::Artifact && fp.kind == "worktree" {
+                if let Some(head) = &fp.head {
+                    raw.meta.insert("checkout_head".into(), Value::String(head.clone()));
+                    if let Some(branch) = &fp.branch {
+                        raw.meta.insert("branch".into(), Value::String(branch.clone()));
+                    }
+                }
             }
         }
         let proj_key = raw.project.as_ref().map(|p| p.to_string_lossy().to_string());
@@ -1994,6 +2029,11 @@ fn build_report(
         if let Some(k) = tool_kept.get(raw.path.to_string_lossy().as_ref()) {
             tool_keeps(k, sized.bytes, now(), &mut tier, &mut reasons, &mut risks);
         }
+        if let Some(reason) = protected_contents.get(&raw.path) {
+            tier = Tier::Protected;
+            reasons.insert(0, reason.clone());
+            risks.insert(0, Risk::new("protected-contents", RiskLevel::Danger, reason.clone()));
+        }
         if let Some(result) = credential_checks.get(&raw.path) {
             crate::credentials::review(result, &mut tier, &mut reasons, &mut risks);
         }
@@ -2041,8 +2081,15 @@ fn build_report(
         if !raw.is_virtual && action_kind == ActionKind::Command {
             raw.meta.insert("measure".into(), Value::from("path"));
         }
-        let report_only = rule.report_only || raw.report_only;
-        let (rebuild, recommend) = if raw.origin == "worktree" && action_kind == ActionKind::Delete {
+        // No risk mode can override a tracked edit or a nested checkout
+        // inside a build folder. Don't offer it as a dangerous cleanup.
+        let protected = risks.iter().find(|r| r.tag == "protected-contents");
+        let report_only = rule.report_only || raw.report_only || protected.is_some();
+        let (rebuild, recommend) = if let Some(reason) = protected {
+            action_kind = ActionKind::None;
+            command = None;
+            (None, Some(reason.message.clone()))
+        } else if raw.origin == "worktree" && action_kind == ActionKind::Delete {
             (None, Some(ORPHAN_TIP.to_string()))
         } else {
             let rebuild = raw.hint.as_ref().and_then(|h| h.rebuild.clone()).or_else(|| rule.rebuild.clone());
@@ -2613,6 +2660,11 @@ pub struct Index {
     pub roots: Vec<PathBuf>,
     pub raws: Vec<Raw>,
     pub projects: Vec<FoundProject>,
+    /// Local refs can change without an event in any of the linked checkouts.
+    #[serde(default)]
+    pub worktree_refs: HashMap<PathBuf, String>,
+    #[serde(default)]
+    pub next_pr_check: Option<i64>,
     pub slow_at: i64,
     /// Sizes of big folders, so rescans re-measure only changed branches.
     #[serde(default)]
@@ -2689,7 +2741,8 @@ fn fingerprint_parts(cfg: &Config, cat: &Catalog, roots: &[PathBuf]) -> std::col
         ("homes", serde_json::json!(cat.worktree_homes)),
         ("depth", serde_json::json!(cfg.scan.max_depth)),
         ("exclude", serde_json::json!(cfg.scan.exclude)),
-        ("backup", serde_json::json!([cfg.backup.config_files, cfg.backup.ignored_data, cfg.backup.max_file_bytes, cfg.backup.max_total_bytes])),
+        ("pr_lookup", serde_json::json!(providers::prs::PrCache::enabled(cfg.scan.pr_lookup))),
+        ("backup", serde_json::json!([cfg.backup.config_files, cfg.backup.ignored_data, cfg.backup.stash_dirty, cfg.backup.max_file_bytes, cfg.backup.max_total_bytes])),
         // An isolated scan finds less; it must not seed a normal scan's index, or the reverse.
         ("isolated", serde_json::json!(isolated())),
     ];
@@ -2910,9 +2963,17 @@ fn scan_incremental_in(cfg: &Config, cat: &Catalog, opts: &ScanOptions) -> Optio
         if raw.origin != "walk" || !dirty.contains(&raw.path) {
             continue;
         }
-        let Some(rule) = cat.rule(&raw.rule).filter(|r| depth_of(r) > 0) else {
+        let Some(rule) = cat.rule(&raw.rule) else { continue };
+        // A folder that gained a fuzz corpus, a link or other non-cache
+        // content may need a different rule, or may no longer be an item.
+        if matches!(rule.provider.as_deref(), Some("go-build-cache" | "go-module-cache"))
+            && !rule.still_matches_artifact(&raw.path)
+        {
+            return full_walk_because(&started, "Go cache layout changed".into());
+        }
+        if depth_of(rule) == 0 {
             continue;
-        };
+        }
         let Some(dev) = crate::fsutil::dev_of(&raw.path) else {
             continue;
         };
@@ -3137,20 +3198,49 @@ fn scan_incremental_in(cfg: &Config, cat: &Catalog, opts: &ScanOptions) -> Optio
     let old_declared: HashMap<PathBuf, Raw> = raws.iter().filter(|r| r.origin == "hint").map(|r| (r.path.clone(), r.clone())).collect();
     raws.retain(|r| r.origin != "hint");
     add_declared_outputs(cat, &projects, &mut raws, &ctx, &old_declared);
+    // Git keeps linked checkout metadata under the main store, which the
+    // filesystem journal may never see. A changed registration also changes
+    // how the walker should treat every artifact under that checkout.
+    let updated = projects.par_iter_mut()
+        .filter(|p| matches!(p.kind.as_str(), "worktree" | "orphan" | "submodule") && p.path.exists())
+        .map(|p| {
+            if !std::fs::symlink_metadata(p.path.join(".git")).is_ok_and(|m| m.is_file()) {
+                return Err(());
+            }
+            let old = p.clone();
+            p.read_gitfile();
+            if old.kind != p.kind || old.git_dir != p.git_dir || old.repo != p.repo {
+                return Err(());
+            }
+            p.last_activity = p.last_activity.max(git::last_activity(&p.path));
+            let changed = old.branch != p.branch || old.head != p.head || old.locked != p.locked || old.last_activity != p.last_activity;
+            Ok(changed.then(|| p.path.clone()))
+        }).collect::<Result<Vec<_>, ()>>();
+    let Ok(updated) = updated else {
+        return full_walk_because(&started, "worktree registration changed".into());
+    };
+    dirty.extend(updated.into_iter().flatten());
     // Worktrees: recompute the ones with changes inside, refresh nested sizes of the rest.
     let wt_rule = rule_with_provider(cat, "git-worktrees").into_iter().next();
+    let refs = if wt_rule.is_some() { worktree_refs(&projects) } else { HashMap::new() };
+    let refresh_prs = idx.next_pr_check.is_some_and(|next| now() >= next || now() < idx.updated_at);
+    let mut next_pr_check = idx.next_pr_check.filter(|_| !refresh_prs);
     let existing_wt: HashSet<PathBuf> = raws.iter().filter(|r| r.origin == "worktree").map(|r| r.path.clone()).collect();
     let need: Vec<FoundProject> = projects
         .iter()
         .filter(|p| p.kind == "worktree" || p.kind == "orphan")
-        .filter(|p| !existing_wt.contains(&p.path) || dirty.contains(&p.path) || touched_projects.contains_key(&p.path))
+        .filter(|p| !existing_wt.contains(&p.path) || dirty.contains(&p.path) || touched_projects.contains_key(&p.path)
+            || (p.kind == "worktree" && (refresh_prs || p.repo.as_ref().is_none_or(|repo| {
+                !refs.contains_key(repo) || refs.get(repo) != idx.worktree_refs.get(repo)
+            }))))
         .cloned()
         .collect();
     if let Some(rule) = wt_rule {
         let need_paths: HashSet<PathBuf> = need.iter().map(|p| p.path.clone()).collect();
         raws.retain(|r| !(r.origin == "worktree" && need_paths.contains(&r.path)));
         let non_wt: Vec<Raw> = raws.iter().filter(|r| r.origin != "worktree").cloned().collect();
-        let fresh = worktree_items(rule, cat, &need, &non_wt, &ctx, cfg);
+        let (fresh, next) = worktree_items(rule, cat, &need, &non_wt, &ctx, cfg);
+        next_pr_check = next_pr_check.into_iter().chain(next).min();
         raws.extend(fresh);
         let nested_sizes: HashMap<PathBuf, u64> = raws.iter().filter(|r| r.origin != "worktree" && !r.is_virtual).fold(HashMap::new(), |mut m, r| {
             *m.entry(r.path.clone()).or_default() += r.sized.as_ref().map_or(0, |s| s.0.bytes);
@@ -3206,6 +3296,8 @@ fn scan_incremental_in(cfg: &Config, cat: &Catalog, opts: &ScanOptions) -> Optio
         roots: roots.clone(),
         raws: raws.clone(),
         projects: projects.clone(),
+        worktree_refs: refs,
+        next_pr_check,
         slow_at,
         dirs,
     });

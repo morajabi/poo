@@ -79,8 +79,14 @@ fn unfinished_git_operations_keep_only_their_own_worktree() {
     assert!(item.risks.iter().any(|r| r.tag == "recent"));
     assert!(!paused(&worktree_item(&report, &sibling)));
 
-    git(&wt, &["bisect", "reset"]);
+    // The dangerous mode can override the operation on the checkout
+    // that was actually reviewed. Reset returns to a different commit,
+    // so the old approval must not carry over to that checkout.
     assert!(clean::admit(&item, &cat, &danger, &[]).is_ok());
+    git(&wt, &["bisect", "reset"]);
+    assert_ne!(item.meta["checkout_head"], git(&wt, &["rev-parse", "HEAD"]));
+    let changed = clean::admit(&item, &cat, &danger, &[]).unwrap_err();
+    assert!(changed.contains("branch or commit changed"), "{changed}");
     // Outside a bisect, Git can pause with a single head file, a rebase
     // directory, or a sequence whose next commit hasn't started yet.
     let gd = poo::providers::git::git_dir(&wt).unwrap();
@@ -113,6 +119,7 @@ fn unfinished_git_operations_keep_only_their_own_worktree() {
 
     let finished = worktree_item(&scan::scan(&cfg, &cat, &opts), &wt);
     assert!(!paused(&finished));
+    assert!(clean::admit(&finished, &cat, &danger, &[]).is_ok());
     let res = clean::clean(&[finished], &cat, &danger);
     assert_eq!(res.results[0].status, "cleaned", "{:?}", res.results[0]);
 

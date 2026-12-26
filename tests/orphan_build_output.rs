@@ -96,6 +96,10 @@ fn build_output_in_an_orphaned_worktree_is_its_own_item() {
     let preview = CleanOptions { dry_run: true, ..force.clone() };
     let dry = clean::clean(&both, &cat, &preview);
     assert_eq!(dry.results.iter().map(|r| r.bytes).sum::<u64>(), folder.total_bytes, "{:?}", dry.results);
+    // The submodule and repository under vendor/ are independent checkouts.
+    // The child can be cleaned on its own. The parent cannot take them with it.
+    assert_eq!((dry.cleaned, dry.freed_bytes), (1, output.bytes), "{:?}", dry.results);
+    assert!(clean::admit(&folder, &cat, &force, &[]).unwrap_err().contains("another checkout"));
     // So do the terminal UI's review, the progress total, the question before cleaning and
     // the question for an agent.
     let review = Review { items: both.clone(), title: String::new(), mode: RiskLevel::Force, trash: false, dry: true, admits: vec![Ok(vec![]); 2], offset: 0, confirming: false, error: None };
@@ -143,9 +147,29 @@ fn build_output_in_an_orphaned_worktree_is_its_own_item() {
     std::fs::create_dir(&disposable).unwrap();
     std::fs::write(disposable.join(".git"), "gitdir: /nowhere/.git/worktrees/orphan-2\n").unwrap();
     std::fs::write(disposable.join("scratch"), vec![1; 2_000_000]).unwrap();
+    let child = disposable.join("target");
+    std::fs::create_dir_all(child.join("debug")).unwrap();
+    std::fs::write(disposable.join("Cargo.toml"), "[package]\n").unwrap();
+    std::fs::write(child.join("debug/app"), vec![2; 2_000_000]).unwrap();
     age(&disposable, 40);
     let mut latest = scan::scan(&cfg, &cat, &opts);
     let item = latest.items.iter().find(|i| Path::new(&i.path) == disposable).unwrap();
+    let inside = latest.items.iter().find(|i| Path::new(&i.path) == child).unwrap();
+    let together = ops::resolve_ids(&latest, &[item.id.clone(), inside.id.clone()]).unwrap();
+    let permitted = clean::clean(&together, &cat, &preview);
+    assert_eq!((permitted.cleaned, permitted.freed_bytes), (2, item.total_bytes), "{:?}", permitted.results);
+    // A selected child that has since stopped matching must not be erased
+    // through its parent, even when that parent would pass on its own.
+    let manifest = disposable.join("Cargo.toml");
+    std::fs::remove_file(&manifest).unwrap();
+    let blocked = clean::clean(&together, &cat, &force);
+    assert_eq!((blocked.skipped, blocked.freed_bytes), (2, 0), "{:?}", blocked.results);
+    assert!(blocked.results[1].reason.as_deref().unwrap().contains("selected item inside"));
+    assert!(child.join("debug/app").is_file());
+    std::fs::write(manifest, "[package]\n").unwrap();
+    std::fs::create_dir(child.join("debug/.git")).unwrap();
+    assert!(clean::admit(item, &cat, &force, &[]).is_err());
+    std::fs::remove_dir(child.join("debug/.git")).unwrap();
     let picked = ops::resolve_ids(&latest, std::slice::from_ref(&item.id)).unwrap();
     let removed = clean::clean(&picked, &cat, &force);
     assert_eq!(removed.cleaned, 1, "{:?}", removed.results);
