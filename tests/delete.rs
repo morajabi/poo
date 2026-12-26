@@ -79,7 +79,7 @@ fn fast_delete_in_a_sandbox() {
     }
     std::fs::write(outside.join("keep.txt"), "keep").unwrap();
     std::fs::write(outside.join("sub/also.txt"), "also").unwrap();
-    std::fs::write(base.join("poo/config/config.toml"), "[scan]\nmin_item_bytes = 1\nwarm_days = 1\nidle_days = 1\n").unwrap();
+    std::fs::write(base.join("poo/config/config.toml"), "[scan]\nmin_item_bytes = 1\nwarm_days = 1\nidle_days = 1\n[hints]\nenabled = true\n").unwrap();
     std::fs::write(
         base.join("poo/config/mods/fake.toml"),
         r#"
@@ -238,6 +238,18 @@ cost = "none"
         i.repo = Some(repo.to_string_lossy().to_string());
         i
     };
+    // This report has no verified build output. An unreadable folder could
+    // hold another checkout, so stop before any ignored folder moves.
+    if unsafe { libc::geteuid() } != 0 {
+        let res = clean::clean(&[worktree(&wt)], &cat, &bg);
+        assert_eq!(res.results[0].status, "skipped", "{:?}", res.results[0]);
+        assert!(res.results[0].reason.as_deref().unwrap().contains("could not check for checkouts"));
+        assert!(wt.join("node_modules/pkg3/package.json").exists());
+        assert!(delete::pending().is_empty());
+    }
+    for path in [&wt, &wt2] {
+        std::fs::set_permissions(path.join("node_modules/pkg1/locked"), std::fs::Permissions::from_mode(0o500)).unwrap();
+    }
     let res = clean::clean(&[worktree(&wt)], &cat, &bg);
     assert_eq!(res.results[0].status, "cleaned", "{:?}", res.results[0]);
     assert!(!wt.exists());
@@ -252,17 +264,27 @@ cost = "none"
     // is uncommitted work, so it is stashed before the worktree goes, not deleted (#10).
     let wt3 = dev.join("repo-wt3");
     git(&repo, &["worktree", "add", "-q", &wt3.to_string_lossy()]);
-    std::fs::create_dir_all(wt3.join("newmod/out")).unwrap();
+    std::fs::create_dir_all(wt3.join("newmod/target/debug")).unwrap();
+    std::fs::write(wt3.join("newmod/Cargo.toml"), "[package]\nname='newmod'\n").unwrap();
     std::fs::write(wt3.join("newmod/lib.rs"), "pub fn f() {}").unwrap();
-    std::fs::write(wt3.join("newmod/out/lib.o"), vec![0u8; 4000]).unwrap();
+    std::fs::write(wt3.join("newmod/target/debug/lib.o"), vec![0u8; 4000]).unwrap();
+    // The old report calls both folders output but the current hint kept only one.
+    std::fs::create_dir_all(wt3.join("newmod/out")).unwrap();
+    std::fs::write(wt3.join("newmod/out/notes"), "keep").unwrap();
+    std::fs::create_dir_all(wt3.join("newmod/generated")).unwrap();
+    std::fs::write(wt3.join("newmod/generated/lib.o"), "compiled").unwrap();
+    let gd = poo::providers::git::git_dir(&wt3).unwrap();
+    std::fs::write(gd.join("poo.json"), r#"{"outputs":["newmod/generated"]}"#).unwrap();
     let mut it = worktree(&wt3);
-    it.meta.insert("artifacts".into(), serde_json::json!([wt3.join("newmod/out").to_string_lossy()]));
+    it.meta.insert("artifacts".into(), serde_json::json!([wt3.join("newmod/target"), wt3.join("newmod/out"), wt3.join("newmod/generated")]));
     let res = clean::clean(&[it], &cat, &bg);
     assert_eq!(res.results[0].status, "cleaned", "{:?}", res.results[0]);
     assert!(res.results[0].notes.iter().any(|n| n.contains("stashed uncommitted work")), "{:?}", res.results[0]);
     let stashed = Command::new("git").args(["show", "--name-only", "--format=", "stash@{0}^3"]).current_dir(&repo).output().unwrap();
     let stashed = String::from_utf8_lossy(&stashed.stdout);
-    assert!(stashed.contains("newmod/lib.rs") && !stashed.contains("newmod/out"), "source stashed, build output not: {}", stashed);
+    assert!(stashed.contains("newmod/lib.rs") && stashed.contains("newmod/out/notes")
+            && !stashed.contains("newmod/target") && !stashed.contains("newmod/generated"),
+        "only current build output is omitted from the stash: {}", stashed);
 
     git(&repo, &["worktree", "lock", "--reason", "test", &wt2.to_string_lossy()]);
     let res = clean::clean(&[worktree(&wt2)], &cat, &bg);

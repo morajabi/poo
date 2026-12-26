@@ -1001,12 +1001,15 @@ fn worktree_items_with(rule: &Rule, cat: &Catalog, projects: &[FoundProject], ra
             let nested: Vec<&Raw> = real_index.within(&p.path).into_iter().map(|i| real[i]).collect();
             let exclude: HashSet<PathBuf> = nested.iter().map(|r| r.path.clone()).collect();
             let nested_bytes: u64 = nested.iter().map(|r| r.sized.as_ref().map_or(0, |s| s.0.bytes)).sum();
-            // Build output inside it, which the checks for work and nested checkouts skip. With
-            // backup.ignored_data on, ignored folders no rule explains (git.ignored) are not:
-            // they may be data, and checkouts inside them are looked for. Off, they go with the
-            // worktree anyway, and skipping them keeps big ones from slowing every scan.
-            let artifacts: Vec<PathBuf> =
-                nested.iter().filter(|r| !(r.origin == "ignored" && cfg.backup.ignored_data)).map(|r| r.path.clone()).collect();
+            // Never skip an unexplained ignored folder. Even with ignored-data backups
+            // off, an independent checkout inside it needs its own protection.
+            let artifacts: Vec<PathBuf> = nested.iter()
+                .filter(|r| cat.rule(&r.rule).is_some_and(|rule| {
+                    (crate::ignored::Explainer::can_skip(rule)
+                        && (!rule.id.starts_with("hint.") || crate::hints::deletable(&r.path).is_ok()))
+                        || (r.origin == "hint" && rule.provider.as_deref() == Some("hints"))
+                }))
+                .map(|r| r.path.clone()).collect();
             // git status and ls-files walk the checkout too: ask git while measuring it.
             let (sized, git) = rayon::join(|| ctx.size_path(&p.path, &exclude), || worktree_git(p, &explainer, &defaults, &artifacts, cfg, prs));
             let (s, children) = sized?;
@@ -1105,8 +1108,13 @@ fn worktree_items_with(rule: &Rule, cat: &Catalog, projects: &[FoundProject], ra
             }
             // Checkouts inside it go with it, and poo cannot stash or rescue their work.
             match nested {
-                Some(Ok(list)) => {
-                    for n in list.iter().filter(|n| n.loses.is_some()) {
+                Some(Ok(contents)) => {
+                    for (tag, reason) in contents.ignored_risks() {
+                        raw.tier.get_or_insert(Tier::Review);
+                        raw.reasons.push(reason.into());
+                        raw.risks.push(Risk::new(tag, RiskLevel::Force, reason));
+                    }
+                    for n in contents.checkouts.iter().filter(|n| n.loses.is_some()) {
                         raw.tier.get_or_insert(Tier::Review);
                         raw.reasons.push(format!("holds {}", n.describe()));
                         raw.risks.push(Risk::new("nested-checkout", RiskLevel::Danger, format!("contains {}; removing the worktree erases it", n.describe())));
@@ -1156,7 +1164,7 @@ struct WorktreeGit {
     dirty: Option<git::DirtyState>,
     reachable: bool,
     /// Checkouts inside it (None: not looked, Err: too much to look through).
-    nested: Option<Result<Vec<git::Nested>, String>>,
+    nested: Option<Result<git::WorktreeContents, String>>,
 }
 
 /// None for orphans and worktrees whose repository is unknown (git has nothing to say).
@@ -1183,14 +1191,17 @@ fn worktree_git(p: &FoundProject, explainer: &crate::ignored::Explainer, default
     // Same count the clean makes. Only walked when backup.ignored_data needs the size;
     // otherwise the data is only named, for the note on what removal erases.
     let listing = git::ignored_listing(&p.path);
-    let counted = listing.as_deref().and_then(|l| crate::ignored::worktree(&p.path, l, b, b.ignored_data, &|d: &Path| explainer.explains(d)).ok());
+    let nested = listing.as_deref().ok_or_else(|| "could not list ignored files".to_string())
+        .and_then(|l| git::worktree_contents(&p.path, artifacts, l));
+    let counted = listing.as_deref().and_then(|l| {
+        crate::ignored::worktree(&p.path, l, b, b.ignored_data, &|d| explainer.after_inspection(d, nested.as_ref().ok())).ok()
+    });
     let config_files = counted.as_ref().filter(|_| b.config_files).map(|(small, _)| small.len());
     let data = counted.map(|(_, d)| d);
     let dirty = git::dirty_state(&p.path, artifacts);
-    let nested = Some(git::nested_checkouts(&p.path, artifacts));
     // Only asked when it decides something: not merged and not on a branch.
     let reachable = !merged && p.branch.is_none() && head_ref.is_some_and(|head| git::reachable(&repo, &head));
-    Some(WorktreeGit { default, destination, landed, config_files, data, dirty, reachable, nested })
+    Some(WorktreeGit { default, destination, landed, config_files, data, dirty, reachable, nested: Some(nested) })
 }
 
 /// What poo knows about the checkout an item belongs to.
@@ -1351,9 +1362,18 @@ fn tier_risks(tier: Tier, risks: &mut Vec<Risk>) {
 fn classify(raw: &Raw, rule: &Rule, cat: &Catalog, cfg: &Config, safety: &crate::safety::Safety, info: Option<&CheckoutInfo>, procs_list: &[Proc], extra_tools: &[String]) -> Verdict {
     let mut v = Verdict { tier: Tier::Warm, reasons: raw.reasons.clone(), risks: raw.risks.clone() };
     let cost = raw.cost.unwrap_or(rule.cost);
+    let orphan = raw.meta.get("orphan_root").and_then(Value::as_str).map(Path::new);
+    let go_build = rule.provider.as_deref() == Some("go-build-cache");
     let finish = |mut v: Verdict, t: Tier| {
         v.tier = t;
         tier_risks(t, &mut v.risks);
+        // A missing Git index cannot tell us whether a generic target/ is a
+        // fixture. Only the Go detector verifies every file in the cache.
+        if orphan.is_some() && !go_build && t.rank() < Tier::Review.rank() {
+            v.tier = Tier::Review;
+            v.reasons.insert(0, "the repository is missing, so Git cannot confirm what was tracked".into());
+            tier_risks(v.tier, &mut v.risks);
+        }
         // Git can start or finish an operation in the main repo's metadata without
         // changing the linked checkout. Recheck even when reusing an indexed Raw.
         if raw.action == Some(ActionKind::WorktreeRemove) && raw.repo.is_some() {
@@ -1365,6 +1385,16 @@ fn classify(raw: &Raw, rule: &Rule, cat: &Catalog, cfg: &Config, safety: &crate:
         }
         v
     };
+    if let Err(reason) = crate::clean::check_container(rule, &raw.path, raw.meta.get("inner")) {
+        v.reasons.push(reason.clone());
+        v.risks.push(Risk::new("protected-contents", RiskLevel::Danger, reason));
+        return finish(v, Tier::Protected);
+    }
+    if go_build && (orphan.is_some_and(|root| !git::still_orphaned(root, &raw.path))
+        || crate::hints::tracked_in_checkout(&raw.path, orphan)) {
+        v.reasons.push("Git may track files in this build cache".into());
+        return finish(v, Tier::Protected);
+    }
     // Running apps and builds make anything hot, even provider-tiered items.
     if let Some(app) = rule.running_apps.iter().find(|a| procs_list.iter().any(|p| &p.name == *a)) {
         v.reasons.push(format!("{} is running", app));

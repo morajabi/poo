@@ -484,6 +484,9 @@ pub fn explain(ctx: &Ctx, r: Option<&Report>, raw: &str) -> Value {
             .map(compact)
     });
     let ignored = p.parent().map(|parent| {
+        if p.is_dir() {
+            return p.file_name().is_some_and(|name| crate::providers::git::is_ignored_dir(parent, name));
+        }
         crate::providers::git::command(parent)
             .args(["check-ignore", "-q", &p.to_string_lossy()])
             // Outside a repo git says "fatal: not a git repository": that just means no.

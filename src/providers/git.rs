@@ -229,6 +229,17 @@ pub fn git_dir(checkout: &Path) -> Option<PathBuf> {
     Some(if p.is_absolute() { p } else { checkout.join(p) })
 }
 
+/// A lost registration can come back (for instance after remounting a disk).
+/// Check the gitfile itself and every intervening folder without following links.
+pub(crate) fn still_orphaned(root: &Path, path: &Path) -> bool {
+    path.starts_with(root)
+        && std::fs::symlink_metadata(root.join(".git")).is_ok_and(|m| m.is_file())
+        && git_dir(root).is_some_and(|p| matches!(p.try_exists(), Ok(false)))
+        && (path == root || path.ancestors().skip(1).take_while(|p| *p != root).all(|p| {
+            matches!(std::fs::symlink_metadata(p.join(".git")), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        }))
+}
+
 /// A clean checkout can still hold a paused operation. Its state is private to this
 /// worktree, even when HEAD and all its files are identical to another checkout's.
 pub fn check_no_operation(checkout: &Path) -> Result<(), String> {
@@ -692,42 +703,111 @@ impl Nested {
     }
 }
 
-/// How many folders `nested_checkouts` looks through before it gives up.
+/// How many folders the worktree inspection looks through before it gives up.
 const NESTED_WALK_LIMIT: usize = 100_000;
+
+/// Removing the checkout would erase ignored contents, even if a separate
+/// item for a folder below it is marked for review or is report-only.
+#[derive(Default)]
+pub(crate) struct WorktreeContents {
+    pub checkouts: Vec<Nested>,
+    credential: bool,
+    private_go: bool,
+}
+
+impl WorktreeContents {
+    /// Do not disclose a credential's path in logs, the report or a hook.
+    pub(crate) fn ignored_risks(&self) -> impl Iterator<Item = (&'static str, &'static str)> {
+        [
+            self.credential.then_some(("credential", "an ignored folder or build output holds a likely credential")),
+            self.private_go.then_some(("private-go-data", "an ignored folder or build output may hold edited Go modules or fuzz data")),
+        ].into_iter().flatten()
+    }
+}
 
 /// Checkouts below `checkout` (not itself), skipping the folders in `skip` (build output poo
 /// knows) and never following symlinks. A checkout that holds work is not looked inside; one
 /// that does not is, since what is inside it goes too. Err when there is too much to look at.
 pub fn nested_checkouts(checkout: &Path, skip: &[PathBuf]) -> Result<Vec<Nested>, String> {
-    let mut found = vec![];
-    let mut stack = vec![checkout.to_path_buf()];
-    let mut seen = 0usize;
-    while let Some(dir) = stack.pop() {
-        seen += 1;
-        if seen > NESTED_WALK_LIMIT {
-            return Err(format!("more than {} folders to look through for checkouts inside it", NESTED_WALK_LIMIT));
-        }
-        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+    inspect_contents(checkout, skip, None).map(|c| c.checkouts)
+}
+
+/// Check the ignored folders Git grouped into single entries during the same
+/// bounded walk. An artifact skipped by the dirty check can still hold a key,
+/// a private module cache, or somebody else's working copy.
+pub(crate) fn worktree_contents(checkout: &Path, artifacts: &[PathBuf], listing: &[u8]) -> Result<WorktreeContents, String> {
+    inspect_contents(checkout, artifacts, Some(listing))
+}
+
+fn inspect_contents(checkout: &Path, artifacts: &[PathBuf], listing: Option<&[u8]>) -> Result<WorktreeContents, String> {
+    let ignored: std::collections::HashSet<_> = ignored_dirs_in(checkout, listing.unwrap_or_default()).into_iter().collect();
+    let artifacts: std::collections::HashSet<_> = artifacts.iter().collect();
+    let dev = crate::fsutil::dev_of(checkout).ok_or("could not inspect the worktree")?;
+    let mut found = WorktreeContents::default();
+    let mut stack = vec![(checkout.to_path_buf(), false, false, false)];
+    let mut remaining = NESTED_WALK_LIMIT - 1;
+    while let Some((dir, inside_ignored, inside_output, dependency)) = stack.pop() {
+        let failed = |e| format!("could not inspect {}: {}", crate::util::tilde(&dir), e);
+        let rd = std::fs::read_dir(&dir).map_err(failed)?;
         let mut subdirs = vec![];
         let mut has_git = false;
-        for e in rd.flatten() {
-            if e.file_name() == ".git" {
-                has_git = true;
+        let mut uncertain = None;
+        for e in rd {
+            let e = e.map_err(failed)?;
+            let name = e.file_name();
+            let kind = e.file_type().map_err(failed)?;
+            if name.eq_ignore_ascii_case(".git") {
+                if name == ".git" && (kind.is_dir() || kind.is_file()) {
+                    has_git = true;
+                } else {
+                    uncertain = Some("unrecognized Git metadata");
+                }
                 continue;
             }
-            if e.file_type().is_ok_and(|t| t.is_dir()) {
-                subdirs.push(e.path());
+            if name == "HEAD" && crate::hints::is_git_dir(&dir) {
+                uncertain = Some("a bare Git repository may have local commits");
+                continue;
             }
+            if kind.is_dir() {
+                let path = e.path();
+                let output = inside_output || artifacts.contains(&path);
+                let downloaded = dependency || crate::credentials::dependency_dir(&name.to_string_lossy(), &path);
+                // Preserve nested_checkouts' explicit exclusions. For a worktree
+                // removal only known downloaded dependencies can be skipped.
+                if output && (listing.is_none() || downloaded) {
+                    continue;
+                }
+                // Bound the queue as well as the number of directories visited.
+                if remaining == 0 {
+                    return Err(format!("more than {} folders to look through for checkouts inside it", NESTED_WALK_LIMIT));
+                }
+                remaining -= 1;
+                let md = e.metadata().map_err(failed)?;
+                if !md.is_dir() || crate::fsutil::dev(&md) != dev {
+                    return Err("a folder changed or crosses a mount boundary".into());
+                }
+                let in_ignored = inside_ignored || ignored.contains(&path);
+                if (in_ignored || output) && super::go::cache_marker(&path) {
+                    found.private_go = true;
+                }
+                subdirs.push((path, in_ignored, output, downloaded));
+            } else if (inside_ignored || inside_output) && !dependency && !found.credential && crate::credentials::credential_name(&name.to_string_lossy()) {
+                found.credential = true;
+            }
+        }
+        if let Some(reason) = uncertain {
+            found.checkouts.push(Nested { path: dir, kind: "repository", loses: Some(reason.into()) });
+            continue;
         }
         if has_git && dir != checkout {
             let n = inspect_nested(&dir);
             let holds_work = n.loses.is_some();
-            found.push(n);
+            found.checkouts.push(n);
             if holds_work {
                 continue;
             }
         }
-        stack.extend(subdirs.into_iter().filter(|d| !skip.contains(d)));
+        stack.extend(subdirs);
     }
     Ok(found)
 }
@@ -1081,7 +1161,24 @@ pub fn reachable(repo: &Path, head: &str) -> bool {
 /// `git ls-files` of everything ignored, ignored folders as one entry each ("target/").
 /// Backing up config files and moving build folders aside both read it, once.
 pub fn ignored_listing(checkout: &Path) -> Option<Vec<u8>> {
-    git_bytes(checkout, &["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"], 30)
+    ignored_listing_under(checkout, None)
+}
+
+fn ignored_listing_under(dir: &Path, only: Option<&OsStr>) -> Option<Vec<u8>> {
+    let mut args: Vec<&OsStr> =
+        ["--literal-pathspecs", "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z", "--"].map(OsStr::new).to_vec();
+    args.extend(only);
+    git_bytes(dir, &args, 30)
+}
+
+/// Whether the listing the scan reads still names the folder `name` in `parent`, asked for
+/// that folder alone.
+/// Not `check-ignore`: it says no to a folder that no pattern names but that holds only
+/// ignored files.
+pub fn is_ignored_dir(parent: &Path, name: &OsStr) -> bool {
+    ignored_listing_under(parent, Some(name)).is_some_and(|listing| {
+        listing.split(|&b| b == 0).any(|s| s.strip_suffix(b"/") == Some(name.as_bytes()))
+    })
 }
 
 /// Ignored files (not folders) small enough to be config: .env, Local.xcconfig, keys.

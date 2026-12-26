@@ -40,7 +40,7 @@ fn credentials_added_after_scan_are_rechecked() {
     {
         use std::os::unix::fs::PermissionsExt;
         let blocked = target.join("release/a/b");
-        std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0)).unwrap();
+        std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o000)).unwrap();
         // Privileged users can still read the directory, so this case requires non-root.
         if std::fs::read_dir(&blocked).is_err() {
             let force = CleanOptions { mode: RiskLevel::Force, ..Default::default() };

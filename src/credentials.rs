@@ -26,18 +26,45 @@ pub(crate) fn credential_name(name: &str) -> bool {
 
 /// Downloaded dependencies: reinstalling brings back every file in them, test keys included
 /// (GRDB alone ships a .pfx). Not looked into, which also keeps the walk short.
-fn dependency_dir(name: &str) -> bool {
+pub(crate) fn dependency_dir(name: &str, path: &Path) -> bool {
     matches!(name, "node_modules" | "checkouts" | "SourcePackages" | "repositories" | "Pods")
+        // A checkout named like a dependency folder is still a checkout.
+        && std::fs::symlink_metadata(path.join(".git")).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        && !crate::hints::is_git_dir(path)
 }
 
 pub(crate) fn applies(bucket: &str, tags: &[String], action: ActionKind, is_virtual: bool) -> bool {
     !is_virtual && matches!(action, ActionKind::Delete | ActionKind::Trash) && (bucket == "build" || tags.iter().any(|tag| tag == "build-output"))
 }
 
-pub(crate) fn below(dir: &Path) -> Result<bool, String> {
+/// Reuse the credential walk for two other things an ordinary build folder can
+/// hide. A checkout or private cache needs stronger protection than a key alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) enum Finding {
+    Clear,
+    Credential,
+    Protected(Protected),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) enum Protected {
+    Checkout,
+    PrivateGo,
+}
+
+impl Protected {
+    fn reason(self) -> &'static str {
+        match self {
+            Self::Checkout => "the build folder contains a Git repository",
+            Self::PrivateGo => "the build folder may contain a private Go cache. Check it separately",
+        }
+    }
+}
+
+pub(crate) fn below(dir: &Path, inner: Option<&serde_json::Value>) -> Result<Finding, String> {
     let root = std::fs::symlink_metadata(dir).map_err(|e| e.to_string())?;
     if root.file_type().is_file() {
-        return Ok(false);
+        return Ok(Finding::Clear);
     }
     if !root.file_type().is_dir() {
         return Err("build output is not a directory".into());
@@ -49,20 +76,36 @@ pub(crate) fn below(dir: &Path) -> Result<bool, String> {
     };
     #[cfg(not(unix))]
     let root_dev = None;
-    use crate::hints::Look;
-    crate::hints::first_below(
+    use crate::hints::{git_marker, Look};
+    let kept: std::collections::HashSet<_> = inner.and_then(|v| v.as_array()).into_iter().flatten()
+        .filter_map(|v| v.as_str()).map(Path::new).collect();
+    let credential = std::cell::Cell::new(false);
+    let hit = crate::hints::first_below(
         dir,
         &|path, is_dir| {
             let Some(name) = path.file_name().map(|n| n.to_string_lossy()) else { return Look::Go };
-            match is_dir {
-                true if dependency_dir(&name) => Look::Skip,
-                false if credential_name(&name) => Look::Hit,
-                _ => Look::Go,
+            if is_dir && (kept.contains(path) || dependency_dir(&name, path)) {
+                return Look::Skip;
             }
+            if git_marker(path) || (is_dir && crate::providers::go::cache_marker(path)) {
+                return Look::Hit;
+            }
+            if !is_dir && !credential.get() && credential_name(&name) {
+                credential.set(true);
+            }
+            Look::Go
         },
         root_dev,
-    )
-    .map(|hit| hit.is_some())
+    );
+    match hit {
+        Ok(Some(path)) if git_marker(&path) => Ok(Finding::Protected(Protected::Checkout)),
+        Ok(Some(_)) => Ok(Finding::Protected(Protected::PrivateGo)),
+        // A later read failure cannot turn a known credential into an
+        // incomplete check that a forced clean with a stale report can pass.
+        _ if credential.get() => Ok(Finding::Credential),
+        Ok(None) => Ok(Finding::Clear),
+        Err(e) => Err(e),
+    }
 }
 
 /// A folder's answer, kept while its size, file count and newest file stay the same: an
@@ -73,7 +116,9 @@ struct Seen {
     bytes: u64,
     files: u64,
     newest: i64,
-    found: bool,
+    // Older boolean answers did not check for Git or Go. Deserialization
+    // deliberately misses those so the next scan inspects the folder again.
+    found: Finding,
 }
 
 fn cache_path() -> PathBuf {
@@ -100,9 +145,9 @@ fn forget(path: &Path) {
     }
 }
 
-pub(crate) fn checks(raws: &[crate::providers::Raw], cat: &crate::catalog::Catalog, cfg: &crate::config::Config) -> HashMap<PathBuf, Result<bool, String>> {
+pub(crate) fn checks(raws: &[crate::providers::Raw], cat: &crate::catalog::Catalog, cfg: &crate::config::Config) -> HashMap<PathBuf, Result<Finding, String>> {
     let seen = load_seen();
-    let answers: Vec<(&PathBuf, Option<&crate::fsutil::Sized>, Result<bool, String>)> = raws
+    let answers: Vec<(&PathBuf, Option<&crate::fsutil::Sized>, Result<Finding, String>)> = raws
         .par_iter()
         .filter_map(|raw| {
             let rule = cat.rule(&raw.rule)?;
@@ -118,7 +163,7 @@ pub(crate) fn checks(raws: &[crate::providers::Raw], cat: &crate::catalog::Catal
             let cached = size.zip(seen.get(&raw.path)).filter(|(s, c)| (s.bytes, s.files, s.newest) == (c.bytes, c.files, c.newest));
             let answer = match cached {
                 Some((_, c)) => Ok(c.found),
-                None => below(&raw.path),
+                None => below(&raw.path, raw.meta.get("inner")),
             };
             Some((&raw.path, size, answer))
         })
@@ -136,11 +181,19 @@ pub(crate) fn checks(raws: &[crate::providers::Raw], cat: &crate::catalog::Catal
 }
 
 /// Add the same generic review reason without disclosing any nested name.
-pub(crate) fn review(result: &Result<bool, String>, tier: &mut Tier, reasons: &mut Vec<String>, risks: &mut Vec<Risk>) {
+pub(crate) fn review(result: &Result<Finding, String>, tier: &mut Tier, reasons: &mut Vec<String>, risks: &mut Vec<Risk>) {
     let (reason, message) = match result {
-        Ok(true) => ("holds a likely credential", "deleting it erases a file poo cannot recreate"),
+        Ok(Finding::Credential) => ("holds a likely credential", "deleting it erases a file poo cannot recreate"),
         Err(_) => ("could not finish checking it for credentials", "it could hold a file poo cannot recreate"),
-        Ok(false) => return,
+        Ok(Finding::Clear) => return,
+        Ok(Finding::Protected(guard)) => {
+            *tier = Tier::Protected;
+            if !risks.iter().any(|r| r.tag == "protected-contents") {
+                reasons.push(guard.reason().into());
+                risks.push(Risk::new("protected-contents", RiskLevel::Danger, guard.reason()));
+            }
+            return;
+        }
     };
     if tier.rank() < Tier::Review.rank() {
         *tier = Tier::Review;
@@ -159,10 +212,16 @@ pub(crate) fn admit(item: &Item, rule: &crate::catalog::Rule, opts: &CleanOption
     ) {
         return Ok(vec![]);
     }
-    let (message, found) = match below(Path::new(&item.path)) {
-        Ok(true) => ("holds a likely credential", true),
+    let (message, found) = match below(Path::new(&item.path), item.meta.get("inner")) {
+        Ok(Finding::Credential) => ("holds a likely credential", true),
         Err(_) => ("could not finish checking it for credentials", false),
-        Ok(false) => return Ok(vec![]),
+        Ok(Finding::Clear) => return Ok(vec![]),
+        Ok(Finding::Protected(guard)) => {
+            if !item.risks.iter().any(|r| r.tag == "protected-contents") {
+                forget(Path::new(&item.path));
+            }
+            return Err(guard.reason().into());
+        }
     };
     let unflagged = found && !item.risks.iter().any(|risk| risk.tag == "credential");
     if unflagged {
@@ -221,6 +280,12 @@ mod tests {
     }
 
     #[test]
+    fn old_checks_do_not_clear_a_folder_for_new_guards() {
+        let old = serde_json::json!({"bytes":1, "files":1, "newest":1, "found":false});
+        assert!(serde_json::from_value::<Seen>(old).is_err());
+    }
+
+    #[test]
     fn nested_files_and_dependency_examples() {
         let dir = std::env::temp_dir().join(format!("poo-credentials-unit-{}", std::process::id()));
         struct Cleanup(std::path::PathBuf);
@@ -243,18 +308,31 @@ mod tests {
             let path = dir.join(fixture);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, "synthetic").unwrap();
-            assert_eq!(below(&dir).unwrap(), expected, "{fixture}");
+            assert_eq!(below(&dir, None).unwrap() == Finding::Credential, expected, "{fixture}");
             std::fs::remove_file(path).unwrap();
         }
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink("missing", dir.join(".build/.env")).unwrap();
-            assert!(below(&dir).unwrap());
-            assert!(below(&dir.join(".build/.env")).is_err());
+            assert_eq!(below(&dir, None).unwrap(), Finding::Credential);
+            assert!(below(&dir.join(".build/.env"), None).is_err());
             std::fs::remove_file(dir.join(".build/.env")).unwrap();
         }
-        assert!(below(&dir.join("missing")).is_err());
+        assert!(below(&dir.join("missing"), None).is_err());
         std::fs::write(dir.join("build-file"), "synthetic").unwrap();
-        assert!(!below(&dir.join("build-file")).unwrap());
+        assert_eq!(below(&dir.join("build-file"), None).unwrap(), Finding::Clear);
+
+        // A key cannot hide a stronger refusal. A retained inner item, on
+        // the other hand, is checked separately when it is selected.
+        std::fs::write(dir.join("signing.key"), "test").unwrap();
+        let modules = dir.join("modules");
+        std::fs::create_dir_all(modules.join("cache/download")).unwrap();
+        std::fs::create_dir_all(modules.join("example.com/dep@v1.0.0")).unwrap();
+        std::fs::write(modules.join("example.com/dep@v1.0.0/main.go"), "keep edits").unwrap();
+        assert_eq!(below(&dir, None).unwrap(), Finding::Protected(Protected::PrivateGo));
+        let kept = serde_json::json!([modules]);
+        assert_eq!(below(&dir, Some(&kept)).unwrap(), Finding::Credential);
+        std::fs::create_dir_all(dir.join("node_modules/.git")).unwrap();
+        assert_eq!(below(&dir, Some(&kept)).unwrap(), Finding::Protected(Protected::Checkout));
     }
 }

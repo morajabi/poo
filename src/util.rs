@@ -623,7 +623,7 @@ pub fn run_probe(argv: &[String], stdin: Option<&[u8]>, timeout_secs: u64) -> Pr
 
 #[derive(Default)]
 pub(crate) struct ProbeOptions<'a> {
-    pub env: Option<(&'a str, &'a str)>,
+    pub env: &'a [(&'a str, &'a str)],
     pub stdout: Option<&'a mut String>,
     /// Keep the exact executable and working directory used to inspect the target.
     pub pinned: bool,
@@ -652,9 +652,7 @@ pub(crate) fn run_probe_capture(
     }
     let program = found.map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|| bin.clone());
     let mut command = Command::new(&program);
-    if let Some((key, value)) = opts.env {
-        command.env(key, value);
-    }
+    command.envs(opts.env.iter().copied());
     // Relative Docker configuration (e.g. DOCKER_CONFIG=.docker) must resolve
     // exactly as it did for context inspect, even when HOME has that context too.
     if !opts.pinned {

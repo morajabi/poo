@@ -337,17 +337,45 @@ pub fn alive<'a>(procs: &'a [Proc], pid: i32, process: Option<&str>) -> Option<&
 /// Whether git tracks anything at or below `path` in `checkout` (unknown counts as yes).
 /// The path is literal: a folder named `:x` or `*` is not a pathspec.
 pub fn tracked(checkout: &Path, path: &Path) -> bool {
-    // On disk names, so `Build` asks git about the `build` it is (git matches case exactly).
     let (Ok(checkout), Ok(path)) = (std::fs::canonicalize(checkout), std::fs::canonicalize(path)) else { return true };
     let (checkout, path) = (checkout.as_path(), path.as_path());
-    let Ok(rel) = path.strip_prefix(checkout) else { return true };
-    let rel = rel.to_string_lossy().to_string();
-    let rel = if rel.is_empty() { ".".to_string() } else { rel };
-    // Through poo's git, which runs nothing the repository's own config names.
-    match crate::providers::git::git(checkout, &["--literal-pathspecs", "ls-files", "-z", "--", &rel], 20) {
-        Some(out) => !out.trim_matches('\0').trim().is_empty(),
-        None => true,
+    let Some(rel) = path.strip_prefix(checkout).ok().and_then(Path::to_str) else { return true };
+    // The disk can ignore case even when Git's index retains the old spelling
+    // after a rename. Probe the checkout itself, independent of core.ignoreCase.
+    let Ok(icase) = checkout.join(".GIT").try_exists() else { return true };
+    let magic = if icase { ":(literal,icase)" } else { ":(literal)" };
+    // Git's icase only folds ASCII. For non-ASCII names ask about the nearest
+    // ASCII ancestor, then let the filesystem compare each indexed spelling.
+    let prefix = Path::new(rel).ancestors().filter_map(Path::to_str).find(|p| !icase || p.is_ascii()).unwrap_or("");
+    let spec = format!("{magic}{}", if prefix.is_empty() { "." } else { prefix });
+    let Some(out) = crate::providers::git::git_bytes(checkout, &["ls-files", "-z", "--", &spec], 20) else { return true };
+    if prefix == rel {
+        return !out.is_empty();
     }
+    let Ok(entries) = std::str::from_utf8(&out) else { return true };
+    #[cfg(unix)]
+    let identity = |p: &Path| {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::symlink_metadata(p).map(|m| (m.dev(), m.ino()))
+    };
+    #[cfg(not(unix))]
+    let identity = |p: &Path| std::fs::canonicalize(p);
+    let Ok(target) = identity(path) else { return true };
+    let depth = Path::new(rel).components().count();
+    let mut previous = None;
+    for entry in entries.split_terminator('\0') {
+        let candidate: PathBuf = Path::new(entry).components().take(depth).collect();
+        if previous.as_ref() == Some(&candidate) {
+            continue;
+        }
+        match identity(&checkout.join(&candidate)) {
+            Ok(id) if id == target => return true,
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return true,
+            _ => {}
+        }
+        previous = Some(candidate);
+    }
+    false
 }
 
 /// A path through a `.git` folder or file, in any case (the disk ignores case).
@@ -417,8 +445,31 @@ pub(crate) fn first_below(
     Ok(None)
 }
 
-fn git_below(dir: &Path) -> Result<Option<PathBuf>, String> {
-    first_below(dir, &|path, _| if path.file_name().is_some_and(|name| name == ".git") { Look::Hit } else { Look::Go }, None)
+/// A checkout (including a linked worktree) or a bare repository. Ask about
+/// the shape of the parent only for a HEAD entry, not for every directory.
+pub(crate) fn git_marker(path: &Path) -> bool {
+    let name = path.file_name().unwrap_or_default();
+    name.eq_ignore_ascii_case(".git") || (name == "HEAD" && path.parent().is_some_and(is_git_dir))
+}
+
+pub(crate) fn git_below(dir: &Path) -> Result<Option<PathBuf>, String> {
+    let dev = crate::fsutil::dev_of(dir).ok_or("could not inspect the folder")?;
+    first_below(dir, &|path, _| if git_marker(path) { Look::Hit } else { Look::Go }, Some(dev))
+}
+
+/// A nested checkout does not stop an outer repository tracking the same files.
+/// Check every index except a worktree registration confirmed to be missing.
+/// An inaccessible ancestor or a failed Git command counts as tracked.
+pub(crate) fn tracked_in_checkout(path: &Path, orphan: Option<&Path>) -> bool {
+    for parent in path.ancestors().skip(1) {
+        match std::fs::symlink_metadata(parent.join(".git")) {
+            Ok(_) if Some(parent) != orphan && tracked(parent, path) => return true,
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return true,
+        }
+    }
+    false
 }
 
 /// What anything a hint declares must pass before poo deletes it, whatever the hint says:
@@ -442,10 +493,8 @@ pub fn deletable(path: &Path) -> Result<(), String> {
         }
     }
     // The checkout around it, if any: git tracks nothing at or below it there.
-    if let Some(top) = path.ancestors().skip(1).find(|a| std::fs::symlink_metadata(a.join(".git")).is_ok()) {
-        if tracked(top, path) {
-            return Err("git tracks files in it".into());
-        }
+    if tracked_in_checkout(path, None) {
+        return Err("git tracks files in it".into());
     }
     Ok(())
 }

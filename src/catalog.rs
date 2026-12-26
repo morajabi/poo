@@ -164,7 +164,7 @@ impl Rule {
         if !self.artifact_name_matches(name) || !self.parent_name_matches(path) {
             return false;
         }
-        // The only check here that reads the disk, so it comes last.
+        // Read ancestor markers only after the name matches.
         let context = self.param_str("grandparent_file").map_or(true, |file| {
             is_single_name(&file) && path.parent().filter(|p| {
                 std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
@@ -225,7 +225,11 @@ impl Rule {
                 return false;
             }
         }
-        true
+        match self.provider.as_deref() {
+            Some("go-build-cache") => crate::providers::go::build_cache(path),
+            Some("go-module-cache") => crate::providers::go::module_cache(path),
+            _ => true,
+        }
     }
 
     /// `path_excludes`: full paths this rule leaves alone, whatever else matches.
@@ -873,6 +877,12 @@ fn compile_rule(s: &RuleSpec, src: &str, dir: Option<PathBuf>, buckets: &[Bucket
         RuleKind::Artifact if s.names.as_ref().map_or(true, |n| n.is_empty()) => {
             return Err("artifact rules need `names`".into())
         }
+        RuleKind::Artifact if s.provider.as_deref() == Some("go-module-cache") && s.report_only != Some(true) => {
+            return Err("the Go module cache detector requires report_only = true".into())
+        }
+        RuleKind::Artifact if !matches!(s.provider.as_deref(), None | Some("go-build-cache" | "go-module-cache")) => {
+            return Err(format!("unknown artifact provider `{}`", s.provider.as_deref().unwrap_or_default()))
+        }
         RuleKind::Path if s.paths.as_ref().map_or(true, |n| n.is_empty()) => {
             return Err("path rules need `paths`".into())
         }
@@ -961,6 +971,9 @@ fn compile_rule(s: &RuleSpec, src: &str, dir: Option<PathBuf>, buckets: &[Bucket
 /// Whether a file starts with `prefix` (reads at most that many bytes; missing files fail).
 fn file_starts_with(path: &Path, prefix: &str) -> bool {
     use std::io::Read;
+    if !std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) {
+        return false;
+    }
     let Ok(f) = std::fs::File::open(path) else { return false };
     let mut buf = Vec::with_capacity(prefix.len());
     if f.take(prefix.len() as u64).read_to_end(&mut buf).is_err() {

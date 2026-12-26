@@ -60,6 +60,8 @@ fn ignored_data_edges_keep_or_back_up_the_data() {
     std::env::set_var("POO_HOME", base.join("poo"));
     std::env::set_var("POO_CLEAN_ONLY_UNDER", &home);
     std::env::set_var("POO_NO_TELEMETRY", "1");
+    std::env::set_var("POO_NO_UPDATE_CHECK", "1");
+    std::env::set_var("POO_ISOLATED", "1");
     std::env::remove_var("POO_STATE_DIR");
     std::env::remove_var("POO_READ_ONLY");
     let cfg = Config::load().unwrap();
@@ -113,7 +115,7 @@ fn ignored_data_edges_keep_or_back_up_the_data() {
     std::fs::write(plain.join("notes/plan.md"), "important\n").unwrap();
     write(&plain.join("scratch/state.db"), 300_000);
 
-    let opts = ScanOptions { roots: Some(vec![dev.clone()]), no_providers: true, ..Default::default() };
+    let opts = ScanOptions { roots: Some(vec![dev.clone()]), roots_only: true, no_providers: true, ..Default::default() };
     let report = scan::scan(&on, &cat, &opts);
     let force = CleanOptions { mode: RiskLevel::Force, backup: on.backup.clone(), ..Default::default() };
 
@@ -181,12 +183,11 @@ fn ignored_data_edges_keep_or_back_up_the_data() {
     let arts = |i: &Item| -> Vec<String> { i.meta.get("artifacts").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default() };
     assert!(!arts(&ip).iter().any(|p| p.ends_with("scratch")), "{:?}", arts(&ip));
 
-    // 5. Both off: as before the option, a git.ignored folder is build output for the checks
-    // (big ones do not slow the scan or keep the worktree), and poo show and the clean both
-    // say what goes.
+    // 5. Both off: an unexplained folder is still checked for nested repositories.
+    // Plain scratch data goes with the worktree and both the scan and the clean say so.
     let report = scan::scan(&off, &cat, &opts);
     let ip = item_at(&report, &plain);
-    assert!(arts(&ip).iter().any(|p| p.ends_with("scratch")), "{:?}", arts(&ip));
+    assert!(!arts(&ip).iter().any(|p| p.ends_with("scratch")), "{:?}", arts(&ip));
     assert!(!ip.risks.iter().any(|r| r.tag == "ignored-data"), "{:?}", ip.risks);
     let shown = ip.safeguards.iter().find(|s| s.starts_with("Erases")).unwrap_or_else(|| panic!("{:?}", ip.safeguards));
     assert!(shown.contains("notes/") && shown.contains("scratch/"), "{}", shown);
@@ -197,6 +198,132 @@ fn ignored_data_edges_keep_or_back_up_the_data() {
     assert!(note.contains("notes/") && note.contains("backup.ignored_data"), "{}", note);
     assert_eq!(poo::backup::list().len(), before);
     assert!(!plain.exists());
+
+    // 6. The outer Git can report a whole ignored subtree containing a different
+    // repository. Older reports put both the unexplained and the .cache folder
+    // among the artifacts, skipping them even at clean time.
+    std::fs::write(repo.join(".gitignore"), "scratch/\n.cache/lint/\n").unwrap();
+    std::fs::write(repo.join("package.json"), "{}").unwrap();
+    std::fs::write(repo.join("fixture.key"), "checked in").unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "ignored build outputs"]);
+    let [unknown, bare, unusual, credential, modules, ordinary] = ["unknown", "bare", "unusual", "credential", "modules", "ordinary"].map(|name| {
+        let wt = dev.join(format!("wt-{name}"));
+        worktree(&repo, &wt, name);
+        write(&wt.join(".cache/lint/index"), 1000);
+        wt
+    });
+    write(&unknown.join("scratch/state"), 300_000);
+    write(&ordinary.join(".cache/lint/.env.example"), 100);
+    write(&ordinary.join(".cache/lint/node_modules/lib/test.key"), 100);
+    let old = scan::scan(&off, &cat, &opts);
+    assert_eq!(item_at(&old, &unknown.join("scratch")).rule, "git.ignored");
+    assert!(!item_at(&old, &ordinary).risks.iter().any(|r| r.tag == "credential"));
+    git(&unknown, &["init", "-q", "scratch/inner"]);
+    write(&unknown.join("scratch/inner/work"), 100);
+    git(&bare, &["init", "-q", "--bare", ".cache/lint/archive"]);
+    write(&unusual.join(".cache/lint/checkout/.GIT/HEAD"), 100);
+    write(&credential.join(".cache/lint/signing.key"), 100);
+    std::fs::create_dir_all(modules.join(".cache/lint/go/cache/download")).unwrap();
+    write(&modules.join(".cache/lint/go/example.com/pkg@v1.0.0/local.go"), 100);
+    let fresh = scan::scan(&off, &cat, &opts);
+    for (wt, folder, tag) in [
+        (&unknown, "scratch", "nested-checkout"),
+        (&bare, ".cache", "nested-checkout"),
+        (&unusual, ".cache", "nested-checkout"),
+        (&credential, ".cache", "credential"),
+        (&modules, ".cache", "private-go-data"),
+    ] {
+        let current = item_at(&fresh, wt);
+        assert!(current.tier.rank() >= Tier::Review.rank(), "{:?}", current);
+        assert!(current.risks.iter().any(|r| r.tag == tag), "{:?}", current.risks);
+        assert!(!arts(&current).iter().any(|p| p.ends_with(folder)));
+        let mut stale = item_at(&old, wt);
+        stale.meta.insert("artifacts".into(), serde_json::json!([wt.join(folder)]));
+        let why = clean::admit(&stale, &cat, &force, &[]).expect_err("old report must not bypass a nested guard");
+        assert!(why.contains(if tag == "nested-checkout" { "another" } else { "rescan before cleaning" }), "{why}");
+        let hook = CleanOptions { actor: "hook:claude".into(), ..force.clone() };
+        assert!(clean::admit(&current, &cat, &hook, &[]).is_err());
+    }
+
+    // An ignored build rule must not hide either file from an opted-in backup.
+    let backup = scan::scan(&on, &cat, &opts);
+    for wt in [&credential, &modules] {
+        let backed_up = item_at(&backup, wt);
+        assert!(backed_up.meta["ignored_data"]["bytes"].as_u64().unwrap() >= 1100);
+        assert!(!serde_json::to_string(&backed_up).unwrap().contains("signing.key"));
+    }
+
+    // A build rule need not require Git to ignore its output. Neither the
+    // artifact nor its enclosing worktree may erase the same files by mistake.
+    std::fs::write(repo.join(".gitignore"), "target/\n.next/\nnode_modules/\n").unwrap();
+    std::fs::write(repo.join("Cargo.toml"), "").unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "ignore normal build folders"]);
+    let builds = dev.join("builds");
+    std::fs::create_dir(&builds).unwrap();
+    let [rust, next, checkout, clean_output] = ["rust", "next", "checkout", "output"].map(|name| {
+        let wt = builds.join(format!("wt-{name}"));
+        worktree(&repo, &wt, name);
+        write(&wt.join("target/debug/bin"), 1000);
+        write(&wt.join(".next/build"), 1000);
+        write(&wt.join("node_modules/dep/test.key"), 100);
+        wt
+    });
+    write(&clean_output.join("target/debug/Pods/dep/test.key"), 100);
+    on.scan.hot_minutes = 0;
+    on.scan.landed_idle_hours = 0;
+    let opts = ScanOptions { roots: Some(vec![builds]), ..opts };
+    let before = scan::scan(&on, &cat, &opts);
+    let safe = CleanOptions::from_config(&on, RiskLevel::Standard, true, "hook:test");
+    for wt in [&rust, &next, &checkout, &clean_output] {
+        let item = item_at(&before, wt);
+        assert!(arts(&item).iter().any(|a| a.ends_with("target")));
+        assert!(arts(&item).iter().any(|a| a.ends_with(".next")));
+        assert!(clean::admit(&item, &cat, &safe, &[]).is_ok(), "{:?}", item.risks);
+    }
+    write(&rust.join("target/debug/signing.key"), 100);
+    std::fs::create_dir_all(next.join(".next/modules/cache/download")).unwrap();
+    write(&next.join(".next/modules/example.com/pkg@v1.0.0/local.go"), 100);
+    git(&checkout, &["init", "-q", "target/debug/copy"]);
+    write(&checkout.join("target/debug/copy/work"), 100);
+    let after = scan::scan(&on, &cat, &opts);
+    let danger = CleanOptions { mode: RiskLevel::Danger, ..force.clone() };
+    for (wt, folder, tag) in [
+        (&rust, "target", "credential"),
+        (&next, ".next", "private-go-data"),
+        (&checkout, "target", "nested-checkout"),
+    ] {
+        for path in [wt.clone(), wt.join(folder)] {
+            let stale = item_at(&before, &path);
+            assert!(clean::admit(&stale, &cat, &safe, &[]).is_err(), "{path:?}");
+            assert!(clean::admit(&stale, &cat, &force, &[]).is_err(), "{path:?}");
+            let current = item_at(&after, &path);
+            assert!(current.tier.rank() >= Tier::Review.rank(), "{current:?}");
+            assert!(clean::admit(&current, &cat, &safe, &[]).is_err(), "{path:?}");
+            if &path != wt && tag != "credential" {
+                assert!(clean::admit(&stale, &cat, &danger, &[]).is_err(), "{path:?}");
+                assert!(clean::admit(&current, &cat, &danger, &[]).is_err(), "{path:?}");
+            }
+        }
+        let item = item_at(&after, wt);
+        assert!(item.risks.iter().any(|r| r.tag == tag), "{:?}", item.risks);
+    }
+    assert!(clean::admit(&item_at(&after, &clean_output), &cat, &safe, &[]).is_ok());
+    for (wt, file) in [(&rust, "target/debug/signing.key"), (&next, ".next/modules/example.com/pkg@v1.0.0/local.go")] {
+        let item = item_at(&after, wt);
+        assert_eq!(item.meta["ignored_data"]["bytes"], 1100);
+        assert!(!serde_json::to_string(&item).unwrap().contains("signing.key"));
+        let selected = poo::ops::resolve_ids(&after, &[item.id]).unwrap();
+        let result = clean::clean(&selected, &cat, &force);
+        assert_eq!(result.cleaned, 1, "{:?}", result.results);
+        let backup = poo::backup::list().into_iter().find(|b| b.source == wt.to_string_lossy()).unwrap();
+        let dest = Path::new(backup.path.as_deref().unwrap());
+        assert_eq!(std::fs::read(dest.join(file)).unwrap(), vec![7; 100]);
+        assert!(!dest.join("node_modules").exists());
+        poo::backup::recover(&backup.id, None, false).unwrap();
+        assert_eq!(std::fs::read(wt.join(file)).unwrap(), vec![7; 100]);
+    }
 
     let _ = std::fs::remove_dir_all(&base);
 }

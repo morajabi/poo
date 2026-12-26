@@ -619,6 +619,37 @@ fn floor_check_inner(item: &Item, rule_kind: Option<RuleKind>, rule_system: bool
     Ok(warnings)
 }
 
+/// Git may report an entire ignored folder even if it contains another checkout.
+/// A broad cache rule can also cover a private Go cache too deep, too new or too
+/// mixed for its own rule. Only `inner` entries survive cleaning this parent.
+pub(crate) fn check_container(rule: &crate::catalog::Rule, path: &Path, inner: Option<&serde_json::Value>) -> Result<(), String> {
+    use crate::hints::{first_below, git_marker, Look};
+    let collects_artifacts = rule.each && rule.param_u64("artifacts_below").is_some_and(|depth| depth > 0);
+    if !rule.ignored && !collects_artifacts {
+        return Ok(());
+    }
+    let md = std::fs::symlink_metadata(path).map_err(|e| format!("could not inspect the folder: {}", e))?;
+    if !md.is_dir() {
+        return Ok(());
+    }
+    let kept: std::collections::HashSet<_> = inner.and_then(|v| v.as_array()).into_iter().flatten()
+        .filter_map(|v| v.as_str()).map(Path::new).collect();
+    let hit = first_below(path, &|p, dir| {
+        if dir && kept.contains(p) {
+            Look::Skip
+        } else if (rule.ignored && git_marker(p)) || (dir && crate::providers::go::cache_root(p).is_some()) {
+            Look::Hit
+        } else {
+            Look::Go
+        }
+    }, Some(crate::fsutil::dev(&md)))?;
+    match hit {
+        Some(p) if git_marker(&p) => Err("the ignored folder contains a Git repository".into()),
+        Some(_) => Err("the folder may contain a private Go cache. Check it separately".into()),
+        None => Ok(()),
+    }
+}
+
 /// Re-checks that an artifact still looks like what its rule describes.
 fn still_matches(item: &Item, cat: &Catalog) -> Result<(), String> {
     let Some(rule) = cat.rule(&item.rule) else {
@@ -635,24 +666,21 @@ fn still_matches(item: &Item, cat: &Catalog) -> Result<(), String> {
     if rule.kind == RuleKind::Artifact {
         let p = Path::new(&item.path);
         let parent = p.parent().ok_or("no parent")?;
-        let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let name = p.file_name().ok_or("no folder name")?;
         let parent_names = names(&read_entries(parent));
         let child_names = names(&read_entries(p));
-        if !rule.matches_artifact(&name, p, &parent_names, &child_names) {
+        if !rule.matches_artifact(&name.to_string_lossy(), p, &parent_names, &child_names) {
             return Err("no longer matches its rule".into());
         }
-        if rule.ignored {
-            let ok = git::command(parent)
-                .args(["--no-optional-locks", "check-ignore", "-q", &item.path])
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false);
-            if !ok {
-                return Err("git no longer ignores it".into());
-            }
+        let orphan = item.meta.get("orphan_root").and_then(|v| v.as_str()).map(Path::new);
+        if rule.provider.as_deref() == Some("go-build-cache") && crate::hints::tracked_in_checkout(p, orphan) {
+            return Err("Git may track files in this build cache".into());
+        }
+        if rule.ignored && !git::is_ignored_dir(parent, name) {
+            return Err("git does not confirm it is ignored".into());
         }
     }
-    Ok(())
+    check_container(rule, Path::new(&item.path), item.meta.get("inner"))
 }
 
 /// An exec guard that has not answered by then counts as "could not tell".
@@ -884,13 +912,20 @@ pub fn empty_graveyard() -> u64 {
 }
 
 /// The path git has on record for the worktree at `wt`, matched by where both resolve to.
-fn registered_worktree(repo: &str, wt: &Path) -> Option<String> {
+fn registered_worktree(repo: &str, wt: &Path) -> Result<String, String> {
     let want = std::fs::canonicalize(wt).unwrap_or_else(|_| wt.to_path_buf());
-    let list = git_out(repo, &["worktree", "list", "--porcelain"]).ok()?;
+    let list = git_out(repo, &["worktree", "list", "--porcelain"])?;
     list.lines()
         .filter_map(|l| l.strip_prefix("worktree "))
         .find(|p| Path::new(p) == want || std::fs::canonicalize(p).is_ok_and(|c| c == want))
         .map(String::from)
+        .ok_or_else(|| {
+            if wt.exists() {
+                "git no longer lists this folder as a worktree of its repository; left it".to_string()
+            } else {
+                GONE.to_string()
+            }
+        })
 }
 
 fn git_out(dir: &str, args: &[impl AsRef<OsStr>]) -> Result<String, String> {
@@ -955,13 +990,21 @@ fn ignored_file_backup_reports_copy_and_size_errors() {
     assert_eq!(contents, b"test");
 }
 
-/// Build output poo found inside a worktree: not work, and not worth looking through.
-fn worktree_artifacts(item: &Item) -> Vec<PathBuf> {
+/// Only currently verified build output may be omitted from worktree checks.
+/// Older reports included whole ignored subtrees, even ones with other checkouts.
+fn worktree_artifacts(item: &Item, ex: &crate::ignored::Explainer) -> Vec<PathBuf> {
+    let wt = Path::new(&item.path);
     item.meta
         .get("artifacts")
         .and_then(|v| v.as_array())
-        .map(|a| a.iter().filter_map(|x| x.as_str().map(PathBuf::from)).collect())
-        .unwrap_or_default()
+        .into_iter()
+        .flatten()
+        .filter_map(|x| x.as_str().map(PathBuf::from))
+        .filter(|p| {
+            p != wt && p.starts_with(wt) && !p.components().any(|c| c == std::path::Component::ParentDir)
+                && symlinked_ancestor(p).is_none() && ex.still_skippable(wt, p)
+        })
+        .collect()
 }
 
 /// The worktree's HEAD when it is detached at commits no branch or remote branch has, asked
@@ -1035,9 +1078,24 @@ fn worktree_admit(item: &Item, cat: &Catalog, opts: &CleanOptions, procs_list: &
         }
         warnings.push("unreachable-commits: detached commits on no branch are lost (dangling until git gc)".into());
     }
-    match git::nested_checkouts(Path::new(&item.path), &worktree_artifacts(item)) {
-        Ok(nested) => {
-            for n in nested.iter().filter(|n| n.loses.is_some()) {
+    let Some(listing) = git::ignored_listing(wt) else {
+        // A missing registration also makes ls-files fail. Say what happened.
+        registered_worktree(item.repo.as_deref().ok_or("worktree has no repo")?, wt)?;
+        return Err("could not list ignored files".into());
+    };
+    let ex = crate::ignored::Explainer::new(cat);
+    let nested = git::worktree_contents(wt, &worktree_artifacts(item, &ex), &listing);
+    match &nested {
+        Ok(contents) => {
+            for (tag, reason) in contents.ignored_risks() {
+                if opts.unattended || opts.actor.starts_with("schedule") || opts.actor.starts_with("hook") {
+                    return Err(format!("{}; only removed when someone picks it", reason));
+                }
+                if !item.risks.iter().any(|r| r.tag == tag) {
+                    return Err(format!("{}; rescan before cleaning", reason));
+                }
+            }
+            for n in contents.checkouts.iter().filter(|n| n.loses.is_some()) {
                 if mode < RiskLevel::Danger {
                     return Err(format!("contains {} (needs --dangerously-include-protected, which erases it)", n.describe()));
                 }
@@ -1052,9 +1110,7 @@ fn worktree_admit(item: &Item, cat: &Catalog, opts: &CleanOptions, procs_list: &
     // Ignored data no rule explains that the backup cannot take (backup.ignored_data on):
     // more than fits, or something poo cannot read.
     if opts.backup.ignored_data {
-        let listing = git::ignored_listing(wt).ok_or("could not list ignored files for backup")?;
-        let ex = crate::ignored::Explainer::new(cat);
-        let (_, data) = crate::ignored::worktree(wt, &listing, &opts.backup, true, &|p: &Path| ex.explains(p))?;
+        let (_, data) = crate::ignored::worktree(wt, &listing, &opts.backup, true, &|p| ex.after_inspection(p, nested.as_ref().ok()))?;
         if let Some(e) = data.refusal(&opts.backup) {
             if mode < RiskLevel::Danger {
                 return Err(format!("{} (needs --dangerously-include-protected, which erases them)", e));
@@ -1086,13 +1142,7 @@ fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes:
     let wt = Path::new(&item.path);
     // git knows the worktree by the path it was added with (/tmp/x, a symlinked ~/code),
     // which the scan's resolved path need not match ("is not a working tree").
-    let registered = registered_worktree(&repo, wt).ok_or_else(|| {
-        if wt.exists() {
-            "git no longer lists this folder as a worktree of its repository; left it".to_string()
-        } else {
-            GONE.to_string()
-        }
-    })?;
+    let registered = registered_worktree(&repo, wt)?;
     let label = wt.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "worktree".into());
     let label = if label == Path::new(&repo).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default() {
         // ~/.codex/worktrees/<task>/<repo>: the task folder names it.
@@ -1190,7 +1240,7 @@ fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes:
         }
     }
     // 2. Re-check uncommitted work now. Build output poo knows about does not count.
-    let artifacts = worktree_artifacts(item);
+    let artifacts = worktree_artifacts(item, &crate::ignored::Explainer::new(cat));
     let dirty = git::dirty_state(wt, &artifacts).ok_or("could not read git status")?;
     // Files git hides from status and stash get their flags cleared until the worktree is
     // gone; dropping this on any way out below sets them back.
@@ -1423,11 +1473,11 @@ fn perform(item: &Item, cat: &Catalog, opts: &CleanOptions, notes: &mut Vec<Stri
             // Legacy builder prune does not have --builder. Pin Buildx's selector
             // too, including for reports written before the flag was recorded.
             let env = if docker_cache {
-                Some(("BUILDX_BUILDER", argv[2].as_str()))
+                vec![("BUILDX_BUILDER", argv[2].as_str())]
             } else {
-                None
+                crate::providers::go::owner_env(item, &argv)
             };
-            let options = crate::util::ProbeOptions { env, stdout: docker_cache.then_some(&mut stdout), pinned: docker };
+            let options = crate::util::ProbeOptions { env: &env, stdout: docker_cache.then_some(&mut stdout), pinned: docker };
             let probe = crate::util::run_probe_capture(&argv, None, timeout, options);
             // A simulator runtime removed outside poo (Xcode, another clean) since the scan.
             if !matches!(probe, crate::util::Probe::Yes) {
@@ -1568,7 +1618,7 @@ pub fn probe_ok(item: &Item, cat: &Catalog) -> Result<(), String> {
     };
     // A custom Docker probe may use Buildx, which has its own builder selection.
     let env = docker.then(|| ("BUILDX_BUILDER", argv[2].as_str()));
-    let options = crate::util::ProbeOptions { env, pinned: docker, ..Default::default() };
+    let options = crate::util::ProbeOptions { env: env.as_slice(), pinned: docker, ..Default::default() };
     match crate::util::run_probe_capture(&argv, None, PROBE_TIMEOUT_SECS, options) {
         crate::util::Probe::Yes => Ok(()),
         crate::util::Probe::No(msg) => Err(format!(

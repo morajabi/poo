@@ -99,18 +99,68 @@ pub fn describe_roots(roots: &[String]) -> String {
 /// notebook checkpoints) explain nothing: those folders are data like any other.
 pub struct Explainer<'a> {
     rules: Vec<&'a Rule>,
+    declarations: bool,
 }
 
 impl<'a> Explainer<'a> {
     pub fn new(cat: &'a Catalog) -> Self {
-        Self { rules: cat.enabled_rules().filter(|r| r.kind == RuleKind::Artifact && r.cost != crate::model::Cost::Data).collect() }
+        Self {
+            rules: cat.enabled_rules().filter(|r| r.kind == RuleKind::Artifact && !r.report_only && r.cost != crate::model::Cost::Data).collect(),
+            declarations: cat.enabled_rules().any(|r| r.provider.as_deref() == Some("hints")),
+        }
+    }
+
+    /// What a worktree's check for untracked work may skip.
+    /// Git can collapse a whole subtree into one ignored entry, including another
+    /// checkout, and a private module cache can contain edited source.
+    pub(crate) fn can_skip(r: &Rule) -> bool {
+        r.kind == RuleKind::Artifact && !r.ignored && !r.report_only && r.cost != crate::model::Cost::Data
+            && !matches!(r.provider.as_deref(), Some("go-build-cache" | "go-module-cache"))
+    }
+
+    /// An older report can include unexplained or ignored paths among its artifacts.
+    /// Re-establish the build rule or the agent's declaration before skipping one.
+    pub(crate) fn still_skippable(&self, wt: &Path, path: &Path) -> bool {
+        let Ok(md) = std::fs::symlink_metadata(path) else { return false };
+        if md.is_dir() {
+            if !std::fs::symlink_metadata(path.join(".git")).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+                || crate::hints::is_git_dir(path) {
+                return false;
+            }
+            if self.matches(path, Self::can_skip) {
+                return true;
+            }
+        }
+        self.declarations && crate::hints::still_declared(path, Some(wt)).is_ok()
     }
 
     /// Whether a rule says this folder is build output. The folder and its parent are only
     /// read when a rule's name pattern matches it.
     pub fn explains(&self, dir: &Path) -> bool {
+        self.after_inspection(dir, None)
+    }
+
+    /// Reuse a complete worktree inspection in the common case. A backup
+    /// made later checks its own inputs again before omitting a subtree.
+    pub(crate) fn after_inspection(&self, dir: &Path, contents: Option<&git::WorktreeContents>) -> bool {
+        let clear = contents.is_some_and(|c| c.checkouts.is_empty() && c.ignored_risks().next().is_none());
+        if !self.matches(dir, |r| clear || !r.ignored || crate::clean::check_container(r, dir, None).is_ok()) {
+            return false;
+        }
+        // All of these paths came from Git's ignored listing, including target/
+        // and .next/ whose rules also match unignored folders.
+        if clear {
+            return true;
+        }
+        if dir.file_name().is_some_and(|n| crate::credentials::dependency_dir(&n.to_string_lossy(), dir)) {
+            return true;
+        }
+        matches!(crate::credentials::below(dir, None), Ok(crate::credentials::Finding::Clear))
+    }
+
+    fn matches(&self, dir: &Path, eligible: impl Fn(&Rule) -> bool) -> bool {
         let name = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        let candidates: Vec<&&Rule> = self.rules.iter().filter(|r| r.artifact_name_matches(&name)).collect();
+        let candidates: Vec<_> = self.rules.iter().filter(|r| r.artifact_name_matches(&name)).collect();
         if candidates.is_empty() {
             return false;
         }
@@ -120,7 +170,8 @@ impl<'a> Explainer<'a> {
         }
         let parent = dir.parent().map(|p| names(&read_entries_lite(p))).unwrap_or_default();
         let children = names(&read_entries_lite(dir));
-        candidates.iter().any(|r| r.matches_artifact(&name, dir, &parent, &children))
+        candidates.iter().any(|r| r.matches_artifact(&name, dir, &parent, &children) && eligible(r)
+            && (!r.id.starts_with("hint.") || crate::hints::deletable(dir).is_ok()))
     }
 }
 
