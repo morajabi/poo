@@ -7,9 +7,10 @@ use crate::config::state_dir;
 use crate::model::{ActionKind, RiskLevel};
 use crate::ops::Ctx;
 use crate::scan::ScanOptions;
-use crate::util::{bytes, home, tilde, which};
+use crate::providers::{git, prs::PrCache};
+use crate::util::{bytes, home, now, tilde, which};
 use anyhow::{anyhow, Result};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -304,6 +305,10 @@ fn log(line: &str) {
 /// How long a hook waits for another clean to finish before it gives up on its worktree.
 const HOOK_WAIT: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 
+fn may_remove_worktree(ctx: &Ctx) -> bool {
+    ctx.cfg.hooks.remove_landed_worktrees && ctx.cat.enabled_rules().any(|r| r.provider.as_deref() == Some("git-worktrees"))
+}
+
 /// Called by the agent. Returns at once; the work happens in a detached poo.
 pub fn agent_done(agent: &str, cwd: Option<String>, detached: bool) -> Result<()> {
     // Hooks written as `--agent agy` (the id from #20) get the same handling as `antigravity`.
@@ -339,9 +344,8 @@ pub fn agent_done(agent: &str, cwd: Option<String>, detached: bool) -> Result<()
             .spawn()?;
         return Ok(());
     }
-    let ctx = Ctx::load()?;
-    let mode = ctx.cfg.hooks.on_agent_done.clone();
-    if mode == "off" {
+    let mut ctx = Ctx::load()?;
+    if !matches!(ctx.cfg.hooks.on_agent_done.as_str(), "landed" | "always") {
         return Ok(());
     }
     let cwd = PathBuf::from(cwd.unwrap_or_default());
@@ -359,53 +363,187 @@ pub fn agent_done(agent: &str, cwd: Option<String>, detached: bool) -> Result<()
         }
         cur = d.parent();
     }
-    let Some(wt) = wt else { return Ok(()) };
-    let repo = crate::providers::git::git_dir(&wt)
-        .and_then(|gd| std::fs::read_to_string(gd.join("commondir")).ok().map(|c| {
-            let c = PathBuf::from(c.trim());
-            if c.is_absolute() { c } else { gd.join(c) }
-        }))
-        .and_then(|c| std::fs::canonicalize(c).ok())
-        .and_then(|c| c.parent().map(|p| p.to_path_buf()))
-        .ok_or_else(|| anyhow!("could not find the repository of {}", wt.display()))?;
-    let default = crate::providers::git::default_branch(&repo).unwrap_or_else(|| "main".into());
-    // The worktree's HEAD: `HEAD` in the main checkout is that checkout's branch, usually
-    // the default branch itself, which is always landed.
-    let is_landed = || {
-        let head = crate::providers::git::git(&wt, &["rev-parse", "HEAD"], 5).unwrap_or_default();
-        !head.trim().is_empty() && crate::providers::git::is_merged(&repo, head.trim(), &default)
+    let own = wt.as_deref().and_then(Checkout::read);
+    if let Some(tree) = &own {
+        let pending = Pending { tree: tree.clone(), remove: may_remove_worktree(&ctx), at: now() };
+        let done = clean_if_landed(&mut ctx, agent, &pending, false)?;
+        if !clean::read_only() {
+            if done {
+                let _ = std::fs::remove_file(tree.entry());
+            } else if let Err(e) = pending.save() {
+                log(&format!("{} {}: {}", agent, tilde(&tree.wt), e));
+            }
+        }
+    }
+    if !clean::read_only() && matches!(ctx.cfg.hooks.on_agent_done.as_str(), "landed" | "always") {
+        recheck_one(&mut ctx, agent, own.as_ref())?;
+    }
+    Ok(())
+}
+
+/// A path can become a completely different checkout while we wait for a merge.
+/// Remember the checkout, its registration and the work the agent actually finished.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Checkout {
+    wt: PathBuf,
+    repo: PathBuf,
+    git_dir: PathBuf,
+    head: String,
+    branch: Option<String>,
+    #[cfg(unix)]
+    identity: (u64, u64),
+}
+
+impl Checkout {
+    fn read(path: &Path) -> Option<Self> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        let wt = std::fs::canonicalize(path).ok()?;
+        let dot = wt.join(".git");
+        let md = std::fs::symlink_metadata(&dot).ok()?;
+        if !md.is_file() {
+            return None;
+        }
+        let git_dir = git::git_dir(&wt)?.canonicalize().ok()?;
+        let back = std::fs::read_to_string(git_dir.join("gitdir")).ok()?;
+        if git_dir.join(back.trim()).canonicalize().ok()? != dot {
+            return None;
+        }
+        let common = std::fs::read_to_string(git_dir.join("commondir")).ok()?;
+        let repo = git::repo_for_common(&git::resolve_common_dir(&git_dir, &common)?)?;
+        let (head, branch) = git::checkout_head(&wt)?;
+        Some(Self { wt, repo, git_dir, head, branch, #[cfg(unix)] identity: (md.dev(), md.ino()) })
+    }
+
+    fn entry(&self) -> PathBuf {
+        state_dir().join("hook-worktrees").join(crate::util::short_hash(&self.wt.to_string_lossy()))
+    }
+
+    fn unchanged(&self) -> bool {
+        Self::read(&self.wt).as_ref() == Some(self)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Pending {
+    tree: Checkout,
+    remove: bool,
+    at: i64,
+}
+
+impl Pending {
+    fn save(&self) -> Result<()> {
+        let path = self.tree.entry();
+        std::fs::create_dir_all(path.parent().unwrap())?;
+        crate::util::replace_file(&path, serde_json::to_vec(self)?)?;
+        Ok(())
+    }
+}
+
+/// Rotate one entry per stop, even if its PR is still open. Parallel hooks skip
+/// entries already being retried. Never expand a previous hook's removal permission.
+fn recheck_one(ctx: &mut Ctx, agent: &str, own: Option<&Checkout>) -> Result<()> {
+    let Ok(dir) = std::fs::read_dir(state_dir().join("hook-worktrees")) else { return Ok(()) };
+    let skip = own.map(Checkout::entry);
+    let mut entries: Vec<_> = dir.flatten().filter_map(|e| {
+        if !e.file_type().ok()?.is_file() || e.file_name().to_str()?.len() != 12 || skip.as_ref() == Some(&e.path()) {
+            return None;
+        }
+        Some((e.metadata().ok()?.modified().ok()?, e.path()))
+    }).collect();
+    entries.sort_unstable();
+    for (_, path) in entries {
+        let Ok(file) = std::fs::File::open(&path) else { continue };
+        if !crate::util::try_lock(&file) {
+            continue;
+        }
+        let Ok(pending) = serde_json::from_reader::<_, Pending>((&file).take(32 * 1024)) else { continue };
+        let tree = &pending.tree;
+        if tree.entry() != path || !(0..60 * 86400).contains(&now().saturating_sub(pending.at)) {
+            let _ = std::fs::remove_file(path);
+            continue;
+        }
+        let _ = file.set_modified(std::time::SystemTime::now());
+        if tree.wt.join(".git").try_exists().is_err() {
+            continue;
+        }
+        if !tree.unchanged() || clean_if_landed(ctx, agent, &pending, true)? {
+            // A new stop may have replaced this entry during the lookup.
+            if std::fs::read(&path).ok() == serde_json::to_vec(&pending).ok() {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+        break;
+    }
+    Ok(())
+}
+
+/// True when there is nothing left for this stop to retry.
+fn clean_if_landed(ctx: &mut Ctx, agent: &str, pending: &Pending, recheck: bool) -> Result<bool> {
+    let tree = &pending.tree;
+    let wt = &tree.wt;
+    let repo = &tree.repo;
+    // A rebase or bisect can temporarily put HEAD on a landed commit.
+    // Even the build output may belong to the operation still in progress.
+    if let Err(e) = git::check_no_operation(wt) {
+        if !recheck {
+            log(&format!("{} {}: {}; left alone", agent, tilde(wt), e));
+        }
+        return Ok(false);
+    }
+    let remove = pending.remove && may_remove_worktree(ctx);
+    let is_landed = |pr_lookup| {
+        let prs = PrCache::load(pr_lookup);
+        let default = git::default_branch(repo);
+        let targets = default.as_ref().map(|d| git::default_targets(repo, d)).unwrap_or_default();
+        let (found, _) = prs.landed(repo, &tree.head, default.as_deref(), &targets, tree.branch.as_deref());
+        prs.save();
+        found.is_some_and(|l| l.complete())
     };
-    // Codex fires Stop after every turn, so only landed work is cleaned for it.
-    let allowed = |landed: bool| landed || (mode == "always" && agent == "claude");
-    if !allowed(is_landed()) {
-        log(&format!("{} {}: work not landed yet; left alone", agent, tilde(&wt)));
-        return Ok(());
+    let always = !recheck && ctx.cfg.hooks.on_agent_done == "always" && agent == "claude";
+    if !is_landed(ctx.cfg.scan.pr_lookup) && !always {
+        if !recheck {
+            log(&format!("{} {}: work not landed yet; left alone", agent, tilde(wt)));
+        }
+        return Ok(false);
     }
     // Agents often finish together (parallel sessions, a batch of worktrees), and only one
-    // clean runs at a time. Nothing retries a hook, so wait for the clean ahead of this one:
+    // clean runs at a time. The next hook may be a long way off, so wait here:
     // this process is detached, and the agent is not waiting on it.
     let noted = std::cell::Cell::new(false);
     let waiting = |h: &crate::schedule::Holder| {
         if !noted.replace(true) {
-            log(&format!("{} {}: waiting for {} to finish", agent, tilde(&wt), h.describe()));
+            log(&format!("{} {}: waiting for {} to finish", agent, tilde(wt), h.describe()));
         }
     };
     let lock = crate::schedule::RunLock::acquire_wait(&format!("hook:{}", agent), HOOK_WAIT, &waiting, &|| false);
     let _lock = match lock {
         Ok(l) => l,
         Err(busy) => {
-            log(&format!("{} {}: {}; skipped", agent, tilde(&wt), busy.message()));
-            return Ok(());
+            log(&format!("{} {}: {}; skipped", agent, tilde(wt), busy.message()));
+            return Ok(false);
         }
     };
-    // The wait can be long enough for a new session to start in this worktree and commit
-    // work that has not landed, so decide again now that nothing else is cleaning.
-    let landed = is_landed();
-    if !allowed(landed) {
-        log(&format!("{} {}: new work arrived while waiting; left alone", agent, tilde(&wt)));
-        return Ok(());
+    // Both the checkout and the user's rules can change during the wait. Honor
+    // narrower permissions immediately, including turning hooks off altogether.
+    ctx.reload()?;
+    if !matches!(ctx.cfg.hooks.on_agent_done.as_str(), "landed" | "always") {
+        return Ok(true);
     }
-    let wt = std::fs::canonicalize(&wt).unwrap_or(wt);
+    let remove = remove && may_remove_worktree(ctx);
+    if !tree.unchanged() {
+        log(&format!("{} {}: new work arrived while waiting; left alone", agent, tilde(wt)));
+        return Ok(true);
+    }
+    let landed = is_landed(ctx.cfg.scan.pr_lookup);
+    if !(landed || always && ctx.cfg.hooks.on_agent_done == "always") {
+        return Ok(false);
+    }
+    if recheck && (git::is_dirty(wt) != Some(false)
+        || git::last_activity(wt).is_none_or(|t| now().saturating_sub(t) < ctx.cfg.scan.hot_minutes as i64 * 60)
+        || crate::procs::try_list().is_none_or(|ps| !crate::procs::presence_inside(&ps, wt).is_empty())) {
+        return Ok(false);
+    }
     // Not at background priority, though nobody waits on it: it holds the clean lock.
     let report = crate::scan::scan(
         &ctx.cfg,
@@ -413,35 +551,54 @@ pub fn agent_done(agent: &str, cwd: Option<String>, detached: bool) -> Result<()
         &ScanOptions { roots: Some(vec![wt.clone()]), no_providers: true, roots_only: true, full: false, background: false, on_progress: None },
     );
     let prefix = format!("{}/", wt.to_string_lossy());
+    if !tree.unchanged() {
+        return Ok(true);
+    }
+    // An operation can also start during the lock wait or scan without a
+    // change of branch or commit.
+    if git::check_no_operation(wt).is_err() {
+        return Ok(false);
+    }
     let items: Vec<_> = report
         .items
         .iter()
         .filter(|i| i.path.starts_with(&prefix) || (i.path == wt.to_string_lossy() && i.action.kind == ActionKind::WorktreeRemove))
         .filter(|i| {
             if i.action.kind == ActionKind::WorktreeRemove {
-                ctx.cfg.hooks.remove_landed_worktrees && landed && !i.risks.iter().any(|r| r.tag == "dirty")
+                remove && landed && i.path == wt.to_string_lossy()
+                    && i.meta.get("merged") == Some(&Value::Bool(true)) && i.meta.get("dirty") == Some(&Value::Bool(false))
             } else {
-                i.bucket != "other" && i.tier != crate::model::Tier::Protected
+                i.project.as_deref().map(Path::new) == Some(wt) && i.bucket != "other"
+                    && i.tier != crate::model::Tier::Protected && !i.report_only
             }
         })
         .cloned()
         .collect();
+    let removal_pending = || remove && wt.join(".git").exists();
     if items.is_empty() {
-        return Ok(());
+        return Ok(!removal_pending());
     }
-    // The agent just finished: allow "used recently" and "agent open", never running builds.
-    let opts = CleanOptions::from_config(&ctx.cfg, RiskLevel::Force, false, &format!("hook:{}", agent));
+    // A Stop can end just one turn in a shared checkout. The immediate
+    // exception for recent build output must never force a whole removal.
+    let risk = if recheck || (remove && landed) { RiskLevel::Standard } else { RiskLevel::Force };
+    let opts = CleanOptions::from_config(&ctx.cfg, risk, false, &format!("hook:{}", agent));
     let res = clean::clean(&items, &ctx.cat, &opts);
-    let label = wt.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-    log(&format!("{} {}: freed {} ({} cleaned, {} skipped)", agent, tilde(&wt), bytes(res.freed_bytes), res.cleaned, res.skipped));
+    if res.dry_run {
+        log(&format!("{} {}: dry run would free {} ({} eligible, {} skipped)", agent, tilde(wt), bytes(res.freed_bytes), res.cleaned, res.skipped));
+        return Ok(false);
+    }
+    if !recheck || res.cleaned > 0 || res.failed > 0 {
+        log(&format!("{} {}: freed {} ({} cleaned, {} skipped)", agent, tilde(wt), bytes(res.freed_bytes), res.cleaned, res.skipped));
+    }
     if let Some(mut cached) = crate::scan::load_report() {
-        crate::ops::forget_cleaned(&ctx, &mut cached, &res);
+        crate::ops::forget_cleaned(ctx, &mut cached, &res);
     }
     if ctx.cfg.hooks.notify && res.freed_bytes > 0 {
-        let why = if landed { format!("its work is in {}", default.trim_start_matches("origin/")) } else { "the agent session ended".to_string() };
+        let label = wt.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let why = if landed { "its work landed".to_string() } else { "the agent session ended".to_string() };
         crate::schedule::notify("poo", &format!("Freed {} of build output in {} ({}).", bytes(res.freed_bytes), label, why));
     }
-    Ok(())
+    Ok(res.skipped == 0 && res.failed == 0 && !removal_pending())
 }
 
 #[cfg(test)]

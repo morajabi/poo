@@ -254,11 +254,23 @@ and branches stay until you prune them unless `backup.auto_prune_git = true`.
 
 `poo hooks install claude|codex|antigravity|all` adds a hook (Claude Code `SessionEnd`, Codex and Antigravity `Stop`)
 that runs `poo hook agent-done` in the background when an agent finishes in a linked
-worktree. With `hooks.on_agent_done = "landed"` (default) poo cleans that worktree's build
-output once its commits are in the main branch; `"always"` cleans after every Claude Code
-session in a worktree. `hooks.remove_landed_worktrees = true` also removes the landed,
-clean worktree. Never the main checkout. `poo hooks uninstall all` removes them.
-`poo config keys` lists every setting with its default.
+worktree. With `hooks.on_agent_done = "landed"` (default), poo cleans the worktree's build
+output once its commits have landed. Like a scan, it checks Git first. When
+`scan.pr_lookup` is on, it can also ask GitHub through `gh` about merged pull requests
+and a fork's parent repository. A merged pull request alone counts only when the
+checkout is at that pull request's head commit. Set `scan.pr_lookup = false` for
+local checks only.
+
+`"always"` also cleans after each Claude Code session in that worktree.
+`hooks.remove_landed_worktrees = true` also allows removal of a landed, clean
+worktree once it is quiet. A shell, editor or agent still open there keeps the
+checkout. The main checkout always stays.
+
+A later agent stop can retry one unfinished cleanup, starting with the oldest. A retry
+requires landed work, a quiet checkout with no pending edits, and the same worktree,
+branch and commit. Worktree removal must have been enabled at both stops. Entries
+expire after 60 days. Turn this off with `hooks.on_agent_done = "off"` or remove the
+hooks with `poo hooks uninstall all`. `poo config keys` lists all settings.
 
 ### Tags and stacks
 

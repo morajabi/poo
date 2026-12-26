@@ -463,7 +463,7 @@ pub const KEYS: &[(&str, &str)] = &[
     ("backup.max_backup_bytes", "Budget for file backups; the oldest go first (default 2 GB). A worktree whose backup would not fit in it stays."),
     ("backup.auto_prune_days", "Drop file backups older than this (default 90; 0 keeps them until you prune)."),
     ("backup.auto_prune_git", "Also drop poo's stashes and rescue branches after auto_prune_days (default off)."),
-    ("hooks.on_agent_done", "After `poo hooks install`: landed (default) | always | off."),
+    ("hooks.on_agent_done", "After `poo hooks install`, use landed (default), always or off. Each stop can also retry one earlier stop after its work lands."),
     ("hooks.remove_landed_worktrees", "Also remove a landed, clean worktree from the hook (default off)."),
     ("hooks.notify", "Show a notification after a hook cleans something (default on)."),
     ("schedule", "Routine cleanups; manage with `poo schedule` (presets nightly, quick, guard, weekly)."),
