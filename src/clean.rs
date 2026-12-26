@@ -1407,8 +1407,9 @@ fn perform(item: &Item, cat: &Catalog, opts: &CleanOptions, notes: &mut Vec<Stri
         ActionKind::Command => {
             let timeout = cat.rule(&item.rule).map_or(600, |r| r.timeout_secs);
             let before = measure(item);
-            let argv = if item.path.starts_with("docker://") {
-                docker_argv(item)?
+            let docker = item.path.starts_with("docker://");
+            let argv = if docker {
+                docker_argv(item, None)?
             } else {
                 command_argv(item).ok_or("no command")?
             };
@@ -1417,7 +1418,17 @@ fn perform(item: &Item, cat: &Catalog, opts: &CleanOptions, notes: &mut Vec<Stri
             if item.action.command.as_ref().and_then(|c| c.first()).is_some_and(|p| p.contains('{')) && !Path::new(&argv[0]).is_file() {
                 return Err(format!("`{}` is not in this item any more, so there is nothing to run", shown(&argv[..1])));
             }
-            let probe = crate::util::run_probe(&argv, None, timeout);
+            let docker_cache = item.path.starts_with("docker://build-cache/");
+            let mut stdout = String::new();
+            // Legacy builder prune does not have --builder. Pin Buildx's selector
+            // too, including for reports written before the flag was recorded.
+            let env = if docker_cache {
+                Some(("BUILDX_BUILDER", argv[2].as_str()))
+            } else {
+                None
+            };
+            let options = crate::util::ProbeOptions { env, stdout: docker_cache.then_some(&mut stdout), pinned: docker };
+            let probe = crate::util::run_probe_capture(&argv, None, timeout, options);
             // A simulator runtime removed outside poo (Xcode, another clean) since the scan.
             if !matches!(probe, crate::util::Probe::Yes) {
                 if let Some(id) = item.path.strip_prefix("simruntime://") {
@@ -1431,6 +1442,20 @@ fn perform(item: &Item, cat: &Catalog, opts: &CleanOptions, notes: &mut Vec<Stri
                 crate::util::Probe::No(msg) if msg.is_empty() => return Err(format!("`{}` failed", shown(&argv))),
                 crate::util::Probe::No(msg) => return Err(format!("`{}` failed: {}", shown(&argv), msg)),
                 crate::util::Probe::Unknown(why) => return Err(why),
+            }
+            if docker_cache {
+                // The selected builder may differ from the daemon in system df. Never
+                // record the scan's upper bound as if Docker had actually freed it.
+                return match crate::providers::docker_prune_total(&stdout) {
+                    Some(n) => {
+                        notes.push(format!("Docker reported {} freed", crate::util::bytes(n)));
+                        Ok(Some(n))
+                    }
+                    None => {
+                        notes.push("Docker did not report a prune total. Freed space unknown, counted as zero.".into());
+                        Ok(Some(0))
+                    }
+                };
             }
             let after = measure(item);
             let freed = match (item.meta.get("measure").and_then(|m| m.as_str()), before, after) {
@@ -1452,18 +1477,41 @@ fn perform(item: &Item, cat: &Catalog, opts: &CleanOptions, notes: &mut Vec<Stri
 
 /// A Docker item's command, run only when the daemon the CLI points at is still the one the
 /// scan measured and the command is pinned to it. No placeholders: the endpoint goes as is.
-fn docker_argv(item: &Item) -> Result<Vec<String>, String> {
-    let target = crate::providers::checked_docker_target(item)?;
-    pinned_docker_argv(item.action.command.clone().ok_or("no command")?, &target.command(&[]))
+fn docker_argv(item: &Item, probe: Option<&[String]>) -> Result<Vec<String>, String> {
+    let target = crate::providers::saved_docker_target(item)?;
+    let prefix = target.prefix()?;
+    let command = pinned_docker_argv(item.action.command.clone().ok_or("no command")?, &prefix)?;
+    let argv = if let Some(args) = probe {
+        // A rule override can change the probe's target even during a dry run.
+        let mut probe = prefix.clone();
+        probe.extend_from_slice(&args[1..]);
+        pinned_docker_argv(probe, &prefix)?
+    } else {
+        command
+    };
+    target.confirm(&prefix[0])?;
+    Ok(argv)
 }
 
-/// `argv` if it is `docker --context <name> <args>` for the pinned `docker --context <name>`.
-/// The scan keeps the docker it found by its full path (so a schedule's minimal PATH runs the
-/// same one), so the program matches by name; the context must match exactly.
-pub(crate) fn pinned_docker_argv(argv: Vec<String>, pinned: &[String]) -> Result<Vec<String>, String> {
-    let is_docker = argv.first().is_some_and(|p| Path::new(p).file_name().is_some_and(|n| n == "docker"));
-    if argv.len() <= pinned.len() || !is_docker || argv[1..pinned.len()] != pinned[1..] {
+/// Use the Docker executable that just confirmed the target. Older scans saved
+/// only its name. A scan that saved a path requires the very same path.
+pub(crate) fn pinned_docker_argv(mut argv: Vec<String>, pinned: &[String]) -> Result<Vec<String>, String> {
+    if pinned.len() != 3 || argv.len() <= pinned.len() || argv[1..pinned.len()] != pinned[1..] {
         return Err("Docker command does not match the reviewed target. Run a full scan and review the new preview.".into());
+    }
+    if argv[0] != "docker" && argv[0] != pinned[0] {
+        return Err("Docker executable changed. Run a full scan and review the new preview.".into());
+    }
+    argv[0].clone_from(&pinned[0]);
+    for (i, arg) in argv.iter().enumerate().skip(pinned.len()) {
+        // The global -D (debug) flag can share an argument with a selector.
+        let short = arg.strip_prefix('-').is_some_and(|s| s.trim_start_matches('D').starts_with(['c', 'H']));
+        if matches!(arg.split('=').next(), Some("--context" | "--host" | "--config")) || short {
+            return Err("Docker command overrides the reviewed target. Run a full scan and review the new preview.".into());
+        }
+        if arg.starts_with("--builder=") || arg == "--builder" && argv.get(i + 1) != pinned.get(2) {
+            return Err("Docker builder does not match the reviewed context. Run a full scan and review the new preview.".into());
+        }
     }
     Ok(argv)
 }
@@ -1507,16 +1555,21 @@ pub fn probe_ok(item: &Item, cat: &Catalog) -> Result<(), String> {
         return Ok(());
     }
     let Some(probe) = cat.rule(&item.rule).and_then(|r| r.probe.clone()).filter(|p| !p.is_empty()) else { return Ok(()) };
-    let mut argv = probe.clone();
     // A Docker probe asks the daemon the scan measured, and only while the CLI still points at it.
-    if item.path.starts_with("docker://") && Path::new(&argv[0]).file_name().and_then(|n| n.to_str()) == Some("docker") {
-        let target = crate::providers::checked_docker_target(item)?;
-        argv.splice(1..1, target.selector().into_iter().map(String::from));
-    }
-    if let Some(bin) = crate::util::which(&argv[0]) {
-        argv[0] = bin.to_string_lossy().to_string();
-    }
-    match crate::util::run_probe(&argv, None, PROBE_TIMEOUT_SECS) {
+    let docker = item.path.starts_with("docker://") && Path::new(&probe[0]).file_name().and_then(|n| n.to_str()) == Some("docker");
+    let argv = if docker {
+        docker_argv(item, Some(&probe))?
+    } else {
+        let mut argv = probe.clone();
+        if let Some(bin) = crate::util::which(&argv[0]) {
+            argv[0] = bin.to_string_lossy().to_string();
+        }
+        argv
+    };
+    // A custom Docker probe may use Buildx, which has its own builder selection.
+    let env = docker.then(|| ("BUILDX_BUILDER", argv[2].as_str()));
+    let options = crate::util::ProbeOptions { env, pinned: docker, ..Default::default() };
+    match crate::util::run_probe_capture(&argv, None, PROBE_TIMEOUT_SECS, options) {
         crate::util::Probe::Yes => Ok(()),
         crate::util::Probe::No(msg) => Err(format!(
             "`{}` said no{}; skipped",
@@ -1908,16 +1961,24 @@ fn snapshot_hint_for(listing: &str) -> Option<String> {
 
 #[cfg(test)]
 #[test]
-fn docker_commands_match_the_pinned_context_by_program_name() {
+fn docker_commands_match_the_pinned_program_and_context() {
     let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-    let pinned = v(&["docker", "--context", "default"]);
+    let pinned = v(&["/usr/local/bin/docker", "--context", "default"]);
     // As 0.1.24 stored it, and as 0.1.25's scan stores it (the docker it found, by full path).
-    assert!(pinned_docker_argv(v(&["docker", "--context", "default", "builder", "prune", "-f"]), &pinned).is_ok());
+    assert_eq!(pinned_docker_argv(v(&["docker", "--context", "default", "builder", "prune", "-f"]), &pinned).unwrap()[0], pinned[0]);
     assert!(pinned_docker_argv(v(&["/usr/local/bin/docker", "--context", "default", "image", "prune", "-a", "-f"]), &pinned).is_ok());
     // Another program, another context, no context, or nothing to run.
     for bad in [
         v(&["/tmp/not-docker", "--context", "default", "image", "prune"]),
+        v(&["/tmp/docker", "--context", "default", "image", "prune"]),
         v(&["/usr/local/bin/docker", "--context", "remote", "image", "prune"]),
+        v(&["docker", "--context", "default", "--context=remote", "image", "prune"]),
+        v(&["docker", "--context", "default", "--config", "/other", "image", "prune"]),
+        v(&["docker", "--context", "default", "-c", "another", "image", "prune"]),
+        v(&["docker", "--context", "default", "-Dcanother", "info"]),
+        v(&["docker", "--context", "default", "-DH", "unix:///other.sock", "info"]),
+        v(&["docker", "--context", "default", "builder", "prune", "--builder", "another"]),
+        v(&["docker", "--context", "default", "builder", "prune", "--builder=another"]),
         v(&["/usr/local/bin/docker", "image", "prune", "-a", "-f"]),
         v(&["/usr/local/bin/docker", "--context", "default"]),
     ] {

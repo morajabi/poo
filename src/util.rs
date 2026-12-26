@@ -618,6 +618,21 @@ pub enum Probe {
 
 /// Runs a probe with a timeout, optionally feeding stdin. Never through a shell.
 pub fn run_probe(argv: &[String], stdin: Option<&[u8]>, timeout_secs: u64) -> Probe {
+    run_probe_capture(argv, stdin, timeout_secs, Default::default())
+}
+
+#[derive(Default)]
+pub(crate) struct ProbeOptions<'a> {
+    pub env: Option<(&'a str, &'a str)>,
+    pub stdout: Option<&'a mut String>,
+    /// Keep the exact executable and working directory used to inspect the target.
+    pub pinned: bool,
+}
+
+/// A successful owner command can report its own result, such as Docker's prune total.
+pub(crate) fn run_probe_capture(
+    argv: &[String], stdin: Option<&[u8]>, timeout_secs: u64, opts: ProbeOptions<'_>,
+) -> Probe {
     use std::io::{Read, Write};
     use std::process::{Command, Stdio};
     let Some(bin) = argv.first() else { return Probe::Unknown("empty command".into()) };
@@ -628,16 +643,26 @@ pub fn run_probe(argv: &[String], stdin: Option<&[u8]>, timeout_secs: u64) -> Pr
     // The scan keeps the full path; a tool that moved since (nvm or fnm switched versions)
     // is looked up again by name.
     let moved = Path::new(bin).is_absolute() && !Path::new(bin).is_file();
+    if opts.pinned && (!Path::new(bin).is_absolute() || moved) {
+        return Probe::Unknown(format!("`{}` is no longer where the scan found it; scan again", name));
+    }
     let found = which(bin).or_else(|| moved.then(|| which(&name)).flatten());
     if moved && found.is_none() {
         return Probe::Unknown(format!("`{}` is no longer where the scan found it, and is not installed elsewhere; scan again", name));
     }
     let program = found.map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|| bin.clone());
     let mut command = Command::new(&program);
+    if let Some((key, value)) = opts.env {
+        command.env(key, value);
+    }
+    // Relative Docker configuration (e.g. DOCKER_CONFIG=.docker) must resolve
+    // exactly as it did for context inspect, even when HOME has that context too.
+    if !opts.pinned {
+        command.current_dir(home());
+    }
     command
         .args(&argv[1..])
         .env("PATH", tool_path(&program))
-        .current_dir(home())
         .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -675,11 +700,17 @@ pub fn run_probe(argv: &[String], stdin: Option<&[u8]>, timeout_secs: u64) -> Pr
     match wait_until(&mut child, deadline) {
         Waited::Exited(status) => {
             let (out, err) = finish_reading(&child, &rx, deadline);
+            if status.success() {
+                if let Some(stdout) = opts.stdout {
+                    *stdout = out;
+                }
+                return Probe::Yes;
+            }
             // A failing tool says why on stderr, usually last ("Removing: ..." on stdout is
             // progress, not the reason). Only a tool silent on stderr is quoted from stdout.
             let last = |t: &str| t.lines().rev().map(str::trim).find(|l| !l.is_empty()).map(String::from);
             let line = last(&err).or_else(|| last(&out)).unwrap_or_default().chars().take(300).collect::<String>();
-            if status.success() { Probe::Yes } else { Probe::No(line) }
+            Probe::No(line)
         }
         Waited::TimedOut => Probe::Unknown(format!("`{}` did not answer within {}s", shown_command(argv), timeout_secs.max(1))),
         Waited::Failed(e) => Probe::Unknown(e),

@@ -110,10 +110,19 @@ pub fn parse_iso(s: &str) -> Option<i64> {
 
 /// Parses docker-style sizes: `1.2GB`, `512MB`, `13.5kB`, `0B`.
 pub fn parse_docker_size(s: &str) -> u64 {
-    let s = s.split_whitespace().next().unwrap_or("").trim();
+    docker_bytes(s).unwrap_or(0)
+}
+
+fn docker_bytes(s: &str) -> Option<u64> {
+    let mut parts = s.split_whitespace();
+    let s = parts.next()?;
     let idx = s.find(|c: char| c.is_ascii_alphabetic()).unwrap_or(s.len());
-    let n: f64 = s[..idx].parse().unwrap_or(0.0);
-    let mult = match s[idx..].to_ascii_uppercase().as_str() {
+    let n: f64 = s[..idx].parse().ok()?;
+    if !n.is_finite() || n < 0.0 {
+        return None;
+    }
+    let unit = if idx < s.len() { &s[idx..] } else { parts.next().unwrap_or_default() };
+    let mult = match unit.to_ascii_uppercase().as_str() {
         "B" | "" => 1.0,
         "KB" => 1e3,
         "MB" => 1e6,
@@ -122,9 +131,11 @@ pub fn parse_docker_size(s: &str) -> u64 {
         "KIB" => 1024.0,
         "MIB" => 1024.0 * 1024.0,
         "GIB" => 1024.0 * 1024.0 * 1024.0,
-        _ => 1.0,
+        "TIB" => 1024.0 * 1024.0 * 1024.0 * 1024.0,
+        _ => return None,
     };
-    (n * mult) as u64
+    let bytes = n * mult;
+    (bytes < u64::MAX as f64).then_some(bytes as u64)
 }
 
 // ---------------------------------------------------------------------------
@@ -667,14 +678,29 @@ impl DockerTarget {
     }
 
     /// The docker command pinned to this target: `docker --context <name> ...`.
-    pub(crate) fn command(&self, args: &[&str]) -> Vec<String> {
-        ["docker"].into_iter().chain(self.selector()).chain(args.iter().copied()).map(String::from).collect()
+    fn command(&self, program: &str, args: &[&str]) -> Vec<String> {
+        [program].into_iter().chain(self.selector()).chain(args.iter().copied()).map(String::from).collect()
+    }
+
+    pub(crate) fn prefix(&self) -> Result<Vec<String>, String> {
+        let program = docker_program().ok_or("Could not find Docker. Run a full scan and review the new preview.")?;
+        Ok(self.command(&program, &[]))
+    }
+
+    pub(crate) fn confirm(self, program: &str) -> Result<(), String> {
+        check_docker_target(self, docker_target(program)).map(|_| ())
     }
 }
 
-fn docker_target() -> Option<DockerTarget> {
+// Inspect, measure and prune with one executable. A different docker on PATH
+// can resolve the same context name against a different configuration.
+fn docker_program() -> Option<String> {
+    which("docker").filter(|p| p.is_absolute())?.into_os_string().into_string().ok()
+}
+
+fn docker_target(program: &str) -> Option<DockerTarget> {
     // With no name specified, inspect follows the CLI's effective context and host overrides.
-    DockerTarget::from_inspect(&run_capture(&["docker", "context", "inspect", "--format", "{{json .}}"], 5)?)
+    DockerTarget::from_inspect(&run_capture(&[program, "context", "inspect", "--format", "{{json .}}"], 5)?)
 }
 
 pub(crate) fn saved_docker_target(item: &crate::model::Item) -> Result<DockerTarget, String> {
@@ -690,16 +716,82 @@ fn check_docker_target(reviewed: DockerTarget, current: Option<DockerTarget>) ->
     }
 }
 
-pub(crate) fn checked_docker_target(item: &crate::model::Item) -> Result<DockerTarget, String> {
-    check_docker_target(saved_docker_target(item)?, docker_target())
+pub(crate) fn docker_prune_total(out: &str) -> Option<u64> {
+    let line = out.trim_end().lines().last()?.trim();
+    docker_bytes(line.strip_prefix("Total:").or_else(|| line.strip_prefix("Total reclaimed space:"))?)
+}
+
+// The documented JSON uses RFC 3339. Some Buildx versions instead round the
+// age for display, so "7 days ago" can be less than 168 hours. An empty age
+// means never used, which BuildKit also allows the prune to remove.
+fn week_old(age: &str) -> Option<bool> {
+    if let Ok(used) = time::OffsetDateTime::parse(age, &time::format_description::well_known::Rfc3339) {
+        return Some(used <= time::OffsetDateTime::now_utc() - time::Duration::hours(168));
+    }
+    match age {
+        "" => return Some(true),
+        "Less than a second ago" | "About a minute ago" | "About an hour ago" => return Some(false),
+        _ => {}
+    }
+    let (n, unit) = age.strip_suffix(" ago")?.split_once(' ')?;
+    let n: u64 = n.parse().ok()?;
+    Some(match unit.trim_end_matches('s') {
+        "second" | "minute" => false,
+        "hour" => n > 168,
+        "day" => n >= 8,
+        "week" => n >= 2,
+        "month" | "year" => n >= 1,
+        _ => return None,
+    })
+}
+
+fn buildx_cache(program: &str, target: &DockerTarget, start: std::time::Instant) -> Option<u64> {
+    // Leave time to return the df estimates if du times out.
+    let remaining = crate::scan::SLOW_CAP.saturating_sub(start.elapsed()).as_secs().saturating_sub(1);
+    if remaining == 0 {
+        return None;
+    }
+    let [selector, context] = target.selector();
+    // A selected Buildx builder can point elsewhere even with --context.
+    let cmd = [program, selector, context, "builder", "du", "--builder", context, "--format", "json"];
+    prunable_cache(&run_capture(&cmd, remaining)?)
+}
+
+fn prunable_cache(out: &str) -> Option<u64> {
+    let mut candidates = std::collections::HashMap::new();
+    let mut kept = Vec::new();
+    for line in out.lines().filter(|l| !l.trim().is_empty()) {
+        let row: Value = serde_json::from_str(line).ok()?;
+        let parents: Vec<String> = match &row["Parents"] {
+            Value::Null => Vec::new(),
+            parents => serde_json::from_value(parents.clone()).ok()?,
+        };
+        if !row["Reclaimable"].as_bool()? || row["Shared"].as_bool()?
+            || matches!(row["Type"].as_str()?, "internal" | "frontend")
+            || !week_old(row["LastUsedAt"].as_str()?)? {
+            kept.extend(parents);
+        } else {
+            let size = row["Size"].as_u64().or_else(|| docker_bytes(row["Size"].as_str()?))?;
+            candidates.insert(row["ID"].as_str()?.to_owned(), (size, parents));
+        }
+    }
+    // A kept child pins its ancestors even when Buildx marks them reclaimable.
+    while let Some(id) = kept.pop() {
+        if let Some((_, parents)) = candidates.remove(&id) {
+            kept.extend(parents);
+        }
+    }
+    candidates.values().try_fold(0u64, |sum, (size, _)| sum.checked_add(*size))
 }
 
 pub fn docker(rule: &Rule) -> Vec<Raw> {
     // The daemon the docker CLI points at now. Items record it, their commands are pinned to it,
     // and clean checks it again before the probe and the prune.
-    let Some(target) = docker_target() else { return vec![] };
+    let start = std::time::Instant::now();
+    let Some(program) = docker_program() else { return vec![] };
+    let Some(target) = docker_target(&program) else { return vec![] };
     let [selector, value] = target.selector();
-    let Some(out) = run_capture(&["docker", selector, value, "system", "df", "--format", "{{json .}}"], 15) else { return vec![] };
+    let Some(out) = run_capture(&[&program, selector, value, "system", "df", "--format", "{{json .}}"], 15) else { return vec![] };
     let target_key = target.key();
     let on = target.remote_label().map(|l| format!(" on {}", l)).unwrap_or_default();
     let mut list = vec![];
@@ -708,7 +800,7 @@ pub fn docker(rule: &Rule) -> Vec<Raw> {
         let ty = v.get("Type").and_then(|v| v.as_str()).unwrap_or_default();
         let reclaim = parse_docker_size(v.get("Reclaimable").and_then(|v| v.as_str()).unwrap_or("0B"));
         let total = parse_docker_size(v.get("Size").and_then(|v| v.as_str()).unwrap_or("0B"));
-        let (name, tier, cost, cmd): (&str, Tier, Cost, Vec<&str>) = match ty {
+        let (name, tier, cost, mut cmd): (&str, Tier, Cost, Vec<&str>) = match ty {
             "Build Cache" => ("Docker build cache", Tier::Cold, Cost::Rebuild, vec!["builder", "prune", "-f", "--filter", "until=168h"]),
             "Images" => ("Unused Docker images", Tier::Warm, Cost::Redownload, vec!["image", "prune", "-a", "-f"]),
             "Containers" => ("Stopped Docker containers", Tier::Review, Cost::Data, vec!["container", "prune", "-f"]),
@@ -718,18 +810,28 @@ pub fn docker(rule: &Rule) -> Vec<Raw> {
         if reclaim == 0 {
             continue;
         }
+        let estimate = if ty == "Build Cache" { buildx_cache(&program, &target, start) } else { Some(reclaim) };
+        if estimate == Some(0) {
+            continue;
+        }
         let mut raw = Raw {
             path: PathBuf::from(format!("docker://{}/{}", ty.to_lowercase().replace(' ', "-"), target_key)),
             name: format!("{}{}", name, on),
             rule: rule.id.clone(),
             is_virtual: true,
-            sized: Some((Sized::of(reclaim, 0, 0), vec![])),
+            sized: Some((Sized::of(estimate.unwrap_or(reclaim), 0, 0), vec![])),
             tier: Some(tier),
             cost: Some(cost),
             ..Default::default()
         };
         raw.meta.insert("docker_total".into(), Value::from(total));
         if ty == "Build Cache" {
+            if estimate.is_none() {
+                raw.name.push_str(" (upper bound)");
+                raw.reasons.push("size is an upper bound because Docker cache ages were unavailable".into());
+            } else {
+                cmd.extend(["--builder", value]);
+            }
             raw.reasons.push("keeps build cache used in the last week".into());
         }
         if cmd.is_empty() {
@@ -737,7 +839,7 @@ pub fn docker(rule: &Rule) -> Vec<Raw> {
             raw.reasons.push("volumes hold data; remove them yourself with docker volume rm".into());
         } else {
             raw.action = Some(ActionKind::Command);
-            raw.command = Some(target.command(&cmd));
+            raw.command = Some(target.command(&program, &cmd));
             raw.meta.insert("docker_target".into(), serde_json::json!(target));
         }
         list.push(raw);
@@ -749,6 +851,37 @@ pub fn docker(rule: &Rule) -> Vec<Raw> {
 mod docker_tests {
     use super::*;
 
+    #[test]
+    fn docker_build_cache_counts_only_what_builder_prune_removes() {
+        let rows = r#"{"Parents":["parent"],"ID":"0","Reclaimable":true,"Shared":false,"Type":"regular","LastUsedAt":"3 days ago","Size":"2.7GB"}
+{"ID":"1","Reclaimable":true,"Shared":false,"Type":"regular","LastUsedAt":"8 days ago","Size":"1GB"}
+{"ID":"2","Reclaimable":true,"Shared":false,"Type":"source.local","LastUsedAt":"","Size":"300MB"}
+{"ID":"3","Reclaimable":false,"Shared":false,"Type":"regular","LastUsedAt":"2 weeks ago","Size":"1GB"}
+{"ID":"4","Reclaimable":true,"Shared":true,"Type":"regular","LastUsedAt":"2 weeks ago","Size":"1GB"}
+{"ID":"5","Reclaimable":true,"Shared":false,"Type":"internal","LastUsedAt":"","Size":"1GB"}
+{"ID":"6","Reclaimable":true,"Shared":false,"Type":"frontend","LastUsedAt":"","Size":"1GB"}
+{"ID":"parent","Parents":["base"],"Reclaimable":true,"Shared":false,"Type":"regular","LastUsedAt":"8 days ago","Size":"1GB"}
+{"ID":"base","Parents":null,"Reclaimable":true,"Shared":false,"Type":"regular","LastUsedAt":"8 days ago","Size":"1GB"}"#;
+        assert_eq!(docker_bytes("3XB"), None);
+        assert_eq!(docker_bytes("1.2 GB (100%)"), Some(1_200_000_000));
+        assert_eq!(docker_bytes("3 unknown"), None);
+        assert_eq!(prunable_cache(""), Some(0));
+        assert_eq!(prunable_cache(rows), Some(1_300_000_000));
+        assert_eq!(prunable_cache(rows.lines().next().unwrap()), Some(0));
+        assert_eq!(prunable_cache(&rows.replace("8 days ago", "unknown")), None);
+        assert_eq!(prunable_cache(&rows.replace("LastUsedAt", "Missing")), None);
+        for age in ["Less than a second ago", "5 seconds ago", "About a minute ago", "About an hour ago", "167 hours ago"] {
+            assert_eq!(week_old(age), Some(false), "{age}");
+        }
+        assert_eq!(week_old("7 days ago"), Some(false));
+        assert_eq!(week_old("2 weeks ago"), Some(true));
+        assert_eq!(week_old("2021-08-05T09:24:09Z"), Some(true));
+        assert_eq!(week_old("2099-08-05T09:24:09.001+04:00"), Some(false));
+        assert_eq!(week_old("2025-02-31T12:15:12Z"), None);
+        assert_eq!(docker_prune_total("Total:   0B\n"), Some(0));
+        assert_eq!(docker_prune_total("Total reclaimed space: unknown"), None);
+    }
+
     fn inspected_target(context: &str, endpoint: &str) -> Option<DockerTarget> {
         DockerTarget::from_inspect(&serde_json::json!({
             "Name": context, "Endpoints": { "docker": { "Host": endpoint } },
@@ -758,9 +891,9 @@ mod docker_tests {
     #[test]
     fn docker_commands_pin_the_context() {
         let local = inspected_target("default", "unix:///var/run/docker.sock").unwrap();
-        assert_eq!(local.command(&["image", "prune"]), ["docker", "--context", "default", "image", "prune"]);
+        assert_eq!(local.command("docker", &["image", "prune"]), ["docker", "--context", "default", "image", "prune"]);
         let remote = inspected_target("other", "ssh://docker@build.example").unwrap();
-        assert_eq!(remote.command(&["builder", "prune"]), ["docker", "--context", "other", "builder", "prune"]);
+        assert_eq!(remote.command("docker", &["builder", "prune"]), ["docker", "--context", "other", "builder", "prune"]);
         assert!(inspected_target("other", "ssh://u:p@build.example").is_none());
         assert!(inspected_target("other", "tcp://u:p@build.example:2376").is_none());
     }
