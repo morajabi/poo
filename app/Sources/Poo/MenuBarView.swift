@@ -198,7 +198,15 @@ struct MenuBarView: View {
                     .padding(.vertical, 7)
             }
         case .schedules:
-            if let next = store.schedules.filter({ $0.schedule.enabled }).compactMap({ e in e.next_run.map { (e, $0) } }).min(by: { $0.1 < $1.1 }) {
+            if store.schedulerNeedsAttention {
+                Divider()
+                Label("Scheduled cleanups need attention", systemImage: "exclamationmark.triangle")
+                    .textStyle(.caption)
+                    .foregroundStyle(.orange)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 7)
+                    .help("Run `poo doctor` in Terminal to check the scheduler.")
+            } else if let next = store.schedules.filter({ $0.schedule.enabled }).compactMap({ e in e.next_run.map { (e, $0) } }).min(by: { $0.1 < $1.1 }) {
                 Divider()
                 Label("Auto-clean \(Fmt.ago(Date(timeIntervalSince1970: TimeInterval(next.1))))", systemImage: "clock.arrow.2.circlepath")
                     .textStyle(.caption)
@@ -323,7 +331,7 @@ struct MenuBarView: View {
         var items = store.notInUse
         if let bucket { items = items.filter { $0.bucket == bucket } }
         if let areas { items = items.filter { areas.contains(AreaSummary.key($0)) } }
-        items = items.filter { ($0.risks ?? []).allSatisfy { ($0.mode ?? .safe) == .safe } }
+        items = CleanMode.safe.allowed(in: items)
         guard !items.isEmpty else { return openReview(bucket: bucket, areas: areas) }
         withAnimation(.smooth) { store.menuSession = store.startClean(items, mode: .safe) }
     }

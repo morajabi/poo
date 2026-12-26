@@ -155,6 +155,9 @@ struct ItemInspector: View {
                         ForEach(item.reasons, id: \.self) { Text($0).textStyle(.callout).fixedSize(horizontal: false, vertical: true) }
                     }
                 }
+                if let tip = item.recommend {
+                    section("Tip") { Text(tip).textStyle(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
+                }
                 section("When cleaned") {
                     ForEach(SafeguardSummary.sentences(for: item), id: \.self) { s in
                         Label(s, systemImage: SafeguardSummary.symbol(for: s, rebuild: item.rebuild))
@@ -367,7 +370,7 @@ struct ProjectRow: View {
         .padding(.vertical, 2)
         .contextMenu {
             if !notInUse.isEmpty {
-                Button("Select \(notInUse.count) Not in Use (\(Fmt.bytes(notInUse.reduce(0) { $0 + $1.total_bytes })))") { store.select(notInUse, true) }
+                Button("Select \(notInUse.count) Not in Use (\(Fmt.bytes(notInUse.cleanBytes)))") { store.select(notInUse, true) }
                 Divider()
             }
             Picker("Policy", selection: Binding(get: { p.policy }, set: { new in Task { await store.setPolicy(p.path, new) } })) {

@@ -2,6 +2,40 @@ import XCTest
 @testable import Poo
 
 final class LiveTests: XCTestCase {
+    func testIntegrationCapabilitiesAndExternalSkills() throws {
+        func target(_ paths: String, hasSkill: Bool, hasMCP: Bool) throws -> IntegrationTarget {
+            let json = """
+            {"id":"a","name":"A","detected":true,"skill_installed":\(hasSkill),"skill_current":\(hasSkill),
+             "mcp_registered":\(hasMCP),\(paths)}
+            """
+            return try JSONDecoder().decode(IntegrationTarget.self, from: Data(json.utf8))
+        }
+        let external = try target(#""skill_path":"skills/alias","skill_external":true,"mcp_config":"config""#, hasSkill: true, hasMCP: false)
+        XCTAssertTrue(external.installMCPOnly)
+        XCTAssertFalse(external.fullyInstalled)
+        let shared = try target(#""skill_path":"skills/poo","mcp_config":null"#, hasSkill: true, hasMCP: false)
+        XCTAssertFalse(shared.supportsMCP)
+        XCTAssertTrue(shared.fullyInstalled)
+        let desktop = try target(#""skill_path":null,"mcp_config":"config""#, hasSkill: false, hasMCP: true)
+        XCTAssertFalse(desktop.supportsSkill)
+        XCTAssertTrue(desktop.fullyInstalled)
+    }
+
+    func testSchedulerHealthWithOldAndNewCLIs() throws {
+        func needsAttention(_ fields: String, enabled: Bool = true) throws -> Bool {
+            let json = """
+            {"schedules":[{"schedule":{"id":"a","plan":"quick","every":"1d","enabled":\(enabled)}}]\(fields)}
+            """
+            return try JSONDecoder().decode(ScheduleList.self, from: Data(json.utf8)).needsAttention
+        }
+        XCTAssertFalse(try needsAttention(""))
+        XCTAssertTrue(try needsAttention(#","agent_loaded":false"#))
+        XCTAssertFalse(try needsAttention(#","agent_loaded":true"#))
+        XCTAssertTrue(try needsAttention(#","agent_loaded":true,"agent_needs_attention":true"#))
+        XCTAssertFalse(try needsAttention(#","agent_needs_attention":true"#, enabled: false))
+        XCTAssertFalse(try needsAttention(#","agent_loaded":true,"agent_needs_attention":false"#))
+    }
+
     private func item(_ id: String, bucket: String, group: String, bytes: UInt64, tier: String,
                       project: String? = nil, rebuild: String? = nil, kind: String = "delete") -> String {
         """
@@ -29,6 +63,39 @@ final class LiveTests: XCTestCase {
          "items":[\(items.joined(separator: ","))],"warnings":[]}
         """
         return try JSONDecoder().decode(Report.self, from: Data(json.utf8))
+    }
+
+    func testReportOnlyBucketIsSeparateFromCleanableSpace() throws {
+        var r = try report([])
+        r.buckets[0].report_only = true
+        r.buckets[0].tiers = ["cold": 900]
+        r.buckets[1].tiers = ["cold": 100]
+        XCTAssertEqual(r.visibleBuckets.map(\.id), ["caches"])
+        XCTAssertEqual(r.notInUseBytes, 100)
+    }
+
+    func testReportOnlyRulesInOrdinaryBuckets() throws {
+        var r = try reportFor([
+            ("output", "build", "Go", "cold"),
+            ("modules", "build", "Go", "cold"),
+            ("other", "caches", "Unclassified", "review"),
+        ])
+        r.items[1].report_only = true
+        r.items[2].report_only = true
+        r.buckets[0].bytes = 2_000
+        r.buckets[0].tiers = ["cold": 2_000]
+        r.buckets[0].count = 2
+        r.buckets[1].tiers = ["review": 1_000]
+        r.separateReportOnlyItems(r.items.filter(\.isReportOnly))
+        XCTAssertEqual(r.visibleBuckets.map(\.id), ["build"])
+        XCTAssertEqual(r.visibleBuckets.first?.count, 1)
+        XCTAssertEqual(r.visibleBuckets.first?.bytes, 1_000)
+        XCTAssertEqual(r.visibleBuckets.first?.groups.first?.bytes, 1_000)
+        XCTAssertEqual(r.notInUseBytes, 1_000)
+        XCTAssertEqual(DiskBreakdown(report: r).tracked, 1_000)
+        XCTAssertEqual(AreaSummary.notInUse(r).first?.reclaim, 1_000)
+        XCTAssertEqual(OverviewView.areas(r).first?.reclaim, 1_000)
+        XCTAssertEqual(r.items.filter(\.isReportOnly).count, 2)
     }
 
     func testAreasRankByWhatYouCanFree() throws {
@@ -160,10 +227,67 @@ final class ItemTruthTests: XCTestCase {
         let shared = try item(#","frees":300000000"#)
         XCTAssertTrue(shared.freesDiffers)
         XCTAssertEqual(shared.freeable, 300_000_000)
+        var folder = try item(#","frees":1000000000"#)
+        folder.total_bytes += 2_000_000_000
+        XCTAssertFalse(folder.freesDiffers, "nested files are not shared blocks")
+    }
+
+    func testSelectionCountsBuildOutputOnce() throws {
+        var parent = try item("", cost: "data", tier: "review", bucket: "worktrees")
+        parent.group = "Worktrees"
+        parent.total_bytes = 2_000_000_000
+        var build = try item("")
+        build.path = "/tmp/x/target"
+        var other = try item("")
+        other.path = "/tmp/x2/target"
+        XCTAssertEqual([build, parent, other].cleanBytes, 3_000_000_000)
+        XCTAssertEqual(SafeguardSummary.lines(for: [parent]).first?.bytes, parent.total_bytes)
+        XCTAssertEqual(SafeguardSummary.lines(for: [build, parent, other]).map(\.bytes), [2_000_000_000, 1_000_000_000])
+        parent.action.kind = "worktree-remove"
+        XCTAssertEqual([parent, build].cleanBytes, parent.total_bytes)
+        XCTAssertEqual(SafeguardSummary.lines(for: [parent, build]).map(\.bytes), [1_000_000_000, 1_000_000_000])
+        parent.total_bytes = parent.bytes
+        parent.action.kind = "delete"
+        XCTAssertEqual([parent, build].cleanBytes, parent.bytes + build.bytes)
+    }
+
+    func testReviewCannotRemoveASkippedChildThroughItsParent() throws {
+        var parent = try item("", cost: "data", tier: "review", bucket: "worktrees")
+        parent.total_bytes += 1_000_000_000
+        var child = try item("", tier: "protected")
+        child.path = "/tmp/x/target/debug"
+        child.risks = [Risk(tag: "kept-by-you", level: "dangerous", message: "keep")]
+        var sibling = try item("")
+        sibling.path = "/tmp/x2"
+        for kind in ["delete", "worktree-remove"] {
+            parent.action.kind = kind
+            let rows = [parent, sibling, child]
+            XCTAssertEqual(CleanMode.inUse.allowed(in: rows), [sibling])
+            XCTAssertEqual(CleanMode.dangerous.allowed(in: rows), rows)
+        }
+        parent.action.kind = "delete"
+        parent.total_bytes = parent.bytes // A cache that keeps nested items.
+        XCTAssertEqual(CleanMode.safe.allowed(in: [child, parent]), [parent])
+        child.report_only = true
+        XCTAssertTrue(CleanMode.dangerous.allowed(in: [child]).isEmpty)
     }
 
     func testReportOnlyIsNeverCleanable() throws {
         XCTAssertFalse(try item(#","report_only":true"#).isCleanable)
         XCTAssertTrue(try item("").isCleanable)
+        XCTAssertEqual(try item(#","recommend":"Quit the app first.""#).recommend, "Quit the app first.")
+    }
+
+    func testNestedSelectionSubtractsOnlyFromTheClosestSelectedCheckout() throws {
+        var outer = try item("", kind: "worktree-remove")
+        outer.total_bytes = 4_000_000_000
+        var inner = try item("", kind: "worktree-remove")
+        inner.path = "/tmp/x/vendor/lib"
+        inner.total_bytes = 2_000_000_000
+        var artifact = try item("")
+        artifact.path = "/tmp/x/vendor/lib/target"
+        XCTAssertEqual([artifact, outer, inner].cleanByteShares, [1_000_000_000, 2_000_000_000, 1_000_000_000])
+        XCTAssertEqual([outer, artifact].cleanByteShares, [3_000_000_000, 1_000_000_000])
+        XCTAssertEqual([inner, artifact, outer].cleanBytes, outer.total_bytes)
     }
 }

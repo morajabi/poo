@@ -31,11 +31,6 @@ struct CleanConfirmView: View {
         if let areas { all = all.filter { areas.contains(AreaSummary.key($0)) } }
         return all.sorted { $0.total_bytes > $1.total_bytes }
     }
-    /// What this mode cleans, out of `list`.
-    private func allowed(in list: [Item]) -> [Item] {
-        list.filter { i in (i.risks ?? []).allSatisfy { r in (r.mode ?? .safe).rank <= mode.rank } }
-    }
-
     private var title: String {
         if let areas {
             let names = Set((plan?.items ?? []).filter { areas.contains(AreaSummary.key($0)) }.map(\.group)).sorted()
@@ -57,9 +52,9 @@ struct CleanConfirmView: View {
     private var review: some View {
         // Sorted and filtered once per render, not on every use below.
         let list = self.list
-        let allowed = allowed(in: list)
+        let allowed = mode.allowed(in: list)
         let needed = CleanMode.needed(for: list)
-        let total = allowed.reduce(0) { $0 + $1.total_bytes }
+        let total = allowed.cleanBytes
         return VStack(alignment: .leading, spacing: 12) {
             Text(title).textStyle(.title3, weight: .semibold)
             if let d = plan?.displayDescription {
@@ -187,7 +182,7 @@ struct WhatHappensView: View {
                         ForEach(lines) { l in
                             HStack(alignment: .firstTextBaseline, spacing: 8) {
                                 Image(systemName: l.symbol)
-                                    .foregroundStyle(l.symbol == "checkmark.shield" ? Color.green : Color.secondary)
+                                    .foregroundStyle(l.symbol == "checkmark.shield" ? Color.green : l.symbol == "exclamationmark.triangle" ? .orange : .secondary)
                                     .frame(width: 16)
                                 VStack(alignment: .leading, spacing: 1) {
                                     HStack {
@@ -244,14 +239,21 @@ enum SafeguardSummary {
         }
     }
 
-    /// Sentences that say something is saved or left in place.
+    /// Only affirmative actions. A warning can name backup.stash_dirty or
+    /// backup.rescue_branches precisely because that protection is off.
+    private static func keepsBackup(_ text: String) -> Bool {
+        let t = text.lowercased()
+        return ["backs up ", "backed up ", "stashes ", "saves detached commits "].contains { t.hasPrefix($0) }
+    }
+
     static func isProtective(_ text: String) -> Bool {
         let t = text.lowercased()
-        return ["backs up", "backed up", "backup", "stash", "branch", "kept", "stays", "keeps"].contains { t.contains($0) }
+        return !Item.warnsOfLoss(t) && (keepsBackup(t) || ["branch", "kept", "stays", "keeps"].contains { t.contains($0) })
     }
 
     static func symbol(for sentence: String, rebuild: String?) -> String {
         let t = sentence.lowercased()
+        if Item.warnsOfLoss(t) { return "exclamationmark.triangle" }
         if isProtective(t) { return "checkmark.shield" }
         if t.contains("trash") { return "trash" }
         if rebuild != nil || t.contains("rebuild") { return "hammer" }
@@ -297,12 +299,14 @@ enum SafeguardSummary {
 
     static func lines(for items: [Item]) -> [Line] {
         var groups: [String: [Item]] = [:]
+        var bytes: [String: UInt64] = [:]
         var order: [String] = []
-        for i in items {
+        for (i, share) in zip(items, items.cleanByteShares) {
             let kind = i.isWorktree ? "worktree" : i.group
             let key = kind + "|" + sentences(for: i).map(normalize).joined(separator: "|")
             if groups[key] == nil { order.append(key) }
             groups[key, default: []].append(i)
+            bytes[key, default: 0] += share
         }
         return order.map { key in
             let members = groups[key]!
@@ -310,15 +314,18 @@ enum SafeguardSummary {
             let raw = sentences(for: first)
             let shown = members.count == 1 ? raw.map { s in s.hasSuffix(".") ? String(s.dropLast()) : s } : raw.map(normalize)
             let text = shown.joined(separator: " · ").lowercased()
-            let symbol = isProtective(text) ? "checkmark.shield" : text.contains("trash") ? "trash" : (first.rebuild != nil || text.contains("rebuild") || text.contains("comes back")) ? "hammer" : "xmark.bin"
+            let symbol = shown.contains(where: Item.warnsOfLoss) ? "exclamationmark.triangle"
+                : shown.contains(where: isProtective) ? "checkmark.shield"
+                : text.contains("trash") ? "trash"
+                : (first.rebuild != nil || text.contains("rebuild") || text.contains("comes back")) ? "hammer" : "xmark.bin"
             return Line(
                 id: key,
                 title: title(for: first, count: members.count),
                 detail: shown.joined(separator: " · "),
                 symbol: symbol,
-                bytes: members.reduce(0) { $0 + $1.total_bytes },
+                bytes: bytes[key, default: 0],
                 count: members.count,
-                keepsBackup: ["backs up", "backed up", "backup", "stash", "poo/"].contains { text.contains($0) }
+                keepsBackup: shown.contains(where: keepsBackup)
             )
         }
         .sorted { $0.bytes > $1.bytes }

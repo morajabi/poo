@@ -158,7 +158,7 @@ struct OverviewView: View {
         let visible = Dictionary(uniqueKeysWithValues: r.visibleBuckets.map { ($0.id, $0) })
         var acc: [String: Area] = [:]
         for i in r.items {
-            guard let b = visible[i.bucket] else { continue }
+            guard let b = visible[i.bucket], !i.isReportOnly else { continue }
             let key = i.bucket + "/" + i.group
             var a = acc[key] ?? Area(bucket: b, group: i.group, reclaim: 0, total: 0, count: 0)
             a.total += i.bytes
@@ -432,7 +432,7 @@ struct BucketContextMenu: View {
 
     var body: some View {
         let notInUse = store.notInUse.filter { $0.bucket == bucket.id }
-        Button("Clean \(Fmt.bytes(notInUse.reduce(0) { $0 + $1.total_bytes }))…") { nav.review(items: notInUse) }
+        Button("Clean \(Fmt.bytes(notInUse.cleanBytes))…") { nav.review(items: notInUse) }
             .disabled(notInUse.isEmpty || store.busy)
         Button("Select Not in Use") { store.select(notInUse, true) }
             .disabled(notInUse.isEmpty)

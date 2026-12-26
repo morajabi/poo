@@ -127,6 +127,7 @@ struct BucketSummary: Codable, Hashable, Identifiable {
     var symbol: String
     var description: String
     var hidden: Bool
+    var report_only: Bool?
     var bytes: UInt64
     var count: Int
     var tiers: [String: UInt64]
@@ -194,8 +195,8 @@ enum CleanMode: String, CaseIterable, Identifiable {
     var help: String {
         switch self {
         case .safe: return String(localized: "Cleans only what nothing is using. Anything with a warning is skipped.")
-        case .inUse: return String(localized: "Also cleans recently used items and checkouts an agent has open; uncommitted work is stashed first.")
-        case .dangerous: return String(localized: "Also cleans what you keep, data Poo can't recreate, and folders a running build or app is using. Detached commits are saved to a poo/ branch first.")
+        case .inUse: return String(localized: "Also cleans recently used items and checkouts an agent has open. Check what Poo will save before you clean.")
+        case .dangerous: return String(localized: "Also cleans what you keep, data Poo can't recreate, and folders a running build or app is using.")
         }
     }
 
@@ -209,6 +210,21 @@ enum CleanMode: String, CaseIterable, Identifiable {
 
     static func needed(for items: [Item]) -> CleanMode {
         items.flatMap { $0.risks ?? [] }.compactMap(\.mode).max { $0.rank < $1.rank } ?? .safe
+    }
+
+    /// The CLI only gets the allowed IDs. A checkout would take a skipped
+    /// item inside it too, so leave that checkout out of this mode.
+    func allowed(in items: [Item]) -> [Item] {
+        var blockedParents = Set<Substring>()
+        let allowed = items.filter { item in
+            if item.isCleanable && (item.risks ?? []).allSatisfy({ ($0.mode ?? .safe).rank <= rank }) {
+                return true
+            }
+            blockedParents.formUnion(item.ancestorPaths)
+            return false
+        }
+        guard !blockedParents.isEmpty else { return allowed }
+        return allowed.filter { !$0.takesNested || !blockedParents.contains($0.path[...]) }
     }
 }
 
@@ -247,6 +263,8 @@ struct Item: Codable, Hashable, Identifiable {
     var report_only: Bool?
     /// Where the owner manages it, e.g. an x-apple.systempreferences: URL.
     var manage_url: String?
+    /// The rule's tip: what to do about it, often in the owner's own UI.
+    var recommend: String?
 
     var status: ItemStatus { tier.status }
     /// Report-only items are never cleanable, whatever action a CLI attaches.
@@ -254,6 +272,15 @@ struct Item: Codable, Hashable, Identifiable {
     var isVirtual: Bool { path.contains("://") }
     var lastUsedDate: Date? { last_used.map { Date(timeIntervalSince1970: TimeInterval($0)) } }
     var isWorktree: Bool { action.kind == "worktree-remove" }
+    /// A cache that leaves nested items in place has equal bytes and total_bytes.
+    var takesNested: Bool { isWorktree || total_bytes > bytes }
+
+    fileprivate var ancestorPaths: some Sequence<Substring> {
+        sequence(first: path[...]) { current in
+            current.lastIndex(of: "/").map { current[..<$0] }
+        }.dropFirst()
+    }
+
     var isReportOnly: Bool { report_only == true }
     /// A heavy download Poo marks check first: only ever removed when the user picks it.
     var isBigDownload: Bool { tier == .review && cost == "redownload" && isCleanable }
@@ -261,15 +288,25 @@ struct Item: Codable, Hashable, Identifiable {
     var freeable: UInt64 { frees ?? bytes }
     /// "frees 3.1 GB" is worth showing when sharing makes it differ by 10% and 50 MB.
     var freesDiffers: Bool {
-        guard let f = frees else { return false }
+        // The CLI measures private blocks for the item's own files only.
+        // Nested build output in a worktree does not imply shared blocks.
+        guard let f = frees, bytes == total_bytes else { return false }
         let d = f > total_bytes ? f - total_bytes : total_bytes - f
         return d >= 50_000_000 && Double(d) >= Double(total_bytes) * 0.1
+    }
+
+    static func warnsOfLoss(_ safeguard: String) -> Bool {
+        let t = safeguard.lowercased()
+        return ["discards ", "loses ", "erases ", "stays: poo cannot back up"].contains { t.hasPrefix($0) }
+            || t.contains("cannot bring it back")
     }
 
     /// How a clean comes back, the top question about cleaners: answered from cost, tier and rebuild.
     var comesBack: String {
         if isReportOnly { return String(localized: "Managed by its app") }
-        if isWorktree { return String(localized: "Branch and commits stay") }
+        if isWorktree {
+            return safeguards?.first(where: Self.warnsOfLoss) ?? String(localized: "Branch and commits stay")
+        }
         if group.localizedCaseInsensitiveContains("device support") { return String(localized: "Until you reconnect a device") }
         switch cost {
         case "none": return String(localized: "Nothing to rebuild")
@@ -291,6 +328,32 @@ struct Item: Codable, Hashable, Identifiable {
         if let rebuild { return "\(comesBack) · \(rebuild)" }
         return comesBack
     }
+}
+
+extension Collection where Element == Item {
+    /// Bytes for each row in the same order, counting separately selected
+    /// build output on its own row instead of inside a worktree too.
+    var cleanByteShares: [UInt64] {
+        var sizes: [UInt64] = []
+        var containers: [Substring: Int] = [:]
+        for item in self {
+            if item.takesNested { containers[item.path[...]] = sizes.count }
+            sizes.append(item.total_bytes)
+        }
+        guard !containers.isEmpty else { return sizes }
+        for item in self {
+            // Subtract only from the nearest selected container. Its own
+            // total already counts this item in the next container up.
+            for path in item.ancestorPaths {
+                guard let parent = containers[path] else { continue }
+                sizes[parent] -= Swift.min(sizes[parent], item.total_bytes)
+                break
+            }
+        }
+        return sizes
+    }
+
+    var cleanBytes: UInt64 { cleanByteShares.reduce(0, +) }
 }
 
 struct Project: Codable, Hashable, Identifiable {
@@ -334,7 +397,25 @@ struct Report: Codable {
     var snapshots: Snapshots?
 
     var scannedAt: Date { Date(timeIntervalSince1970: TimeInterval(scanned_at)) }
-    var visibleBuckets: [BucketSummary] { buckets.filter { !$0.hidden && $0.count > 0 } }
+    /// Some rules (e.g. git.ignored) are report-only in an ordinary bucket.
+    /// Rebuild just those summaries once per report, so the sidebar and disk
+    /// bar count the same items Browse shows. Elsewhere uses the original rows.
+    mutating func separateReportOnlyItems(_ reportOnly: [Item]) {
+        let affected = Set(reportOnly.map(\.bucket)).subtracting(buckets.filter { $0.report_only == true }.map(\.id))
+        guard !affected.isEmpty else { return }
+        let rows = Dictionary(grouping: items.filter { !$0.isReportOnly && affected.contains($0.bucket) }, by: \.bucket)
+        for index in buckets.indices where affected.contains(buckets[index].id) {
+            let visible = rows[buckets[index].id] ?? []
+            buckets[index].count = visible.count
+            buckets[index].bytes = visible.reduce(0) { $0 + $1.bytes }
+            buckets[index].tiers = visible.reduce(into: [:]) { $0[$1.tier.rawValue, default: 0] += $1.bytes }
+            buckets[index].groups = Dictionary(grouping: visible, by: \.group).map { name, items in
+                GroupSummary(name: name, bytes: items.reduce(0) { $0 + $1.bytes }, count: items.count)
+            }.sorted { $0.bytes > $1.bytes }
+        }
+    }
+
+    var visibleBuckets: [BucketSummary] { buckets.filter { !$0.hidden && $0.report_only != true && $0.count > 0 } }
     /// Bytes nothing is using right now (junk, cold and idle) across visible buckets.
     var notInUseBytes: UInt64 { visibleBuckets.reduce(0) { $0 + $1.notInUseBytes } }
     func bytes(for status: ItemStatus) -> UInt64 { visibleBuckets.reduce(0) { $0 + $1.bytes(for: status) } }
@@ -523,6 +604,11 @@ struct ScheduleEntry: Codable, Identifiable, Hashable {
 struct ScheduleList: Codable {
     var schedules: [ScheduleEntry]
     var agent_loaded: Bool?
+    var agent_needs_attention: Bool?
+
+    var needsAttention: Bool {
+        schedules.contains { $0.schedule.enabled } && (agent_needs_attention ?? (agent_loaded == false))
+    }
 }
 
 struct SchedulePreset: Codable, Identifiable, Hashable {
@@ -541,6 +627,16 @@ struct IntegrationTarget: Codable, Identifiable, Hashable {
     var skill_installed: Bool
     var skill_current: Bool
     var mcp_registered: Bool
+    var skill_external: Bool?
+    var skill_path: String?
+    var mcp_config: String?
+
+    var supportsSkill: Bool { skill_path != nil || skill_installed }
+    var supportsMCP: Bool { mcp_config != nil || mcp_registered }
+    var fullyInstalled: Bool {
+        (supportsSkill || supportsMCP) && (!supportsSkill || skill_current) && (!supportsMCP || mcp_registered)
+    }
+    var installMCPOnly: Bool { supportsMCP && (skill_external == true || (skill_current && !mcp_registered)) }
 }
 
 struct IntegrationStatus: Codable {

@@ -36,7 +36,7 @@ final class CleanSession: Identifiable {
 
     init(items: [Item], freeBefore: UInt64?) {
         total = items.count
-        totalBytes = items.reduce(0) { $0 + $1.total_bytes }
+        totalBytes = items.cleanBytes
         self.freeBefore = freeBefore
     }
 
@@ -129,10 +129,11 @@ final class CleanSession: Identifiable {
         s.dryRun = true
         s.fakeTask = Task { @MainActor [weak s] in
             var freed: UInt64 = 0
+            let shares = items.cleanByteShares
             for (i, item) in items.enumerated() {
                 try? await Task.sleep(for: .milliseconds(Int(220 / speed)))
                 guard let s, !Task.isCancelled else { return }
-                freed += item.total_bytes
+                freed += shares[i]
                 s.apply(CleanProgressEvent(done: i + 1, total: items.count, freed_bytes: freed, total_bytes: s.totalBytes, current: item.name, status: "cleaned"))
             }
             try? await Task.sleep(for: .milliseconds(300))

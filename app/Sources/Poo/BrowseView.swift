@@ -167,7 +167,7 @@ struct BrowseView: View {
                 Button { store.select(g.notInUse, true) } label: { Image(systemName: "checkmark.circle") }
                     .buttonStyle(.borderless)
                     .accessibilityLabel("Select not in use")
-                    .help("Tick the \(g.notInUse.count) items nothing is using (\(Fmt.bytes(g.notInUse.reduce(0) { $0 + $1.total_bytes })))")
+                    .help("Tick the \(g.notInUse.count) items nothing is using (\(Fmt.bytes(g.notInUse.cleanBytes)))")
             }
             Text(Fmt.bytes(g.bytes)).textStyle(.headline).monospacedDigit().foregroundStyle(.primary).fixedSize()
         }
@@ -353,7 +353,7 @@ struct SelectionBar: View {
                     .buttonStyle(.link)
                 Spacer()
                 AskAgentButton(target: "items:" + items.prefix(60).map(\.id).joined(separator: ","), title: String(localized: "Ask about selected"))
-                Button("Clean \(Fmt.bytes(items.reduce(0) { $0 + $1.total_bytes }))…") { nav.review(items: items) }
+                Button("Clean \(Fmt.bytes(items.cleanBytes))…") { nav.review(items: items) }
                     .buttonStyle(.borderedProminent)
                     .disabled(store.busy)
                     .help("Opens a review first (⌘⌫)")

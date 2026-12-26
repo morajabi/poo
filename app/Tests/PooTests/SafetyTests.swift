@@ -28,6 +28,25 @@ final class SafetyTests: XCTestCase {
         XCTAssertEqual(lines.first { $0.id != wt.id }?.detail, "Deleted permanently; rebuild with cargo build")
     }
 
+    func testDisabledBackupDoesNotPromiseRecovery() throws {
+        for warning in [
+            "Discards uncommitted work (backup.stash_dirty is off)",
+            "Loses detached commits (backup.rescue_branches is off; they dangle until git gc)",
+            "Erases ignored files no rule explains (notes/); with backup.ignored_data on, poo backs them up first",
+        ] {
+            var wt = try item("a", action: "worktree-remove", safeguards: ["Its branch stays", warning])
+            XCTAssertEqual(wt.comesBack, warning)
+            let line = try XCTUnwrap(SafeguardSummary.lines(for: [wt]).first)
+            XCTAssertFalse(line.keepsBackup)
+            XCTAssertEqual(line.symbol, "exclamationmark.triangle")
+            XCTAssertEqual(SafeguardSummary.symbol(for: warning, rebuild: wt.rebuild), line.symbol)
+            wt.safeguards?.append("Backs up 3 ignored config files first")
+            let mixed = try XCTUnwrap(SafeguardSummary.lines(for: [wt]).first)
+            XCTAssertTrue(mixed.keepsBackup)
+            XCTAssertEqual(mixed.symbol, line.symbol)
+        }
+    }
+
     func testNormalizeMatchesTheRegexItReplaced() {
         let cases = ["Backs up 3 files", "Backs up 12  ignored files first.", "x2 3 y", "1 2 z", "v1.2 3x", "stash 3", "a 3b c", "", "...", "Its branch stays."]
         for c in cases {

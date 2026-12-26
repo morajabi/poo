@@ -19,6 +19,7 @@ final class Store {
     var integrations: [IntegrationTarget] = []
     var roots: RootsInfo?
     var schedules: [ScheduleEntry] = []
+    private(set) var schedulerNeedsAttention = false
     var presets: [SchedulePreset] = []
     var backups: BackupList?
     /// False when the CLI does not know `poo backups` yet.
@@ -95,12 +96,13 @@ final class Store {
         generation += 1
         groupsCache = nil
         projectItemsCache = nil
+        reportOnly = (report?.items ?? []).filter(\.isReportOnly).sorted { $0.total_bytes > $1.total_bytes }
+        if !reportOnly.isEmpty { report?.separateReportOnlyItems(reportOnly) }
         guard let r = report else {
-            areas = []; notInUse = []; reportOnly = []; bigDownloads = []; largest = []; itemIndex = [:]
+            areas = []; notInUse = []; bigDownloads = []; largest = []; itemIndex = [:]
             return
         }
         largest = Array(r.items.filter { !$0.isReportOnly }.sorted { $0.total_bytes > $1.total_bytes }.prefix(12))
-        reportOnly = r.items.filter(\.isReportOnly).sorted { $0.total_bytes > $1.total_bytes }
         bigDownloads = r.items.filter(\.isBigDownload).sorted { $0.total_bytes > $1.total_bytes }
         areas = AreaSummary.notInUse(r)
         notInUse = r.items.filter { $0.status == .notInUse && $0.isCleanable }.sorted { $0.total_bytes > $1.total_bytes }
@@ -217,7 +219,7 @@ final class Store {
             report = new
             derive()
         }
-        if !selection.isEmpty { selection = selection.filter { itemIndex[$0] != nil } }
+        if !selection.isEmpty { selection = selection.filter { item($0)?.isCleanable == true } }
         updateFreeSpace()
     }
 
@@ -728,7 +730,7 @@ final class Store {
         if target.hasPrefix("items:") {
             let ids = Set(target.dropFirst(6).split(separator: ",").map(String.init))
             let items = r.items.filter { ids.contains($0.id) }.sorted { $0.total_bytes > $1.total_bytes }
-            return "poo, my disk-space tool, found these \(items.count) items (\(Fmt.bytes(items.reduce(0) { $0 + $1.total_bytes }))). Help me review them.\n\n" + items.map(line).joined(separator: "\n") + outro
+            return "poo, my disk-space tool, found these \(items.count) items (\(Fmt.bytes(items.cleanBytes))). Help me review them.\n\n" + items.map(line).joined(separator: "\n") + outro
         }
         if target == "projects" {
             let ps = r.projects.sorted { $0.artifact_bytes > $1.artifact_bytes }.prefix(60)
@@ -831,6 +833,7 @@ final class Store {
     func loadSchedules() async {
         if let list = try? await PooCLI.json(ScheduleList.self, ["schedule", "ls"]) {
             if list.schedules != schedules { schedules = list.schedules }
+            if list.needsAttention != schedulerNeedsAttention { schedulerNeedsAttention = list.needsAttention }
             schedulesLoaded = true
         }
         if presets.isEmpty {

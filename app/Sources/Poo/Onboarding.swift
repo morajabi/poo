@@ -479,7 +479,7 @@ struct OnboardingView: View {
                             .textStyle(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    if !detected.isEmpty && detected.allSatisfy({ $0.skill_current && $0.mcp_registered }) {
+                    if !detected.isEmpty && detected.allSatisfy(\.fullyInstalled) {
                         Label("Installed", systemImage: "checkmark.circle.fill").foregroundStyle(.green).textStyle(.callout)
                     } else {
                         Button("Install") {

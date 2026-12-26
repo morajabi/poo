@@ -8931,130 +8931,130 @@
         }
       }
     },
-    "Also cleans recently used items and checkouts an agent has open; uncommitted work is stashed first.": {
+    "Also cleans recently used items and checkouts an agent has open. Check what Poo will save before you clean.": {
       "localizations": {
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Bereinigt auch kürzlich verwendete Objekte und Checkouts, die ein Agent geöffnet hat; nicht committete Arbeit wird vorher per Stash gesichert."
+            "value": "Bereinigt auch kürzlich verwendete Objekte und Checkouts, die ein Agent geöffnet hat. Prüfe vor dem Bereinigen, was Poo sichert."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "También limpia ítems usados hace poco y checkouts que un agente tiene abiertos; antes se hace stash del trabajo sin commit."
+            "value": "También limpia ítems usados hace poco y checkouts que un agente tiene abiertos. Antes de limpiar, comprueba qué guardará Poo."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Nettoie aussi les éléments utilisés récemment et les checkouts ouverts par un agent ; le travail non commité est d’abord mis dans un stash."
+            "value": "Nettoie aussi les éléments utilisés récemment et les checkouts ouverts par un agent. Avant de lancer le nettoyage, vérifiez ce que Poo va sauvegarder."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Pulisce anche gli elementi usati di recente e i checkout aperti da un agente; il lavoro non committato viene prima messo in uno stash."
+            "value": "Pulisce anche gli elementi usati di recente e i checkout aperti da un agente. Prima della pulizia, verifica cosa salverà Poo."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "最近使った項目や、エージェントが開いているチェックアウトもクリーンアップします。未コミットの作業は先に stash されます。"
+            "value": "最近使った項目や、エージェントが開いているチェックアウトもクリーンアップします。実行前に、Poo が何を保存するか確認してください。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "최근 사용한 항목과 에이전트가 열어 둔 체크아웃도 정리합니다. 커밋되지 않은 작업은 먼저 스태시합니다."
+            "value": "최근 사용한 항목과 에이전트가 열어 둔 체크아웃도 정리합니다. 정리하기 전에 Poo가 어떤 내용을 저장할지 확인하세요."
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Também limpa itens usados recentemente e checkouts que um agente tem abertos; o trabalho sem commit vai antes para um stash."
+            "value": "Também limpa itens usados recentemente e checkouts que um agente tem abertos. Antes de iniciar a limpeza, confira o que o Poo vai salvar."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Также очищает недавно использованные объекты и копии, открытые агентом; незакоммиченные изменения сначала убираются в stash."
+            "value": "Также очищает недавно использованные объекты и рабочие копии, открытые агентом. Перед очисткой проверьте, что сохранит Poo."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "也会清理最近使用的条目和智能体正在打开的检出；未提交的工作会先 stash。"
+            "value": "也会清理最近使用的条目和智能体打开的工作树。清理前，请确认 Poo 会保存哪些内容。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "也會清理最近用過的項目，以及代理程式開啟中的 checkout；未提交的工作會先 stash。"
+            "value": "也會清理最近用過的項目，以及代理程式開啟中的工作樹。清理前，請確認 Poo 會儲存哪些內容。"
           }
         }
       }
     },
-    "Also cleans what you keep, data Poo can't recreate, and folders a running build or app is using. Detached commits are saved to a poo/ branch first.": {
+    "Also cleans what you keep, data Poo can't recreate, and folders a running build or app is using.": {
       "localizations": {
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Bereinigt auch, was du behältst, Daten, die Poo nicht wiederherstellen kann, und Ordner, die ein laufender Build oder eine App nutzt. Detached Commits werden vorher in einem poo/-Branch gesichert."
+            "value": "Bereinigt auch, was du behältst, Daten, die Poo nicht wiederherstellen kann, und Ordner, die ein laufender Build oder eine App nutzt."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "También limpia lo que conservas, datos que Poo no puede volver a crear y carpetas que una compilación o app en marcha está usando. Antes, los commits desacoplados se guardan en una rama poo/."
+            "value": "También limpia lo que conservas, datos que Poo no puede volver a crear y carpetas que una compilación o app en marcha está usando."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Nettoie aussi ce que vous conservez, les données que Poo ne peut pas recréer et les dossiers utilisés par une compilation ou une app en cours. Les commits détachés sont d’abord enregistrés dans une branche poo/."
+            "value": "Nettoie aussi ce que vous conservez, les données que Poo ne peut pas recréer et les dossiers utilisés par une compilation ou une app en cours."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Pulisce anche ciò che conservi, i dati che Poo non può ricreare e le cartelle usate da una build o un'app in esecuzione. I commit scollegati vengono prima salvati in un branch poo/."
+            "value": "Pulisce anche ciò che conservi, i dati che Poo non può ricreare e le cartelle usate da una build o un'app in esecuzione."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "保持している項目、Poo が再作成できないデータ、実行中のビルドやアプリが使っているフォルダもクリーンアップします。デタッチされたコミットは先に poo/ ブランチに保存されます。"
+            "value": "保持している項目、Poo が再作成できないデータ、実行中のビルドやアプリが使っているフォルダもクリーンアップします。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "유지하는 항목, Poo가 다시 만들 수 없는 데이터, 실행 중인 빌드나 앱이 사용하는 폴더도 정리합니다. 분리된 커밋은 먼저 poo/ 브랜치에 저장합니다."
+            "value": "유지하는 항목, Poo가 다시 만들 수 없는 데이터, 실행 중인 빌드나 앱이 사용하는 폴더도 정리합니다."
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Também limpa o que você mantém, dados que o Poo não consegue recriar e pastas que um build ou app em execução está usando. Commits soltos são salvos antes em uma branch poo/."
+            "value": "Também limpa o que você mantém, dados que o Poo não consegue recriar e pastas que um build ou app em execução está usando."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Также очищает то, что вы сохраняете, данные, которые Poo не может воссоздать, и папки, занятые запущенной сборкой или приложением. Отсоединённые коммиты сначала сохраняются в ветку poo/."
+            "value": "Также очищает то, что вы сохраняете, данные, которые Poo не может воссоздать, и папки, занятые запущенной сборкой или приложением."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "也会清理你保留的内容、Poo 无法重建的数据，以及正在运行的构建或应用使用中的文件夹。游离提交会先保存到 poo/ 分支。"
+            "value": "也会清理你保留的内容、Poo 无法重建的数据，以及正在运行的构建或应用使用中的文件夹。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "也會清理你保留的項目、Poo 無法重建的資料，以及執行中的建置或 App 正在使用的檔案夾。分離的 commit 會先存到 poo/ 分支。"
+            "value": "也會清理你保留的項目、Poo 無法重建的資料，以及執行中的建置或 App 正在使用的檔案夾。"
           }
         }
       }
@@ -19814,6 +19814,70 @@
         }
       }
     },
+    "External skill": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Externer Skill"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skill externa"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skill externe"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skill esterna"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "外部スキル"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "외부 스킬"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skill externa"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Внешний навык"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "外部技能"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "外部技能"
+          }
+        }
+      }
+    },
     "Extra checkouts whose work landed or went quiet. Branches and commits stay.": {
       "localizations": {
         "de": {
@@ -23218,6 +23282,70 @@
         }
       }
     },
+    "Install MCP": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MCP installieren"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Instalar MCP"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installer MCP"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installa MCP"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MCP をインストール"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MCP 설치"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Instalar MCP"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Установить MCP"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安装 MCP"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安裝 MCP"
+          }
+        }
+      }
+    },
     "Install for All Agents": {
       "localizations": {
         "de": {
@@ -26166,6 +26294,70 @@
           "stringUnit": {
             "state": "translated",
             "value": "MCP"
+          }
+        }
+      }
+    },
+    "MCP optional": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MCP optional"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MCP opcional"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MCP facultatif"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MCP facoltativo"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MCP は任意"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MCP 선택 사항"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MCP opcional"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MCP по желанию"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MCP 可选"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MCP 為選用項目"
           }
         }
       }
@@ -38074,6 +38266,70 @@
         }
       }
     },
+    "Run `poo doctor` in Terminal to check the scheduler.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Führe im Terminal `poo doctor` aus, um den Zeitplaner zu überprüfen."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ejecuta `poo doctor` en Terminal para comprobar el programador de tareas."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Exécutez `poo doctor` dans Terminal pour vérifier le planificateur."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esegui `poo doctor` in Terminale per controllare la pianificazione."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ターミナルで `poo doctor` を実行してスケジューラを確認してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "터미널에서 `poo doctor`를 실행하여 스케줄러를 확인하세요."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Execute `poo doctor` no Terminal para verificar o agendador."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выполните `poo doctor` в Терминале, чтобы проверить планировщик."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在“终端”中运行 `poo doctor` 以检查调度程序。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在「終端機」中執行 `poo doctor` 來檢查排程器。"
+          }
+        }
+      }
+    },
     "Run output, notes and saves git ignores; off, they go with the worktree. On, a worktree with more than %@ of them stays until you remove it yourself.": {
       "localizations": {
         "de": {
@@ -38518,6 +38774,70 @@
           "stringUnit": {
             "state": "translated",
             "value": "立即掃描"
+          }
+        }
+      }
+    },
+    "Scheduled cleanups need attention": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Geplante Bereinigungen überprüfen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Las limpiezas programadas requieren atención"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vérifiez les nettoyages programmés"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le pulizie programmate richiedono attenzione"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "定期クリーンアップの確認が必要です"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "예약된 정리를 확인하세요"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "As limpezas agendadas precisam de atenção"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Проверьте очистку по расписанию"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需要检查定时清理"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需要檢查排程清理"
           }
         }
       }
@@ -45566,6 +45886,70 @@
           "stringUnit": {
             "state": "translated",
             "value": "請更新 poo 命令列工具，以查看 Poo 在清理前儲存了哪些內容。"
+          }
+        }
+      }
+    },
+    "Update this skill through your skill manager or dotfiles.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aktualisiere diesen Skill über deinen Skill-Manager oder deine Dotfiles."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Actualiza esta skill con tu gestor de skills o tus archivos de configuración (dotfiles)."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mettez à jour ce skill avec votre gestionnaire de skills ou vos fichiers de configuration (dotfiles)."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aggiorna questa skill tramite il gestore delle skill o i tuoi file di configurazione (dotfile)."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "スキルマネージャーまたはドットファイルでこのスキルを更新してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "스킬 관리자나 설정 파일(dotfiles)을 통해 이 스킬을 업데이트하세요."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Atualize esta skill pelo gerenciador de skills ou pelos seus arquivos de configuração (dotfiles)."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Обновите этот навык через менеджер навыков или файлы конфигурации (dotfiles)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请通过技能管理器或配置文件（dotfiles）更新此技能。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請透過技能管理工具或設定檔（dotfiles）更新此技能。"
           }
         }
       }

@@ -350,6 +350,14 @@ struct AutomationSettings: View {
 
     var body: some View {
         Form {
+            if store.schedulerNeedsAttention {
+                Section {
+                    Label("Scheduled cleanups need attention", systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.orange)
+                    Text("Run `poo doctor` in Terminal to check the scheduler.")
+                        .textStyle(.callout).textSelection(.enabled)
+                }
+            }
             GuardSection()
             Section {
                 Toggle(isOn: Binding(get: { store.notifyCleans }, set: { on in Task { await store.setNotifyCleans(on) } })) {
@@ -450,7 +458,7 @@ struct AutomationSettings: View {
         } else {
             parts.append(String(localized: "Hasn't run yet"))
         }
-        if e.schedule.enabled, let n = e.next_run {
+        if e.schedule.enabled, !store.schedulerNeedsAttention, let n = e.next_run {
             parts.append(String(localized: "next \(Fmt.ago(Date(timeIntervalSince1970: TimeInterval(n))))"))
         }
         return parts.joined(separator: " · ")
@@ -470,12 +478,33 @@ struct AgentSettings: View {
                     HStack {
                         Text(t.name)
                         Spacer()
-                        Label(t.skill_current ? "Skill" : "No skill", systemImage: t.skill_current ? "checkmark.circle.fill" : "circle")
-                            .foregroundStyle(t.skill_current ? .green : .secondary)
-                        Label(t.mcp_registered ? "MCP" : "No MCP", systemImage: t.mcp_registered ? "checkmark.circle.fill" : "circle")
-                            .foregroundStyle(t.mcp_registered ? .green : .secondary)
-                        Button(t.skill_current && t.mcp_registered ? "Reinstall" : "Install") {
-                            Task { await store.configure(["integration", "install", t.id], failure: String(localized: "Couldn't install it")) }
+                        if t.skill_external == true {
+                            Label("External skill", systemImage: "link")
+                                .foregroundStyle(.green)
+                                .help(Text("Update this skill through your skill manager or dotfiles."))
+                        } else if t.supportsSkill {
+                            Label(t.skill_installed ? "Skill" : "No skill", systemImage: t.skill_current ? "checkmark.circle.fill" : "circle")
+                                .foregroundStyle(t.skill_current ? .green : .secondary)
+                        }
+                        if t.supportsMCP {
+                            if t.skill_installed && !t.mcp_registered {
+                                Label("MCP optional", systemImage: "circle.dashed").foregroundStyle(.secondary)
+                            } else {
+                                Label(t.mcp_registered ? "MCP" : "No MCP", systemImage: t.mcp_registered ? "checkmark.circle.fill" : "circle")
+                                    .foregroundStyle(t.mcp_registered ? .green : .secondary)
+                            }
+                        }
+                        if t.skill_external != true || t.supportsMCP {
+                            Button {
+                                let args = ["integration", "install", t.id] + (t.installMCPOnly ? ["--mcp-only"] : [])
+                                Task { await store.configure(args, failure: String(localized: "Couldn't install it")) }
+                            } label: {
+                                if t.installMCPOnly && !t.mcp_registered {
+                                    Text("Install MCP")
+                                } else {
+                                    Text(t.fullyInstalled ? "Reinstall" : "Install")
+                                }
+                            }
                         }
                     }
                     .textStyle(.callout)

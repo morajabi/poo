@@ -32,7 +32,7 @@ struct ElsewhereView: View {
                     ForEach(items) { i in
                         ElsewhereRow(symbol: r?.buckets.first { $0.id == i.bucket }?.symbol ?? "folder",
                                      title: i.name, detail: i.reasons.first ?? Fmt.tilde(i.path), bytes: i.total_bytes,
-                                     settings: i.manage_url, path: i.isVirtual ? nil : i.path)
+                                     settings: i.manage_url, path: i.isVirtual ? nil : i.path, tip: i.recommend)
                     }
                 }
             }
@@ -101,6 +101,8 @@ struct ElsewhereRow: View {
     /// A System Settings (or app) URL that manages this space.
     var settings: String? = nil
     var path: String? = nil
+    var tip: String? = nil
+    @State private var showingTip = false
 
     var body: some View {
         HStack(spacing: 10) {
@@ -111,6 +113,14 @@ struct ElsewhereRow: View {
             }
             Spacer(minLength: 8)
             if let bytes { Text(Fmt.bytes(bytes)).monospacedDigit().foregroundStyle(.secondary) }
+            if let tip, !tip.isEmpty {
+                Button("Tip") { showingTip = true }
+                    .scaledControlSize(.small)
+                    .popover(isPresented: $showingTip) {
+                        Text(tip).textSelection(.enabled).frame(width: 300, alignment: .leading)
+                            .fixedSize(horizontal: false, vertical: true).padding()
+                    }
+            }
             if let settings {
                 Button("Manage…") { open(settings) }.scaledControlSize(.small)
             } else if let path {
