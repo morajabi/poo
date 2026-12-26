@@ -587,7 +587,11 @@ impl Staging {
             let _ = std::fs::remove_dir(&self.dir);
             Ok(())
         } else {
-            Err(format!("{} could not be put back and wait in {}", crate::util::plural(stuck, "folder"), self.dir.display()))
+            // This clean explicitly failed. Leave the original paths for manual
+            // recovery, even if the user later removes the checkout. A live
+            // staging manifest would let the next reaper infer Git removed it.
+            let _ = rename_new(&self.dir.join(MANIFEST), &self.dir.join("poo-restore.json"));
+            Err(format!("could not put back {}. The files remain in {}", crate::util::plural(stuck, "folder"), self.dir.display()))
         }
     }
 }
@@ -626,8 +630,8 @@ pub struct Recovered {
 
 /// Staging folders whose clean died before it committed or undid them (a worktree's ignored
 /// folders, moved aside before `git worktree remove`): each folder goes back when the folder
-/// it came from is still there and nothing took its name, otherwise to the reaper. Staging
-/// folders of a running clean, and ones without a manifest, are left alone.
+/// it came from is still there and nothing took its name. Only a missing parent
+/// allows burial. Keep conflicts and failed moves for a later retry or inspection.
 pub fn recover_staging() -> Recovered {
     let mut out = Recovered::default();
     for dir in staging_dirs() {
@@ -641,13 +645,11 @@ pub fn recover_staging() -> Recovered {
             if name.is_empty() || name.contains('/') || std::fs::symlink_metadata(&staged).is_err() {
                 continue;
             }
-            let home_there = from.parent().is_some_and(|p| std::fs::symlink_metadata(p).is_ok_and(|md| md.is_dir()));
-            if home_there && std::fs::symlink_metadata(from).is_err() && rename_new(&staged, from).is_ok() {
-                out.restored += 1;
-            } else if rename_new(&staged, &graveyard().join(grave_name(from, None))).is_ok() {
-                out.buried += 1;
-            } else {
-                stuck += 1;
+            match from.parent().map(std::fs::symlink_metadata) {
+                Some(Ok(md)) if md.is_dir() && rename_new(&staged, from).is_ok() => out.restored += 1,
+                Some(Err(e)) if e.kind() == io::ErrorKind::NotFound
+                    && rename_new(&staged, &graveyard().join(grave_name(from, None))).is_ok() => out.buried += 1,
+                _ => stuck += 1,
             }
         }
         if stuck == 0 {

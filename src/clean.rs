@@ -1070,8 +1070,8 @@ fn worktree_admit(item: &Item, cat: &Catalog, opts: &CleanOptions, procs_list: &
 fn remove_worktree(item: &Item, cat: &Catalog, opts: &CleanOptions, notes: &mut Vec<String>) -> Result<bool, String> {
     let mut made: Option<(String, String)> = None;
     let res = remove_worktree_steps(item, cat, opts, notes, &mut made);
-    // Refused before git ran: the files are still in the worktree, so a copy would only crowd
-    // the budget (and a retry makes another). A failed `git worktree remove` keeps it (above).
+    // Drop a redundant copy only when the originals stayed in the worktree.
+    // A failed rollback or Git removal takes the backup ID below to retain it.
     if let (Err(_), Some((id, note))) = (&res, made) {
         let _ = crate::backup::prune(&[id], None, true, false);
         notes.retain(|n| *n != note);
@@ -1294,13 +1294,14 @@ fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes:
     // deletes the checked-in files one by one. Check before a move could hide a mount.
     mount_check(wt)?;
     let staged = stage_ignored(wt, ignored.as_deref());
+    let mut keep_backup = || made.take().map(|(id, _)| format!("; its ignored files stay in backup {}", id)).unwrap_or_default();
     // 5. Remove. What is left is committed, stashed, ignored or known build output, so
     // --force only skips git's refusal over untracked build folders.
     // A bisect, rebase or merge paused since the clean began, or a volume mounted inside it
     // since: nothing was removed yet.
     if let Err(e) = operation_check(wt, mode).and_then(|_| mount_check(wt)) {
         return match staged.map(|s| s.undo()) {
-            Some(Err(stuck)) => Err(format!("{}; {}", e, stuck)),
+            Some(Err(stuck)) => Err(format!("{}; {}{}", e, stuck, keep_backup())),
             _ => Err(e),
         };
     }
@@ -1313,7 +1314,7 @@ fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes:
     if let Err(e) = git_out(&repo, &args) {
         // git keeps deleting after an entry it cannot remove, and forgets the worktree: the
         // files the backup holds may be gone from it now, so the backup stays.
-        let kept = made.take().map(|(id, _)| format!("; its ignored files stay in backup {}", id)).unwrap_or_default();
+        let kept = keep_backup();
         return match staged.map(|s| s.undo()) {
             Some(Err(stuck)) => Err(format!("{}; {}{}", e, stuck, kept)),
             _ => Err(format!("{}{}", e, kept)),
