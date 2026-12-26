@@ -134,6 +134,52 @@ fn flag_reason(_: &libc::stat) -> Option<&'static str> {
     None
 }
 
+#[cfg(target_os = "linux")]
+fn mount_id(fd: libc::c_int) -> Result<u64, i32> {
+    // Missing fdinfo is a failed check, not an ENOENT on the entry being erased.
+    let info = std::fs::read_to_string(format!("/proc/self/fdinfo/{fd}")).map_err(|_| libc::EIO)?;
+    info.lines().find_map(|s| s.strip_prefix("mnt_id:")?.trim().parse().ok()).ok_or(libc::EIO)
+}
+
+/// Linux bind mounts can have the same st_dev as their parent. A mount may also
+/// arrive after the initial check, even while a folder waits in the graveyard.
+#[cfg(unix)]
+fn open_on_mount(parent: libc::c_int, name: &CStr, flags: libc::c_int) -> Result<Dir, i32> {
+    #[cfg(target_os = "linux")]
+    {
+        let mut how: libc::open_how = unsafe { std::mem::zeroed() };
+        how.flags = flags as u64;
+        how.resolve = libc::RESOLVE_NO_XDEV;
+        let fd = unsafe {
+            libc::syscall(libc::SYS_openat2, parent, name.as_ptr(), &how, std::mem::size_of_val(&how))
+        } as libc::c_int;
+        if fd >= 0 {
+            return Ok(Dir(fd));
+        }
+        let e = errno();
+        if !matches!(e, libc::ENOSYS | libc::EPERM) {
+            return Err(e);
+        }
+    }
+    open_at_checked(parent, name, flags)
+}
+
+/// Older Linux kernels and sandboxes without openat2: compare the two open
+/// descriptors and refuse to proceed if either mount id is unavailable.
+#[cfg(unix)]
+fn open_at_checked(parent: libc::c_int, name: &CStr, flags: libc::c_int) -> Result<Dir, i32> {
+    let fd = unsafe { libc::openat(parent, name.as_ptr(), flags) };
+    if fd < 0 {
+        return Err(errno());
+    }
+    let child = Dir(fd);
+    #[cfg(target_os = "linux")]
+    if mount_id(parent)? != mount_id(child.0)? {
+        return Err(libc::EXDEV);
+    }
+    Ok(child)
+}
+
 /// Opens a folder inside `parent` without following a symlink. A folder without read or
 /// search permission (the Go module cache makes these) gets rwx for its owner, set on the
 /// entry itself and never through a symlink, and is opened again.
@@ -141,17 +187,23 @@ fn flag_reason(_: &libc::stat) -> Option<&'static str> {
 fn open_dir_at(parent: libc::c_int, name: &CStr) -> Result<Dir, i32> {
     let mut fixed = false;
     loop {
-        let fd = unsafe { libc::openat(parent, name.as_ptr(), DIR_FLAGS) };
-        if fd >= 0 {
-            return Ok(Dir(fd));
-        }
-        match errno() {
-            libc::EINTR => continue,
-            libc::EACCES if !fixed => {
+        match open_on_mount(parent, name, DIR_FLAGS) {
+            Ok(child) => return Ok(child),
+            Err(libc::EINTR) => continue,
+            Err(libc::EACCES) if !fixed => {
                 fixed = true;
+                #[cfg(target_os = "linux")]
+                {
+                    // Pin the exact directory before chmod, including on the fallback path.
+                    use std::os::unix::fs::PermissionsExt;
+                    let fd = open_on_mount(parent, name, DIR_FLAGS | libc::O_PATH)?;
+                    std::fs::set_permissions(format!("/proc/self/fd/{}", fd.0), std::fs::Permissions::from_mode(0o700))
+                        .map_err(|e| e.raw_os_error().unwrap_or(libc::EACCES))?;
+                }
+                #[cfg(not(target_os = "linux"))]
                 unsafe { libc::fchmodat(parent, name.as_ptr(), libc::S_IRWXU as libc::mode_t, libc::AT_SYMLINK_NOFOLLOW) };
             }
-            e => return Err(e),
+            Err(e) => return Err(e),
         }
     }
 }
@@ -291,6 +343,7 @@ fn remove_entry(parent: &Dir, name: &CStr, dev: libc::dev_t, t: &Tally, measure:
             }
         }
         Err(libc::ENOENT) => {}
+        Err(libc::EXDEV) => t.fail(name, "another volume is mounted here; left it".into()),
         Err(e) => t.fail(name, strerror(e)),
     }
 }
@@ -724,6 +777,18 @@ pub fn spawn_reaper() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_child_mount_cannot_be_opened_for_erasure() {
+        use std::os::fd::AsRawFd;
+        let root = std::fs::File::open("/").unwrap();
+        assert!(matches!(open_dir_at(root.as_raw_fd(), c"proc"), Err(libc::EXDEV)));
+        assert!(matches!(open_at_checked(root.as_raw_fd(), c"proc", DIR_FLAGS), Err(libc::EXDEV)));
+        let same = open_at_checked(root.as_raw_fd(), c".", DIR_FLAGS).unwrap();
+        assert_eq!(mount_id(root.as_raw_fd()).unwrap(), mount_id(same.0).unwrap());
+        assert_eq!(mount_id(-1), Err(libc::EIO));
+    }
 
     #[test]
     fn grave_names_carry_sizes() {

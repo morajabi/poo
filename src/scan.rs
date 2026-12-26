@@ -1054,7 +1054,7 @@ fn worktree_items_with(rule: &Rule, cat: &Catalog, projects: &[FoundProject], ra
             if wt_info.as_ref().map_or(false, |w| w.locked) {
                 raw.tier = Some(Tier::Protected);
                 raw.reasons.push("worktree is locked".into());
-                raw.risks.push(Risk::new("locked", RiskLevel::Danger, "git worktree is locked; poo unlocks and removes it"));
+                raw.risks.push(Risk::new("locked", RiskLevel::Danger, "git worktree is locked. Removing it also removes the lock"));
             }
             if let Some(n) = config_files {
                 raw.meta.insert("config_files".into(), Value::from(n));

@@ -305,17 +305,32 @@ fn browsable_mount(p: &Path) -> bool {
 /// from one read of the mount table. `git worktree remove` does not stop at them: it erases
 /// what is on them, then fails on the mount point. An error when the table cannot be read.
 pub fn mounts_inside(dir: &Path) -> Result<Vec<PathBuf>, String> {
-    let dir = std::fs::canonicalize(dir).map_err(|e| format!("could not resolve {}: {}", dir.display(), e))?;
+    mounts_under(dir, false, None)
+}
+
+fn mounts_under(dir: &Path, include_self: bool, project: Option<&Path>) -> Result<Vec<PathBuf>, String> {
+    let resolved = std::fs::canonicalize(dir).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => GONE.to_string(),
+        _ => format!("could not resolve {}: {}", dir.display(), e),
+    })?;
     // Paths in the table are resolved already; reading each one could hang on a dead mount.
     let key = |p: &Path| {
+        if !cfg!(target_os = "macos") {
+            return p.to_path_buf();
+        }
         let p = p.strip_prefix("/System/Volumes/Data").map(|r| Path::new("/").join(r)).unwrap_or_else(|_| p.to_path_buf());
         // APFS and HFS+ ignore case by default: a near match is kept rather than erased.
-        if cfg!(target_os = "macos") { PathBuf::from(p.to_string_lossy().to_lowercase()) } else { p }
+        PathBuf::from(p.to_string_lossy().to_lowercase())
     };
-    let inside = key(&dir);
+    let inside = key(&resolved);
+    // A project may itself live on another disk. Refuse a mount *within* it that
+    // replaced an ancestor of the selected output since the scan.
+    let root = project.and_then(|p| dir.strip_prefix(p).ok())
+        .and_then(|rel| inside.ancestors().nth(rel.components().count()));
     Ok(mount_points()?.into_iter().filter(|m| {
         let k = key(m);
-        k != inside && k.starts_with(&inside)
+        (include_self || k != inside) && k.starts_with(&inside)
+            || root.is_some_and(|p| k != p && k.starts_with(p) && inside.starts_with(k))
     }).collect())
 }
 
@@ -325,18 +340,18 @@ fn mount_points() -> Result<Vec<PathBuf>, String> {
     // getfsstat into a buffer of our own: getmntinfo's is shared by every thread.
     for _ in 0..3 {
         let n = unsafe { libc::getfsstat(std::ptr::null_mut(), 0, libc::MNT_NOWAIT) };
-        if n < 0 {
+        if n <= 0 {
             break;
         }
         let cap = n as usize + 8;
         let mut buf: Vec<libc::statfs> = Vec::with_capacity(cap);
-        let size = (cap * std::mem::size_of::<libc::statfs>()) as libc::c_int;
+        let size = (cap * std::mem::size_of::<libc::statfs>()).try_into().map_err(|_| "mount table too large")?;
         let got = unsafe { libc::getfsstat(buf.as_mut_ptr(), size, libc::MNT_NOWAIT) };
-        if got < 0 {
+        if got <= 0 {
             break;
         }
         // A full buffer may mean more mounts arrived since the count: ask again.
-        if got as usize == cap {
+        if got as usize >= cap {
             continue;
         }
         unsafe { buf.set_len(got as usize) };
@@ -354,7 +369,13 @@ fn mount_points() -> Result<Vec<PathBuf>, String> {
 #[cfg(target_os = "linux")]
 fn mount_points() -> Result<Vec<PathBuf>, String> {
     let text = std::fs::read_to_string("/proc/self/mounts").map_err(|e| format!("could not read the mount table: {}", e))?;
-    Ok(text.lines().filter_map(|l| l.split(' ').nth(1)).map(|m| PathBuf::from(unescape_mount(m))).collect())
+    if !text.ends_with('\n') {
+        return Err("empty or incomplete mount table".into());
+    }
+    text.lines().map(|line| {
+        line.split(' ').nth(1).filter(|m| m.starts_with('/')).map(|m| PathBuf::from(unescape_mount(m)))
+            .ok_or_else(|| "could not parse the mount table".to_string())
+    }).collect()
 }
 
 /// /proc/self/mounts writes space, tab, newline and backslash as octal escapes (\040).
@@ -383,19 +404,34 @@ fn mount_points() -> Result<Vec<PathBuf>, String> {
     Err("could not read the mount table on this system".into())
 }
 
-/// Refuses a worktree with another volume mounted inside it, in every mode: removing it
-/// would erase that volume's files, which poo's own deleter never crosses into either.
+/// A volume mounted over the checkout itself is just as unsafe as one below it.
 fn mount_check(wt: &Path) -> Result<(), String> {
-    let mounts = mounts_inside(wt).map_err(|e| format!("{}; left the worktree, since another volume mounted inside it would be erased", e))?;
+    check_mounts(wt, None)
+}
+
+/// Keep the entire item in place, before trashing, handing it to its owning tool,
+/// or renaming it into the graveyard (which can carry live bind mounts with it).
+fn item_mount_check(item: &Item) -> Result<(), String> {
+    if cfg!(any(target_os = "linux", target_os = "macos")) && !item.path.contains("://")
+        && matches!(item.action.kind, ActionKind::Delete | ActionKind::Trash | ActionKind::Command)
+    {
+        check_mounts(Path::new(&item.path), item.project.as_deref().map(Path::new))?;
+    }
+    Ok(())
+}
+
+fn check_mounts(path: &Path, project: Option<&Path>) -> Result<(), String> {
+    let mounts = mounts_under(path, true, project)?;
     if mounts.is_empty() {
         return Ok(());
     }
+    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let shown: Vec<String> = mounts.iter().map(|m| {
-        let rel = std::fs::canonicalize(wt).ok().and_then(|w| m.strip_prefix(&w).ok().map(Path::to_path_buf)).unwrap_or_else(|| m.clone());
-        format!("{}/", rel.display())
+        let rel = m.strip_prefix(&resolved).unwrap_or(m);
+        if rel.as_os_str().is_empty() { "./".to_string() } else { format!("{}/", rel.display()) }
     }).collect();
     Err(format!(
-        "another volume is mounted at {} inside it, and removing the worktree would erase its files; unmount it and clean again",
+        "another volume is mounted at {} and cleaning here could erase its files; unmount it and clean again",
         shown.join(", ")
     ))
 }
@@ -1153,7 +1189,6 @@ fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes:
             *made = Some((b.id.clone(), note));
         }
     }
-    let has = |tag: &str| item.risks.iter().any(|r| r.tag == tag);
     // 2. Re-check uncommitted work now. Build output poo knows about does not count.
     let artifacts = worktree_artifacts(item);
     let dirty = git::dirty_state(wt, &artifacts).ok_or("could not read git status")?;
@@ -1189,6 +1224,8 @@ fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes:
                 // stash rereads files through their clean filters: none the repository defines itself.
                 let mut stash = git::command_without_drivers(wt).ok_or("could not read the repository's git config")?;
                 stash.args(&args);
+                // Stashing untracked files can remove them from a newly mounted volume.
+                mount_check(wt)?;
                 run_git(stash)?;
                 let again = git::dirty_state(wt, &artifacts).ok_or("could not read git status after stashing")?;
                 if again.is_dirty() {
@@ -1253,11 +1290,9 @@ fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes:
             ));
         }
     }
-    if has("locked") {
-        let _ = git_out(&repo, &["worktree", "unlock", &registered]);
-    }
     // 4. Move ignored folders (node_modules, target, DerivedData) aside first, so git only
-    // deletes the checked-in files one by one; if git refuses, they go back.
+    // deletes the checked-in files one by one. Check before a move could hide a mount.
+    mount_check(wt)?;
     let staged = stage_ignored(wt, ignored.as_deref());
     // 5. Remove. What is left is committed, stashed, ignored or known build output, so
     // --force only skips git's refusal over untracked build folders.
@@ -1269,7 +1304,13 @@ fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes:
             _ => Err(e),
         };
     }
-    if let Err(e) = git_out(&repo, &["worktree", "remove", "--force", &registered]) {
+    let mut args = vec!["worktree", "remove", "--force"];
+    if item.risks.iter().any(|r| r.tag == "locked") {
+        // Git requires a second force for a locked worktree. Keep its lock if removal fails.
+        args.push("--force");
+    }
+    args.push(&registered);
+    if let Err(e) = git_out(&repo, &args) {
         // git keeps deleting after an entry it cannot remove, and forgets the worktree: the
         // files the backup holds may be gone from it now, so the backup stays.
         let kept = made.take().map(|(id, _)| format!("; its ignored files stay in backup {}", id)).unwrap_or_default();
@@ -1338,6 +1379,7 @@ fn stage_ignored(wt: &Path, listing: Option<&[u8]>) -> Option<crate::delete::Sta
 /// (owner commands re-measure their folder, snapshots the free space), otherwise None.
 fn perform(item: &Item, cat: &Catalog, opts: &CleanOptions, notes: &mut Vec<String>, erasing: &mut bool) -> Result<Option<u64>, String> {
     let p = Path::new(&item.path);
+    item_mount_check(item)?;
     match item.action.kind {
         ActionKind::None => Err("this item has no clean action".into()),
         ActionKind::Delete | ActionKind::Trash if !inner_items(item).is_empty() => {
@@ -1569,6 +1611,7 @@ pub fn admit(item: &Item, cat: &Catalog, opts: &CleanOptions, procs_list: &[Proc
             return Err(format!("{} is above this run's limit ({}); only removed when someone picks it", item.tier.label(), limit.label()));
         }
     }
+    item_mount_check(item)?;
     if !item.path.contains("://") {
         if let Err(e) = still_matches(item, cat) {
             if opts.mode < RiskLevel::Danger || e == "no longer exists" {
