@@ -145,18 +145,13 @@ fn forget(path: &Path) {
     }
 }
 
-pub(crate) fn checks(raws: &[crate::providers::Raw], cat: &crate::catalog::Catalog, cfg: &crate::config::Config) -> HashMap<PathBuf, Result<Finding, String>> {
+pub(crate) fn checks(raws: &[crate::providers::Raw], cat: &crate::catalog::Catalog) -> HashMap<PathBuf, Result<Finding, String>> {
     let seen = load_seen();
     let answers: Vec<(&PathBuf, Option<&crate::fsutil::Sized>, Result<Finding, String>)> = raws
         .par_iter()
         .filter_map(|raw| {
             let rule = cat.rule(&raw.rule)?;
             let size = raw.sized.as_ref().map(|(size, _)| size);
-            let bytes = size.map_or(0, |s| s.bytes);
-            let size_unknown = raw.meta.get("size_unknown").and_then(|v| v.as_bool()) == Some(true);
-            if bytes < cfg.scan.min_item_bytes.max(rule.min_bytes) && !size_unknown {
-                return None;
-            }
             if !applies(&rule.bucket, &rule.tags, raw.action.unwrap_or(rule.action), raw.is_virtual) {
                 return None;
             }

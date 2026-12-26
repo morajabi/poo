@@ -141,6 +141,60 @@ fn scan_root_walks_only_that_folder() {
 }
 
 #[test]
+#[cfg(unix)]
+fn scan_skips_index_checks_below_the_display_threshold() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    let base = std::env::temp_dir().join(format!("poo-cli-threshold-{}", std::process::id()));
+    fs::create_dir(&base).unwrap();
+    let home = fs::canonicalize(&base).unwrap();
+    let root = home.join("dev");
+    let state = home.join(".poo");
+    fs::create_dir_all(state.join("config")).unwrap();
+    fs::write(state.join("config/config.toml"), "[scan]\nmin_item_bytes = 1000000\n").unwrap();
+    for (name, bytes) in [("tiny", 64), ("generated", 1_500_000), ("tracked", 1_500_000)] {
+        let project = root.join(name);
+        fs::create_dir_all(project.join("node_modules")).unwrap();
+        fs::write(project.join("package.json"), "{}").unwrap();
+        fs::write(project.join("node_modules/vendor.js"), vec![b'x'; bytes]).unwrap();
+    }
+    let git = poo::util::which("git").unwrap();
+    for args in [["init", "-q"], ["add", "tracked/node_modules/vendor.js"]] {
+        let status = Command::new(&git).current_dir(&root).env_clear().env("HOME", &home).args(args).status().unwrap();
+        assert!(status.success());
+    }
+    let shim = home.join("git");
+    fs::write(&shim, "#!/bin/sh\necho \"$*\" >>\"$HOME/calls\"\nexec \"$REAL_GIT\" \"$@\"\n").unwrap();
+    fs::set_permissions(shim, fs::Permissions::from_mode(0o755)).unwrap();
+    let scan = Command::new(env!("CARGO_BIN_EXE_poo"))
+        .args(["scan", "--json", "--root"])
+        .arg(&root)
+        .env_clear()
+        .env("HOME", &home)
+        .env("POO_HOME", &state)
+        .env("REAL_GIT", git)
+        .env("PATH", format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", home.display()))
+        .env("POO_ISOLATED", "1")
+        .env("POO_NO_GH", "1")
+        .env("POO_NO_TELEMETRY", "1")
+        .env("POO_NO_UPDATE_CHECK", "1")
+        .output()
+        .unwrap();
+    assert!(scan.status.success(), "{}", String::from_utf8_lossy(&scan.stderr));
+    let report: poo::model::Report = serde_json::from_slice(&fs::read(state.join("state/report.json")).unwrap()).unwrap();
+    assert_eq!(report.items.len(), 2);
+    for (name, protected) in [("tracked", true), ("generated", false)] {
+        let path = root.join(name).join("node_modules");
+        let item = report.items.iter().find(|i| std::path::Path::new(&i.path) == path).unwrap();
+        assert_eq!(item.report_only, protected);
+    }
+    let calls = fs::read_to_string(home.join("calls")).unwrap();
+    assert!(calls.contains("tracked/node_modules") && !calls.contains("tiny/node_modules"), "{calls}");
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
 fn status_words_from_ls_work_as_tier_filters() {
     for t in ["unused", "in use", "in-use", "check-first", "cold"] {
         let o = poo(&["ls", "--tier", t, "--text"], "80");

@@ -1941,6 +1941,23 @@ fn build_report(
         }
     }
 
+    // Small and recent entries still contribute to parent sizes and checkout
+    // activity above. Don't walk them again or query Git for rows we won't show.
+    kept.retain_mut(|raw| {
+        let Some(rule) = cat.rule(&raw.rule) else { return false };
+        let size = raw.sized.as_ref().map(|(s, _)| s);
+        // An orphaned worktree and its build output count together toward the minimum.
+        let bytes = size.map_or(0, |s| s.bytes).saturating_add(raw.nested_bytes);
+        let unknown = raw.meta.get("size_unknown").and_then(Value::as_bool) == Some(true);
+        if bytes < cfg.scan.min_item_bytes.max(rule.min_bytes) && raw.action != Some(ActionKind::WorktreeRemove) && !unknown {
+            return false;
+        }
+        if let Some(s) = size.filter(|s| s.newest > 0) {
+            raw.last_used = raw.last_used.max(Some(s.newest));
+        }
+        rule.min_age_days == 0 || raw.last_used.is_none_or(|t| crate::util::days_since(t) >= rule.min_age_days as i64)
+    });
+
     // These checks can walk folders or query Git. Run them in the scan
     // pool and repeat them for cached items, whose indexes may have changed.
     let protected_contents: HashMap<_, _> = kept.par_iter().filter_map(|raw| {
@@ -1950,17 +1967,12 @@ fn build_report(
             .and_then(|_| crate::clean::artifact_index_check(rule, &raw.path, orphan))
             .err().map(|reason| (raw.path.clone(), reason))
     }).collect();
-    let credential_checks = crate::credentials::checks(&kept, cat, cfg);
+    let credential_checks = crate::credentials::checks(&kept, cat);
     let safety = crate::safety::Safety::new(&cfg.safety);
     let mut items: Vec<Item> = vec![];
     for mut raw in kept {
         let Some(rule) = cat.rule(&raw.rule) else { continue };
         let (sized, children) = raw.sized.take().unwrap_or((Sized::default(), vec![]));
-        let size_unknown = raw.meta.get("size_unknown").and_then(|v| v.as_bool()) == Some(true);
-        // An orphaned worktree and its build output count together toward the minimum.
-        if sized.bytes + raw.nested_bytes < cfg.scan.min_item_bytes.max(rule.min_bytes) && raw.action != Some(ActionKind::WorktreeRemove) && !size_unknown {
-            continue;
-        }
         let fp = raw.project.as_deref().and_then(find_project);
         if raw.project.is_none() {
             if let Some(fp) = (!raw.is_virtual).then(|| find_project(&raw.path)).flatten() {
@@ -2012,18 +2024,6 @@ fn build_report(
             }
             i
         });
-        if raw.last_used.is_none() && sized.newest > 0 {
-            raw.last_used = Some(sized.newest);
-        } else if let (Some(l), true) = (raw.last_used, sized.newest > 0) {
-            raw.last_used = Some(l.max(sized.newest));
-        }
-        if rule.min_age_days > 0 {
-            if let Some(l) = raw.last_used {
-                if crate::util::days_since(l) < rule.min_age_days as i64 {
-                    continue;
-                }
-            }
-        }
         let verdict = classify(&raw, rule, cat, cfg, &safety, info.as_ref(), procs_list, &extra_tools);
         let (mut tier, mut reasons, mut risks) = (verdict.tier, verdict.reasons, verdict.risks);
         if let Some(k) = tool_kept.get(raw.path.to_string_lossy().as_ref()) {
