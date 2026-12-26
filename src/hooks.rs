@@ -1,13 +1,14 @@
 //! Opt-in agent hooks: when a coding agent finishes in a linked worktree, clean that
 //! worktree's build output (and optionally the worktree once its work landed).
 
+use crate::agent::{read_config, read_json, write_atomic, write_configs};
 use crate::clean::{self, CleanOptions};
 use crate::config::state_dir;
 use crate::model::{ActionKind, RiskLevel};
 use crate::ops::Ctx;
 use crate::scan::ScanOptions;
 use crate::util::{bytes, home, tilde, which};
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, Result};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::io::{Read, Write};
@@ -42,7 +43,18 @@ fn antigravity_hooks() -> PathBuf {
 const AG_NAME: &str = "poo";
 
 fn is_ours(h: &Value) -> bool {
-    h.get("command").and_then(|c| c.as_str()).is_some_and(|c| c.contains(MARK))
+    // Installers have always written a single quoted executable followed by
+    // these exact arguments. A user's wrapper can mention the same command.
+    let Some(cmd) = h.get("command").and_then(Value::as_str) else { return false };
+    let Some((exe, args)) = cmd.rsplit_once(MARK) else { return false };
+    let Some(agent) = args.strip_prefix(" --agent ") else { return false };
+    if !matches!(agent, "claude" | "codex" | "antigravity" | "agy") {
+        return false;
+    }
+    let Some(exe) = exe.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else { return false };
+    let path = Path::new(exe);
+    exe == "poo" || (!exe.contains('"') && path.is_absolute() && (path.ends_with("poo") || path.ends_with("poo.exe")))
+        || cmd == command(agent)
 }
 
 /// Antigravity's hooks.json maps hook names to events, and a `Stop` event holds its handlers
@@ -105,35 +117,11 @@ fn ag_add_ours(v: &mut Value, event: &str, command: String) -> Result<()> {
     Ok(())
 }
 
-fn read_json(p: &Path) -> Result<Value> {
-    match std::fs::read_to_string(p) {
-        Ok(t) if !t.trim().is_empty() => serde_json::from_str(&t).with_context(|| format!("{} is not valid JSON", p.display())),
-        _ => Ok(json!({})),
-    }
-}
-
-fn write_atomic(p: &Path, text: &str) -> Result<()> {
-    let real = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    std::fs::create_dir_all(real.parent().unwrap())?;
-    let tmp = real.with_file_name(format!(".poo-hooks-{}.tmp", std::process::id()));
-    let res = std::fs::write(&tmp, text).and_then(|_| {
-        if let Ok(md) = std::fs::metadata(&real) {
-            let _ = std::fs::set_permissions(&tmp, md.permissions());
-        }
-        std::fs::rename(&tmp, &real)
-    });
-    // A full disk must not leave a stray file in the tool's config folder.
-    if res.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    Ok(res?)
-}
-
 fn has_ours(v: &Value, event: &str) -> bool {
     v.get("hooks").and_then(|h| h.get(event)).and_then(|e| e.as_array()).map_or(false, |entries| {
         entries.iter().any(|e| {
             e.get("hooks").and_then(|h| h.as_array()).map_or(false, |hs| {
-                hs.iter().any(|h| h.get("command").and_then(|c| c.as_str()).map_or(false, |c| c.contains(MARK)))
+                hs.iter().any(is_ours)
             })
         })
     })
@@ -143,7 +131,7 @@ fn remove_ours(v: &mut Value, event: &str) {
     if let Some(entries) = v.get_mut("hooks").and_then(|h| h.get_mut(event)).and_then(|e| e.as_array_mut()) {
         for e in entries.iter_mut() {
             if let Some(hs) = e.get_mut("hooks").and_then(|h| h.as_array_mut()) {
-                hs.retain(|h| !h.get("command").and_then(|c| c.as_str()).map_or(false, |c| c.contains(MARK)));
+                hs.retain(|h| !is_ours(h));
             }
         }
         entries.retain(|e| e.get("hooks").and_then(|h| h.as_array()).map_or(true, |hs| !hs.is_empty()));
@@ -156,9 +144,12 @@ fn remove_ours(v: &mut Value, event: &str) {
     }
 }
 
-fn add_ours(v: &mut Value, event: &str, command: String) {
+fn add_ours(v: &mut Value, event: &str, command: String) -> Result<()> {
+    if v.get("hooks").is_some_and(|h| !h.is_object()) || v.get("hooks").and_then(|h| h.get(event)).is_some_and(|e| !e.is_array()) {
+        return Err(anyhow!("expected a JSON object for hooks and a list for hooks.{event}. Check the existing hook settings"));
+    }
     remove_ours(v, event);
-    if !v.get("hooks").map_or(false, |h| h.is_object()) {
+    if v.get("hooks").is_none() {
         v["hooks"] = json!({});
     }
     let hooks = v["hooks"].as_object_mut().unwrap();
@@ -166,14 +157,51 @@ fn add_ours(v: &mut Value, event: &str, command: String) {
     if let Some(arr) = entries.as_array_mut() {
         arr.push(json!({"hooks": [{"type": "command", "command": command, "timeout": 10}]}));
     }
+    Ok(())
+}
+
+/// Prepare the Codex feature change before writing either file. Preserve comments and
+/// verify that the only setting added is features.hooks. Never override an explicit opt-out.
+fn codex_feature(path: &Path) -> Result<Option<String>> {
+    let text = read_config(path)?;
+    let mut config = text.parse::<toml::Table>().map_err(|_| anyhow!("{} is not valid TOML", path.display()))?;
+    let manual = || anyhow!("set hooks = true under [features] in {} before installing the Codex hook", path.display());
+    let features = config.entry("features").or_insert_with(|| toml::Value::Table(toml::Table::new())).as_table_mut().ok_or_else(manual)?;
+    if let Some(enabled) = features.get("hooks") {
+        return if enabled.as_bool() == Some(true) { Ok(None) } else { Err(manual()) };
+    }
+    features.insert("hooks".into(), toml::Value::Boolean(true));
+    let mut at = 0;
+    let mut header = "[features]\n";
+    for line in text.split_inclusive('\n') {
+        at += line.len();
+        if line.split('#').next().unwrap_or_default().trim() == "[features]" {
+            header = "";
+            break;
+        }
+    }
+    let sep = if at > 0 && !text[..at].ends_with('\n') { "\n" } else { "" };
+    let new = format!("{}{sep}{header}hooks = true\n{}", &text[..at], &text[at..]);
+    if new.parse::<toml::Table>().ok().as_ref() != Some(&config) {
+        return Err(manual());
+    }
+    Ok(Some(new))
+}
+
+// Current Codex enables hooks by default. An installed handler is still
+// removable from the app when the user has left this feature unspecified.
+fn codex_hooks_enabled(path: &Path) -> bool {
+    let Ok(text) = read_config(path) else { return false };
+    let Ok(config) = text.parse::<toml::Table>() else { return false };
+    config.get("features").is_none_or(|features| {
+        features.as_table().is_some_and(|f| f.get("hooks").is_none_or(|v| v.as_bool() == Some(true)))
+    })
 }
 
 fn command(agent: &str) -> String {
-    let bin = std::env::current_exe()
-        .ok()
-        .and_then(|p| std::fs::canonicalize(p).ok())
-        .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_else(|| "poo".into());
+    let bin = crate::util::poo_command();
+    #[cfg(unix)]
+    let bin = bin.replace('\\', "\\\\").replace('"', "\\\"").replace('$', "\\$").replace('`', "\\`");
     format!("\"{}\"{} --agent {}", bin, MARK, agent)
 }
 
@@ -193,7 +221,8 @@ pub fn status() -> Vec<HookTarget> {
             id: "codex",
             name: "Codex",
             detected: codex_dir().is_dir() || which("codex").is_some(),
-            installed: read_json(&ch).map_or(false, |v| has_ours(&v, "Stop")),
+            installed: read_json(&ch).is_ok_and(|v| has_ours(&v, "Stop"))
+                && codex_hooks_enabled(&codex_dir().join("config.toml")),
             event: "Stop",
             file: tilde(&ch),
         },
@@ -216,26 +245,20 @@ pub fn install(id: &str) -> Result<String> {
         "claude" => {
             let p = claude_settings();
             let mut v = read_json(&p)?;
-            add_ours(&mut v, "SessionEnd", command("claude"));
+            add_ours(&mut v, "SessionEnd", command("claude"))?;
             write_atomic(&p, &(serde_json::to_string_pretty(&v)? + "\n"))?;
             Ok(format!("Claude Code: SessionEnd hook in {}", tilde(&p)))
         }
         "codex" => {
             let p = codex_dir().join("hooks.json");
             let mut v = read_json(&p)?;
-            add_ours(&mut v, "Stop", command("codex"));
-            write_atomic(&p, &(serde_json::to_string_pretty(&v)? + "\n"))?;
-            // Codex runs hooks only with the feature on.
+            add_ours(&mut v, "Stop", command("codex"))?;
             let cfgp = codex_dir().join("config.toml");
-            let text = std::fs::read_to_string(&cfgp).unwrap_or_default();
-            if !text.lines().any(|l| l.trim_start().starts_with("hooks") && l.contains("true")) {
-                let new = if let Some(i) = text.find("[features]") {
-                    let insert_at = i + "[features]".len();
-                    format!("{}\nhooks = true{}", &text[..insert_at], &text[insert_at..])
-                } else {
-                    format!("{}{}[features]\nhooks = true\n", text, if text.is_empty() || text.ends_with('\n') { "" } else { "\n" })
-                };
-                write_atomic(&cfgp, &new)?;
+            let hooks = serde_json::to_string_pretty(&v)? + "\n";
+            if let Some(config) = codex_feature(&cfgp)? {
+                write_configs(&[(&p, &hooks), (&cfgp, &config)])?;
+            } else {
+                write_atomic(&p, &hooks)?;
             }
             Ok(format!("Codex: Stop hook in {} (features.hooks on in config.toml)", tilde(&p)))
         }
@@ -261,7 +284,7 @@ pub fn uninstall(id: &str) -> Result<String> {
         "antigravity" => (antigravity_hooks(), "Stop"),
         _ => return Err(anyhow!("unknown agent `{}`", id)),
     };
-    if !p.exists() {
+    if !p.try_exists()? && !p.is_symlink() {
         return Ok(format!("{}: nothing installed", id));
     }
     let mut v = read_json(&p)?;

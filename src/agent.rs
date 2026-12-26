@@ -8,6 +8,10 @@ use crate::util::{bytes, home, tilde, tool_command, which};
 use anyhow::{Context, Result};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
+#[cfg(windows)]
+use crate::windows::MetadataExt;
 
 pub const SKILL: &str = include_str!("skill.md");
 pub const MODS_DOCS: &str = include_str!("../docs/mods.md");
@@ -35,19 +39,13 @@ pub fn agent_context() -> Option<String> {
 /// Bump when the installed files change shape.
 pub const INTEGRATION_VERSION: u32 = 2;
 
+const SKILL_MARKER: &str = "<!-- managed by poo; `poo integration install` overwrites this file. POO_INTEGRATION_VERSION=";
+
 pub fn skill_stub() -> String {
     format!(
-        "---\nname: poo\ndescription: Inspect and safely free disk space on a developer Mac with the poo CLI. Use when the user is low on disk space, asks what takes space, wants to clean builds, caches, DerivedData, simulators, Docker or agent worktrees, or asks to configure poo. When poo is installed, prefer it over ad-hoc cleanup commands and other cleanup scripts.\n---\n\n<!-- managed by poo; `poo integration install` overwrites this file. POO_INTEGRATION_VERSION={} -->\n\n# poo\n\nBefore using poo, run `poo --skill` and follow it. The installed binary is the\nauthority for commands and flags.\n\nNever delete files yourself; clean through `poo clean` or `poo free`, which\nre-check every item and skip running builds and worktrees with uncommitted changes\n(`--include-in-use` stashes those changes first). Ask before\ncleaning anything the user has not seen, and before adding schedules or hooks.\n",
+        "---\nname: poo\ndescription: Inspect and safely free disk space on a developer Mac with the poo CLI. Use when the user is low on disk space, asks what takes space, wants to clean builds, caches, DerivedData, simulators, Docker or agent worktrees, or asks to configure poo. When poo is installed, prefer it over ad-hoc cleanup commands and other cleanup scripts.\n---\n\n{SKILL_MARKER}{} -->\n\n# poo\n\nBefore using poo, run `poo --skill` and follow it. The installed binary is the\nauthority for commands and flags.\n\nNever delete files yourself; clean through `poo clean` or `poo free`, which\nre-check every item and skip running builds and worktrees with uncommitted changes\n(`--include-in-use` stashes those changes first). Ask before\ncleaning anything the user has not seen, and before adding schedules or hooks.\n",
         INTEGRATION_VERSION
     )
-}
-
-fn poo_bin() -> String {
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| std::fs::canonicalize(p).ok())
-        .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_else(|| "poo".into())
 }
 
 fn env_dir(var: &str, default: &str) -> PathBuf {
@@ -62,6 +60,7 @@ pub struct Target {
     pub skill_path: Option<String>,
     pub skill_installed: bool,
     pub skill_current: bool,
+    pub skill_external: bool,
     pub mcp_config: Option<String>,
     pub mcp_registered: bool,
 }
@@ -149,21 +148,79 @@ fn mcp_path(spec: &Spec) -> Option<String> {
     }
 }
 
+struct Skill {
+    file: PathBuf,
+    external: bool,
+    current: bool,
+}
+
+/// Read just the front matter and the ownership marker. A manager can install a much
+/// larger document, or give the folder a different name from the skill it contains.
+fn read_skill(dir: &Path, default: &Path) -> Option<Skill> {
+    use std::io::Read;
+    let file = dir.join("SKILL.md");
+    let md = std::fs::metadata(&file).ok()?;
+    if !md.is_file() {
+        return None;
+    }
+    let mut prefix = Vec::new();
+    std::fs::File::open(&file).ok()?.take(16 * 1024).read_to_end(&mut prefix).ok()?;
+    let text = String::from_utf8_lossy(&prefix);
+    let mut lines = text.strip_prefix('\u{feff}').unwrap_or(&text).lines();
+    if lines.next()?.trim() != "---" {
+        return None;
+    }
+    let mut named = false;
+    loop {
+        let line = lines.next()?;
+        if line.trim() == "---" {
+            break;
+        }
+        if let Some((_, name)) = line.split_once(':').filter(|(key, value)| key.trim_end() == "name" && value.starts_with(char::is_whitespace)) {
+            let name = name.split_once(" #").map_or(name, |(value, _)| value);
+            named = matches!(name.trim(), "poo" | "'poo'" | "\"poo\"");
+        }
+    }
+    if !named {
+        return None;
+    }
+    // poo only ever writes skills/poo. A copied stub in another folder belongs to
+    // whoever placed it there, even when it still carries our marker.
+    let marker = lines.find(|line| !line.trim().is_empty()).unwrap_or_default();
+    let version = marker.strip_prefix(SKILL_MARKER).and_then(|v| v.strip_suffix(" -->"))
+        .filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()));
+    let external = dir != default || dir.is_symlink() || file.is_symlink() || md.nlink() != 1 || version.is_none();
+    let current = external || version.is_some_and(|v| v == INTEGRATION_VERSION.to_string());
+    Some(Skill { file, external, current })
+}
+
+fn find_skill(default: &Path) -> Option<Skill> {
+    read_skill(default, default).or_else(|| {
+        let mut dirs: Vec<_> = std::fs::read_dir(default.parent()?).ok()?.flatten()
+            .map(|entry| entry.path()).collect();
+        dirs.sort();
+        dirs.iter().filter(|dir| *dir != default).find_map(|dir| read_skill(dir, default))
+    })
+}
+
+pub fn external_note(file: &str) -> String {
+    format!("skill at {} managed elsewhere; update it with your skill manager or dotfiles", file)
+}
+
 pub fn status() -> Vec<Target> {
     specs()
         .into_iter()
         .map(|s| {
-            let skill_file = s.skill_dir.as_ref().map(|d| d.join("SKILL.md"));
-            let text = skill_file.as_ref().and_then(|f| std::fs::read_to_string(f).ok());
+            let skill = s.skill_dir.as_deref().and_then(find_skill);
             Target {
                 id: s.id,
                 name: s.name,
                 detected: s.dir.is_dir() || s.also.iter().any(|d| d.exists()) || (!s.bin.is_empty() && which(s.bin).is_some()),
-                skill_path: skill_file.as_ref().map(|f| tilde(f)),
-                skill_installed: text.is_some(),
-                skill_current: text
-                    .map(|t| t.contains(&format!("POO_INTEGRATION_VERSION={}", INTEGRATION_VERSION)))
-                    .unwrap_or(false),
+                skill_path: skill.as_ref().map(|k| tilde(&k.file))
+                    .or_else(|| s.skill_dir.as_ref().map(|d| tilde(&d.join("SKILL.md")))),
+                skill_installed: skill.is_some(),
+                skill_current: skill.as_ref().is_some_and(|k| k.current),
+                skill_external: skill.as_ref().is_some_and(|k| k.external),
                 mcp_config: mcp_path(&s),
                 mcp_registered: mcp_registered(&s),
             }
@@ -171,43 +228,158 @@ pub fn status() -> Vec<Target> {
         .collect()
 }
 
-/// Atomic write that refuses hard-linked files and keeps permissions.
-fn write_atomic(path: &Path, content: &str) -> Result<()> {
-    if let Ok(md) = std::fs::metadata(path) {
-        #[cfg(unix)]
-        use std::os::unix::fs::MetadataExt;
-        #[cfg(windows)]
-        use crate::windows::MetadataExt;
-        if md.nlink() > 1 {
-            anyhow::bail!("{} is hard-linked; not touching it", path.display());
-        }
-        if std::fs::read_to_string(path).ok().as_deref() == Some(content) {
-            return Ok(());
-        }
+/// Only a missing config can be created from scratch. A broken link, a read
+/// error or invalid UTF-8 must never turn into permission to replace a file.
+pub(crate) fn read_config(path: &Path) -> Result<String> {
+    match std::fs::metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !path.is_symlink() => return Ok(String::new()),
+        Err(e) => return Err(e).with_context(|| format!("could not read {}", path.display())),
+        Ok(md) if !md.is_file() => anyhow::bail!("{} is not a regular file", path.display()),
+        Ok(_) => {}
     }
-    let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    std::fs::create_dir_all(real.parent().unwrap())?;
-    let tmp = real.with_file_name(format!(".poo-config-{}.tmp", std::process::id()));
-    let res = std::fs::write(&tmp, content).and_then(|_| {
-        if let Ok(md) = std::fs::metadata(&real) {
-            let _ = std::fs::set_permissions(&tmp, md.permissions());
-        }
-        std::fs::rename(&tmp, &real)
-    });
-    // A full disk must not leave a stray file in the tool's config folder.
-    if res.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    Ok(res?)
+    std::fs::read_to_string(path).with_context(|| format!("could not read {}", path.display()))
 }
 
-fn merge_json(path: &Path, f: impl FnOnce(&mut serde_json::Value)) -> Result<()> {
-    let mut v: serde_json::Value = match std::fs::read_to_string(path) {
-        Ok(t) if !t.trim().is_empty() => serde_json::from_str(&t).with_context(|| format!("{} is not valid JSON", path.display()))?,
-        _ => serde_json::json!({}),
-    };
-    f(&mut v);
+pub(crate) fn write_atomic(path: &Path, content: &str) -> Result<()> {
+    write_configs(&[(path, content)])
+}
+
+/// Stage both Codex files before replacing either. A locked config can still
+/// reject the second rename, so keep the previous hooks file until both succeed.
+pub(crate) fn write_configs(files: &[(&Path, &str)]) -> Result<()> {
+    use std::io::Write;
+    struct Staged<'a> {
+        tmp: PathBuf,
+        real: PathBuf,
+        content: &'a str,
+        existed: bool,
+        backup: Option<PathBuf>,
+    }
+    let mut staged = Vec::new();
+    let mut committed = 0;
+    let mut res = (|| {
+        for &(path, content) in files {
+            let (real, permissions) = match std::fs::metadata(path) {
+                Ok(md) => {
+                    if md.nlink() > 1 {
+                        anyhow::bail!("{} is hard-linked; not touching it", path.display());
+                    }
+                    if read_config(path)? == content {
+                        continue;
+                    }
+                    (std::fs::canonicalize(path)?, Some(md.permissions()))
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound && !path.is_symlink() => (path.to_path_buf(), None),
+                Err(e) => return Err(e.into()),
+            };
+            std::fs::create_dir_all(real.parent().unwrap())?;
+            let mut tmp = real.file_name().unwrap_or_default().to_os_string();
+            tmp.push(format!(".poo-{}.tmp", std::process::id()));
+            let tmp = real.with_file_name(tmp);
+            // Config files can hold tokens. Start private and never follow a pre-existing link.
+            let mut options = std::fs::OpenOptions::new();
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            let mut file = options.write(true).create_new(true).open(&tmp)?;
+            staged.push(Staged { tmp, real, content, existed: permissions.is_some(), backup: None });
+            file.write_all(content.as_bytes())?;
+            if let Some(permissions) = permissions {
+                file.set_permissions(permissions)?;
+            }
+        }
+        let count = staged.len();
+        for item in &mut staged {
+            if item.existed && committed + 1 < count {
+                // A same-directory link preserves permissions and metadata
+                // without needing space for another copy of a large file.
+                let backup = item.tmp.with_extension("bak");
+                std::fs::hard_link(&item.real, &backup)?;
+                item.backup = Some(backup);
+            }
+            std::fs::rename(&item.tmp, &item.real)?;
+            committed += 1;
+        }
+        Ok(())
+    })();
+    for (i, item) in staged.into_iter().enumerate().rev() {
+        if i >= committed {
+            let _ = std::fs::remove_file(&item.tmp);
+        }
+        if i < committed && res.is_err() {
+            // Never undo someone else's edit made during the install.
+            let restored = if read_config(&item.real).as_deref().ok() != Some(item.content) {
+                false
+            } else if let Some(backup) = &item.backup {
+                std::fs::rename(backup, &item.real).is_ok()
+            } else {
+                std::fs::remove_file(&item.real).is_ok()
+            };
+            if !restored {
+                let saved = item.backup.map(|p| format!(". Original saved at {}", p.display())).unwrap_or_default();
+                res = res.with_context(|| format!("install failed and could not restore {}{}", item.real.display(), saved));
+            }
+        } else if let Some(backup) = item.backup {
+            let _ = std::fs::remove_file(backup);
+        }
+    }
+    res
+}
+
+pub(crate) fn read_json(path: &Path) -> Result<serde_json::Value> {
+    let text = read_config(path)?;
+    if text.trim().is_empty() {
+        return Ok(serde_json::json!({}));
+    }
+    let v: serde_json::Value = serde_json::from_str(&text).with_context(|| format!("{} is not valid JSON", path.display()))?;
+    if !v.is_object() {
+        anyhow::bail!("{} is not a JSON object", path.display());
+    }
+    Ok(v)
+}
+
+fn set_json_server(path: &Path, key: &str, server: Option<serde_json::Value>) -> Result<()> {
+    let mut v = read_json(path)?;
+    if v.get(key).is_some_and(|s| !s.is_object()) {
+        anyhow::bail!("{} in {} is not a JSON object", key, path.display());
+    }
+    if let Some(server) = server {
+        v[key]["poo"] = server;
+    } else if v.get_mut(key).and_then(|s| s.as_object_mut()).and_then(|m| m.remove("poo")).is_none() {
+        return Ok(());
+    }
     write_atomic(path, &(serde_json::to_string_pretty(&v)? + "\n"))
+}
+
+/// An explicit reinstall can migrate a versioned Homebrew path we wrote. Preserve
+/// the rest of the file verbatim, including manual or differently named registrations.
+fn install_codex(path: &Path, bin: &str) -> Result<()> {
+    let text = read_config(path)?;
+    let config = text.parse::<toml::Table>().with_context(|| format!("{} is not valid TOML", path.display()))?;
+    let block = |exe: &str| format!(
+        "# managed by poo (POO_INTEGRATION_VERSION={INTEGRATION_VERSION})\n[mcp_servers.poo]\ncommand = {exe:?}\nargs = [\"mcp\"]\n"
+    );
+    fn server(t: &toml::Table) -> Option<&toml::Value> {
+        t.get("mcp_servers")?.get("poo")
+    }
+    let new = if let Some(existing) = server(&config) {
+        let Some(old) = existing.get("command").and_then(|v| v.as_str()) else { return Ok(()) };
+        if crate::util::brew_link(Path::new(old)).as_deref() != Some(Path::new(bin)) || !Path::new(bin).is_symlink() {
+            return Ok(());
+        }
+        let previous = block(old);
+        if text.matches(&previous).count() != 1 {
+            return Ok(());
+        }
+        text.replacen(&previous, &block(bin), 1)
+    } else {
+        let separator = if text.is_empty() || text.ends_with('\n') { "\n" } else { "\n\n" };
+        format!("{}{}{}", text, separator, block(bin))
+    };
+    let parsed = new.parse::<toml::Table>()?;
+    if server(&parsed).and_then(|s| s.get("command")?.as_str()) != Some(bin) {
+        anyhow::bail!("could not verify the poo MCP entry in {}", path.display());
+    }
+    write_atomic(path, &new)
 }
 
 pub fn install(id: &str, skill: bool, mcp: bool) -> Result<Vec<String>> {
@@ -217,11 +389,21 @@ pub fn install(id: &str, skill: bool, mcp: bool) -> Result<Vec<String>> {
     let id = canonical_id(id);
     let spec = specs().into_iter().find(|s| s.id == id).with_context(|| format!("unknown agent `{}`", id))?;
     let mut done = vec![];
-    let bin = poo_bin();
+    let bin = crate::util::poo_command();
     if skill {
         if let Some(dir) = &spec.skill_dir {
-            write_atomic(&dir.join("SKILL.md"), &skill_stub())?;
-            done.push(format!("skill → {}", tilde(&dir.join("SKILL.md"))));
+            match find_skill(dir) {
+                Some(k) if k.external => done.push(external_note(&tilde(&k.file))),
+                found => {
+                    let file = dir.join("SKILL.md");
+                    // A broken link, unreadable file or unrelated skill isn't a free slot.
+                    if found.is_none() && (dir.is_symlink() || file.is_symlink() || file.try_exists()?) {
+                        anyhow::bail!("{} is already in use, left it alone", tilde(&file));
+                    }
+                    write_atomic(&file, &skill_stub())?;
+                    done.push(format!("skill → {}", tilde(&file)));
+                }
+            }
         }
     }
     if mcp {
@@ -242,30 +424,15 @@ pub fn install(id: &str, skill: bool, mcp: bool) -> Result<Vec<String>> {
                 }
             }
             McpKind::CodexToml(p) => {
-                let text = std::fs::read_to_string(p).unwrap_or_default();
-                if !text.contains("[mcp_servers.poo]") {
-                    let add = format!(
-                        "{}\n# managed by poo (POO_INTEGRATION_VERSION={})\n[mcp_servers.poo]\ncommand = {:?}\nargs = [\"mcp\"]\n",
-                        if text.is_empty() || text.ends_with('\n') { "" } else { "\n" },
-                        INTEGRATION_VERSION,
-                        bin
-                    );
-                    write_atomic(p, &(text + &add))?;
-                }
+                install_codex(p, &bin)?;
                 done.push(format!("mcp → {}", tilde(p)));
             }
             McpKind::JsonServers(p) => {
-                let b = bin.clone();
-                merge_json(p, |v| {
-                    v["mcpServers"]["poo"] = serde_json::json!({"command": b, "args": ["mcp"]});
-                })?;
+                set_json_server(p, "mcpServers", Some(serde_json::json!({"command": bin, "args": ["mcp"]})))?;
                 done.push(format!("mcp → {}", tilde(p)));
             }
             McpKind::OpenCode(p) => {
-                let b = bin.clone();
-                merge_json(p, |v| {
-                    v["mcp"]["poo"] = serde_json::json!({"type": "local", "command": [b, "mcp"], "enabled": true});
-                })?;
+                set_json_server(p, "mcp", Some(serde_json::json!({"type": "local", "command": [bin, "mcp"], "enabled": true})))?;
                 done.push(format!("mcp → {}", tilde(p)));
             }
             McpKind::None => {}
@@ -281,12 +448,15 @@ pub fn uninstall(id: &str) -> Result<Vec<String>> {
     let id = canonical_id(id);
     let spec = specs().into_iter().find(|s| s.id == id).with_context(|| format!("unknown agent `{}`", id))?;
     let mut done = vec![];
-    if let Some(dir) = &spec.skill_dir {
-        let f = dir.join("SKILL.md");
-        if std::fs::read_to_string(&f).map(|t| t.contains("managed by poo")).unwrap_or(false) {
-            std::fs::remove_file(&f)?;
-            let _ = std::fs::remove_dir(dir);
-            done.push(format!("removed {}", tilde(&f)));
+    if let Some(k) = spec.skill_dir.as_deref().and_then(find_skill) {
+        if k.external {
+            done.push(external_note(&tilde(&k.file)));
+        } else {
+            std::fs::remove_file(&k.file)?;
+            if let Some(dir) = k.file.parent() {
+                let _ = std::fs::remove_dir(dir);
+            }
+            done.push(format!("removed {}", tilde(&k.file)));
         }
     }
     match &spec.mcp {
@@ -294,20 +464,9 @@ pub fn uninstall(id: &str) -> Result<Vec<String>> {
             let _ = tool_command("claude").map(|mut c| c.args(["mcp", "remove", "--scope", "user", "poo"]).output());
             done.push("claude mcp remove poo".into());
         }
-        McpKind::JsonServers(p) if p.exists() => {
-            merge_json(p, |v| {
-                if let Some(m) = v.get_mut("mcpServers").and_then(|m| m.as_object_mut()) {
-                    m.remove("poo");
-                }
-            })?;
-            done.push(format!("removed poo from {}", tilde(p)));
-        }
-        McpKind::OpenCode(p) if p.exists() => {
-            merge_json(p, |v| {
-                if let Some(m) = v.get_mut("mcp").and_then(|m| m.as_object_mut()) {
-                    m.remove("poo");
-                }
-            })?;
+        McpKind::JsonServers(p) | McpKind::OpenCode(p) if p.try_exists()? || p.is_symlink() => {
+            let key = if matches!(spec.mcp, McpKind::OpenCode(_)) { "mcp" } else { "mcpServers" };
+            set_json_server(p, key, None)?;
             done.push(format!("removed poo from {}", tilde(p)));
         }
         McpKind::CodexToml(p) => {
