@@ -159,3 +159,96 @@ fn github_slugs() {
         assert_eq!(git::github_slug(&s.repo).as_deref(), want, "{}", url);
     }
 }
+
+#[test]
+fn squash_on_the_parents_default_branch() {
+    let s = Sandbox::new("parent");
+    s.branch("feat");
+    commit(&s.repo, "b", "one", "one");
+    commit(&s.repo, "b", "two", "two");
+    s.main();
+    git(&s.repo, &["merge", "-q", "--squash", "feat"]);
+    git(&s.repo, &["commit", "-q", "-m", "squash"]);
+    git(&s.repo, &["remote", "add", "project", "git@github.com:Org/app.git"]);
+    git(&s.repo, &["remote", "add", "upstream", "https://github.com/other/app"]);
+    git(&s.repo, &["update-ref", "refs/remotes/project/stable", "HEAD"]);
+    assert_eq!(s.landed("feat"), None);
+    let targets = git::parent_targets(&s.repo, "org/app", "stable");
+    assert_eq!(targets, ["refs/remotes/project/stable"]);
+    assert_eq!(git::landed_on(&s.repo, "feat", &targets, None), Some(Landed::Tree));
+}
+
+#[test]
+fn a_tag_named_like_the_main_branch_is_never_a_landing_target() {
+    let s = Sandbox::new("shadowed");
+    s.branch("feat");
+    commit(&s.repo, "local", "work", "work");
+    git(&s.repo, &["tag", "main"]);
+    git(&s.repo, &["tag", "origin/main"]);
+    assert!(!git::is_merged(&s.repo, "HEAD", "origin/main"));
+
+    git(&s.repo, &["remote", "add", "project", "git@github.com:Org/app.git"]);
+    git(&s.repo, &["tag", "refs/remotes/project/stable"]);
+    git(&s.repo, &["tag", "refs/heads/stable"]);
+    assert!(git::parent_targets(&s.repo, "org/app", "stable").is_empty());
+    assert!(git::default_targets(&s.repo, "stable").is_empty());
+}
+
+#[test]
+fn a_checkout_on_main_cannot_prove_its_own_work_landed() {
+    let s = Sandbox::new("local-main");
+    commit(&s.repo, "work", "unpublished", "local");
+    let head = git(&s.repo, &["rev-parse", "HEAD"]);
+    let targets = git::default_targets(&s.repo, "origin/main");
+    assert_eq!(git::landed_on(&s.repo, &head, &targets, Some("main")), None);
+    assert!(!git::is_merged(&s.repo, "HEAD", "origin/main"));
+    s.push_main();
+    assert_eq!(s.landed("main"), Some(Landed::Ancestor));
+}
+
+#[test]
+fn matching_patches_must_preserve_whitespace() {
+    let s = Sandbox::new("significant-space");
+    s.branch("feat");
+    commit(&s.repo, "a.txt", "print(\"my code\")\n", "feature");
+    s.main();
+    commit(&s.repo, "a.txt", "print(\"mycode\")\n", "different string");
+    s.push_main();
+    assert_eq!(s.landed("feat"), None);
+}
+
+#[test]
+fn novel_edits_in_a_merge_are_not_in_git_cherry() {
+    let s = Sandbox::new("merge-edit");
+    s.branch("feat");
+    commit(&s.repo, "a.txt", "added\n", "feature");
+    s.branch("side");
+    commit(&s.repo, "side", "side", "side");
+    s.main();
+    commit(&s.repo, "a.txt", "added\n", "copy of feature");
+    commit(&s.repo, "side", "side", "copy of side");
+    s.push_main();
+    git(&s.repo, &["checkout", "-q", "feat"]);
+    git(&s.repo, &["merge", "--no-ff", "--no-commit", "side"]);
+    commit(&s.repo, "new", "work in the merge commit", "merge");
+    assert_eq!(s.landed("feat"), None);
+}
+
+#[test]
+fn checking_a_partial_clone_never_downloads_missing_objects() {
+    let s = Sandbox::new("partial");
+    s.branch("feat");
+    commit(&s.repo, "a.txt", "feature\n", "feature");
+    s.main();
+    commit(&s.repo, "a.txt", "other change\n", "main");
+    // Both sides changed the same file. A regular merge-tree downloads the
+    // blobs from the promisor remote (here, another throwaway folder).
+    git(&s.repo, &["config", "uploadpack.allowFilter", "true"]);
+    git(&s.root, &["clone", "-q", "--no-local", "--filter=blob:none", "--no-checkout", "repo", "partial"]);
+    let partial = s.root.join("partial");
+    let missing = || git(&partial, &["rev-list", "--objects", "--all", "--missing=print"]).lines().filter(|l| l.starts_with('?')).count();
+    let before = missing();
+    assert!(before > 0);
+    assert!(!git::is_merged(&partial, "refs/remotes/origin/feat", "origin/main"));
+    assert_eq!(missing(), before, "a local landing check fetched objects");
+}

@@ -55,6 +55,40 @@ pub struct FoundProject {
     pub last_activity: Option<i64>,
     pub agent: Option<String>,
     pub worktrees: Vec<git::WorktreeInfo>,
+    #[serde(default)]
+    pub git_dir: Option<PathBuf>,
+    #[serde(default)]
+    pub locked: bool,
+}
+
+impl FoundProject {
+    /// Linked checkouts keep their branch, lock and activity in a different
+    /// folder, often outside all watched roots. Ask Git for the actual HEAD
+    /// (the file itself can be a placeholder in a reftable repository).
+    fn read_gitfile(&mut self) {
+        self.repo = None;
+        self.branch = None;
+        self.head = None;
+        self.locked = false;
+        self.git_dir = git::git_dir(&self.path);
+        let Some(gd) = self.git_dir.as_deref().filter(|d| d.is_dir()) else {
+            self.kind = "orphan".into();
+            return;
+        };
+        if gd.components().any(|c| c.as_os_str() == "modules") && !gd.join("commondir").is_file() {
+            self.kind = "submodule".into();
+        } else {
+            self.kind = "worktree".into();
+            self.repo = std::fs::read_to_string(gd.join("commondir")).ok()
+                .and_then(|c| git::resolve_common_dir(gd, &c))
+                .and_then(|common| git::repo_for_common(&common));
+            self.locked = gd.join("locked").try_exists().unwrap_or(true);
+        }
+        if let Some((head, branch)) = git::checkout_head(&self.path) {
+            self.head = Some(head);
+            self.branch = branch;
+        }
+    }
 }
 
 struct ProjCtx {
@@ -102,6 +136,8 @@ impl<'a> Walker<'a> {
             last_activity: git::last_activity(dir),
             agent: git::agent_for_path(dir, &self.homes),
             worktrees: vec![],
+            git_dir: None,
+            locked: false,
         };
         if dotgit.is_dir {
             proj.worktrees = git::worktrees(dir);
@@ -114,29 +150,7 @@ impl<'a> Walker<'a> {
                 known.insert(w.path.clone());
             }
         } else {
-            match git::git_dir(dir) {
-                Some(gd) if gd.exists() => {
-                    if gd.to_string_lossy().contains("/modules/") {
-                        proj.kind = "submodule".into();
-                    } else {
-                        proj.kind = "worktree".into();
-                        let common = std::fs::read_to_string(gd.join("commondir"))
-                            .ok()
-                            .and_then(|c| git::resolve_common_dir(&gd, &c));
-                        proj.repo = common
-                            .and_then(|c| c.parent().map(|p| p.to_path_buf()));
-                    }
-                    if let Ok(head) = std::fs::read_to_string(gd.join("HEAD")) {
-                        let head = head.trim();
-                        if let Some(b) = head.strip_prefix("ref: refs/heads/") {
-                            proj.branch = Some(b.to_string());
-                        } else {
-                            proj.head = Some(head.to_string());
-                        }
-                    }
-                }
-                _ => proj.kind = "orphan".into(),
-            }
+            proj.read_gitfile();
         }
         let ignored = if self.ignored_rule.is_some() && proj.kind != "orphan" {
             git::ignored_dirs(dir).into_iter().collect()
@@ -188,6 +202,8 @@ impl<'a> Walker<'a> {
                     last_activity: entries.iter().map(|e| e.mtime).max(),
                     agent: None,
                     worktrees: vec![],
+                    git_dir: None,
+                    locked: false,
                 });
                 proj = Some(Arc::new(ProjCtx { path: dir.to_path_buf(), ignored: HashSet::new() }));
             }
@@ -974,11 +990,6 @@ fn worktree_items(rule: &Rule, cat: &Catalog, projects: &[FoundProject], raws: &
 }
 
 fn worktree_items_with(rule: &Rule, cat: &Catalog, projects: &[FoundProject], raws: &[Raw], ctx: &SizeCtx, cfg: &Config, prs: &providers::prs::PrCache) -> Vec<Raw> {
-    let repos: HashMap<PathBuf, &FoundProject> = projects
-        .iter()
-        .filter(|p| p.kind == "repo")
-        .map(|p| (p.path.clone(), p))
-        .collect();
     let defaults: RepoDefaults = Mutex::new(HashMap::new());
     let real: Vec<&Raw> = raws.iter().filter(|r| !r.is_virtual).collect();
     let real_index = PathIndex::new(real.iter().map(|r| r.path.as_path()));
@@ -1031,17 +1042,17 @@ fn worktree_items_with(rule: &Rule, cat: &Catalog, projects: &[FoundProject], ra
                 raw.reasons.push("its repository is gone (broken .git link); check for work before deleting".into());
                 return Some(raw);
             }
-            let wt_info = p.repo.as_ref().and_then(|r| repos.get(r)).and_then(|repo| {
-                repo.worktrees.iter().find(|w| w.path == p.path).cloned()
-            });
             if p.repo.is_none() {
                 raw.tier = Some(Tier::Review);
                 raw.reasons.push("could not find its repository".into());
                 return Some(raw);
             }
-            let WorktreeGit { default, landed, config_files, data, dirty, reachable, nested } = git.unwrap_or_default();
+            let WorktreeGit { default, destination, landed, config_files, data, dirty, reachable, nested } = git.unwrap_or_default();
             let merged = landed.as_ref().map_or(false, |l| l.complete());
             raw.meta.insert("merged".into(), Value::Bool(merged));
+            if let Some(head) = &p.head {
+                raw.meta.insert("checkout_head".into(), Value::String(head.clone()));
+            }
             if let Some(l) = &landed {
                 raw.meta.insert("landed_by".into(), Value::String(l.tag().into()));
                 if let git::Landed::Pr { number, .. } = l {
@@ -1051,7 +1062,7 @@ fn worktree_items_with(rule: &Rule, cat: &Catalog, projects: &[FoundProject], ra
             if let Some(d) = &default {
                 raw.meta.insert("default_branch".into(), Value::String(d.trim_start_matches("origin/").to_string()));
             }
-            if wt_info.as_ref().map_or(false, |w| w.locked) {
+            if p.locked {
                 raw.tier = Some(Tier::Protected);
                 raw.reasons.push("worktree is locked".into());
                 raw.risks.push(Risk::new("locked", RiskLevel::Danger, "git worktree is locked. Removing it also removes the lock"));
@@ -1108,12 +1119,16 @@ fn worktree_items_with(rule: &Rule, cat: &Catalog, projects: &[FoundProject], ra
                 }
                 None => {}
             }
-            let default_name = default.clone().unwrap_or_default().trim_start_matches("origin/").to_string();
+            let default_name = default.as_deref().unwrap_or_default().trim_start_matches("origin/");
+            let target = destination.as_deref().unwrap_or(default_name);
+            if let Some(target) = &destination {
+                raw.meta.insert("landed_in".into(), Value::String(target.clone()));
+            }
             if merged {
-                raw.reasons.push(landed.as_ref().map(|l| l.describe(&default_name)).unwrap_or_default());
+                raw.reasons.push(landed.as_ref().map(|l| l.describe(target)).unwrap_or_default());
             } else if p.branch.is_some() {
                 if let Some(l) = &landed {
-                    raw.reasons.push(l.describe(&default_name));
+                    raw.reasons.push(l.describe(target));
                 }
                 raw.reasons.push("its branch stays after removal, so no commits are lost".into());
                 raw.risks.push(Risk::new("unmerged", RiskLevel::Standard, "branch not merged yet; it is kept"));
@@ -1133,6 +1148,7 @@ fn worktree_items_with(rule: &Rule, cat: &Catalog, projects: &[FoundProject], ra
 #[derive(Default)]
 struct WorktreeGit {
     default: Option<String>,
+    destination: Option<String>,
     landed: Option<git::Landed>,
     config_files: Option<usize>,
     /// Ignored data no rule explains (None: git could not list what it ignores).
@@ -1156,17 +1172,12 @@ fn worktree_git(p: &FoundProject, explainer: &crate::ignored::Explainer, default
     let cell = defaults.lock().unwrap().entry(repo.clone()).or_default().clone();
     let resolved = cell.get_or_init(|| git::default_branch(&repo).map(|d| (d.clone(), git::default_targets(&repo, &d))));
     let default = resolved.as_ref().map(|(d, _)| d.clone());
-    let head_ref = p.branch.clone().or_else(|| p.head.clone()).unwrap_or_else(|| "HEAD".into());
-    let mut landed = resolved.as_ref().and_then(|(_, targets)| git::landed_on(&repo, &head_ref, targets, p.branch.as_deref()));
-    // Squash merges of a branch that moved on after merging only show up in the PR.
-    if !landed.as_ref().map_or(false, |l| l.complete()) {
-        if let Some(b) = &p.branch {
-            if let Some((number, merged_head)) = prs.merged(&repo, b) {
-                let extra = git::commits_after(&repo, &merged_head, &head_ref);
-                landed = Some(git::Landed::Pr { number, extra });
-            }
-        }
-    }
+    // Never use the main checkout's HEAD if we could not read this one's.
+    let head_ref = p.head.as_deref().filter(|h| git::valid_oid(h));
+    let targets = resolved.as_ref().map(|(_, targets)| targets.as_slice()).unwrap_or_default();
+    let (landed, destination) = head_ref
+        .map(|head| prs.landed(&repo, head, default.as_deref(), targets, p.branch.as_deref()))
+        .unwrap_or_default();
     let merged = landed.as_ref().map_or(false, |l| l.complete());
     let b = &cfg.backup;
     // Same count the clean makes. Only walked when backup.ignored_data needs the size;
@@ -1178,8 +1189,8 @@ fn worktree_git(p: &FoundProject, explainer: &crate::ignored::Explainer, default
     let dirty = git::dirty_state(&p.path, artifacts);
     let nested = Some(git::nested_checkouts(&p.path, artifacts));
     // Only asked when it decides something: not merged and not on a branch.
-    let reachable = !merged && p.branch.is_none() && git::reachable(&repo, &head_ref);
-    Some(WorktreeGit { default, landed, config_files, data, dirty, reachable, nested })
+    let reachable = !merged && p.branch.is_none() && head_ref.is_some_and(|head| git::reachable(&repo, &head));
+    Some(WorktreeGit { default, destination, landed, config_files, data, dirty, reachable, nested })
 }
 
 /// What poo knows about the checkout an item belongs to.
@@ -1805,14 +1816,14 @@ fn build_report(
         .iter()
         .filter(|r| r.action == Some(ActionKind::WorktreeRemove) && r.meta.contains_key("landed_by"))
         .map(|r| {
-            let branch = r.meta.get("default_branch").and_then(|v| v.as_str()).unwrap_or("main");
+            let branch = r.meta.get("landed_in").or_else(|| r.meta.get("default_branch")).and_then(|v| v.as_str()).unwrap_or("main");
             let dirty = r.meta.get("dirty").and_then(|v| v.as_bool()).unwrap_or(true);
             let merged = r.meta.get("merged").and_then(|v| v.as_bool()) == Some(true);
             let pr = r.meta.get("pr").and_then(|v| v.as_u64());
             let what = match (r.meta.get("landed_by").and_then(|v| v.as_str()), pr) {
                 (Some("gone"), _) => "this worktree's remote branch was deleted, usually after a merge".to_string(),
                 (_, Some(n)) if merged => format!("this worktree's pull request #{} merged into {}", n, branch),
-                (_, Some(n)) => format!("this worktree's pull request #{} merged; local commits after it never landed", n),
+                (_, Some(n)) => format!("this worktree's pull request #{} merged; local commits may differ from what merged", n),
                 _ => format!("this worktree's work already landed in {}", branch),
             };
             (r.path.clone(), (what, dirty || !merged))

@@ -56,6 +56,10 @@ pub fn command(dir: &Path) -> std::process::Command {
             c.env_remove(&key);
         }
     }
+    // Even merge-tree and cat-file can fetch missing objects in a partial
+    // clone. Poo's Git commands are local. Deny transports too for older
+    // versions of Git that don't support GIT_NO_LAZY_FETCH.
+    c.env("GIT_NO_LAZY_FETCH", "1").env("GIT_ALLOW_PROTOCOL", "");
     c.args(["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"]).arg("-C").arg(dir);
     c
 }
@@ -289,6 +293,27 @@ fn sequence_name(gd: &Path) -> Option<&'static str> {
 /// Resolve a commondir file's path relative to its Git directory.
 pub fn resolve_common_dir(git_dir: &Path, text: &str) -> Option<PathBuf> {
     std::fs::canonicalize(git_dir.join(text.trim())).ok()
+}
+
+/// Where to run Git for a linked checkout's canonical common directory.
+/// A bare store or separate Git directory can sit inside an unrelated repo.
+/// Refuse to use that enclosing repo if Git walks up from a broken store.
+pub(crate) fn repo_for_common(common: &Path) -> Option<PathBuf> {
+    // The usual main checkout has its own index. Avoid spawning Git there
+    // once for every linked worktree during a scan.
+    if common.ends_with(".git") && common.join("index").is_file() && crate::hints::is_git_dir(common) {
+        return common.parent().map(Path::to_path_buf);
+    }
+    let out = git(common, &["rev-parse", "--absolute-git-dir", "--is-bare-repository"], 5)?;
+    let (dir, bare) = out.trim_end().rsplit_once('\n')?;
+    if std::fs::canonicalize(dir.trim_end_matches('\r')).ok()? != common {
+        return None;
+    }
+    match bare {
+        "false" if common.ends_with(".git") => common.parent().map(Path::to_path_buf),
+        "true" | "false" => Some(common.to_path_buf()),
+        _ => None,
+    }
 }
 
 /// Resolve linked worktrees to their shared object store.
@@ -753,15 +778,47 @@ fn local_only_commits(dir: &Path) -> Option<u64> {
     git(dir, &args, 20)?.trim().parse().ok()
 }
 
+pub fn current_branch(dir: &Path) -> Option<String> {
+    git(dir, &["symbolic-ref", "-q", "HEAD"], 5)?.trim().strip_prefix("refs/heads/").map(String::from)
+}
+
+/// Ask Git for the commit and full branch in one invocation. A detached HEAD
+/// prints "HEAD"; a failed or ambiguous lookup must never count as detached.
+pub(crate) fn checkout_head(checkout: &Path) -> Option<(String, Option<String>)> {
+    let md = std::fs::symlink_metadata(checkout.join(".git")).ok()?;
+    if !md.is_file() && !md.is_dir() {
+        return None;
+    }
+    let out = git_bytes(checkout, &["rev-parse", "--revs-only", "HEAD^{commit}", "--symbolic-full-name", "HEAD", "--"], 5)?;
+    let mut lines = std::str::from_utf8(&out).ok()?.lines();
+    let head = lines.next()?;
+    let branch = match lines.next()? {
+        "HEAD" => None,
+        name => Some(name.strip_prefix("refs/heads/")?.to_string()),
+    };
+    (valid_oid(head) && lines.next().is_none()).then(|| (head.to_string(), branch))
+}
+
+// Even rev-parse --verify refs/remotes/project/main can fall back to a tag
+// literally named "refs/remotes/project/main" when the remote wasn't fetched.
+pub(super) fn exact_ref(repo: &Path, name: &str) -> Option<String> {
+    let oid = git(repo, &["show-ref", "--verify", "--hash", name], 5)?.trim().to_owned();
+    valid_oid(&oid).then_some(oid)
+}
+
 pub fn default_branch(repo: &Path) -> Option<String> {
-    if let Some(out) = git(repo, &["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"], 5) {
-        let b = out.trim().to_string();
-        if !b.is_empty() {
-            return Some(b);
+    if let Some(out) = git(repo, &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"], 5) {
+        if let Some(b) = out.trim().strip_prefix("refs/remotes/origin/") {
+            return Some(format!("origin/{b}"));
         }
     }
+    // A bare clone usually has no remote-tracking HEAD. Its own HEAD
+    // names the default branch, independent of all its linked checkouts.
+    if crate::hints::is_git_dir(repo) && git(repo, &["rev-parse", "--is-bare-repository"], 5)?.trim() == "true" {
+        return current_branch(repo);
+    }
     for b in ["main", "master", "trunk", "develop"] {
-        if git(repo, &["rev-parse", "--verify", "--quiet", b], 5).is_some() {
+        if exact_ref(repo, &format!("refs/heads/{b}")).is_some() {
             return Some(b.to_string());
         }
     }
@@ -778,13 +835,20 @@ pub enum Landed {
     /// Every commit has an equivalent patch in the default branch (rebase merges).
     Patch,
     /// Its pull request merged. `extra` counts local commits made after the merged head;
-    /// None when that head is not in this clone, so poo cannot tell.
+    /// None if the head is missing here or this checkout predates it.
     Pr { number: u64, extra: Option<u64> },
     /// Its upstream branch was deleted (hosts do this on merge). A hint, not proof.
     Gone,
 }
 
 impl Landed {
+    pub fn pr(repo: &Path, head: &str, (number, merged_head): (u64, String)) -> Self {
+        // A checkout reset to an older commit also has zero commits ahead,
+        // but the PR may have dropped its changes before a squash merge.
+        let extra = commits_after(repo, &merged_head, head).filter(|&n| n > 0 || head.eq_ignore_ascii_case(&merged_head));
+        Self::Pr { number, extra }
+    }
+
     /// The work is in the default branch, so removing the checkout loses nothing.
     pub fn complete(&self) -> bool {
         match self {
@@ -833,23 +897,21 @@ fn succeeds(repo: &Path, args: &[&str]) -> bool {
 
 /// The default branch refs that exist: the remote one first, it is the freshest.
 pub fn default_targets(repo: &Path, default: &str) -> Vec<String> {
-    let local = default.trim_start_matches("origin/").to_string();
-    let mut v = vec![];
-    for t in [format!("origin/{}", local), default.to_string(), local] {
-        if !v.contains(&t) && git(repo, &["rev-parse", "--verify", "--quiet", &format!("{}^{{commit}}", t)], 5).is_some() {
-            v.push(t);
-        }
-    }
-    v
+    let local = default.strip_prefix("origin/").unwrap_or(default);
+    [format!("refs/remotes/origin/{local}"), format!("refs/heads/{local}")]
+        .into_iter()
+        .filter(|t| exact_ref(repo, t).is_some())
+        .collect()
 }
 
 /// Whether `head` is already contained in the default branch, locally or on the remote.
 pub fn is_merged(repo: &Path, head: &str, default: &str) -> bool {
-    landed(repo, head, default, None).map_or(false, |l| l.complete())
+    let branch = (head == "HEAD").then(|| current_branch(repo)).flatten();
+    landed(repo, head, default, branch.as_deref()).is_some_and(|l| l.complete())
 }
 
 /// Whether and how `head`'s work reached the default branch, from cheapest check to dearest.
-/// `branch` enables the upstream check; PR state is asked separately (see `merged_pr`).
+/// `branch` enables the upstream check; PR state is asked separately (see `merged_pulls`).
 pub fn landed(repo: &Path, head: &str, default: &str, branch: Option<&str>) -> Option<Landed> {
     landed_on(repo, head, &default_targets(repo, default), branch)
 }
@@ -857,10 +919,15 @@ pub fn landed(repo: &Path, head: &str, default: &str, branch: Option<&str>) -> O
 /// `landed` against default branch refs already resolved (`default_targets`), so a scan
 /// asks once per repository rather than once per worktree.
 pub fn landed_on(repo: &Path, head: &str, targets: &[String], branch: Option<&str>) -> Option<Landed> {
-    if targets.iter().any(|t| succeeds(repo, &["merge-base", "--is-ancestor", head, t])) {
+    // A linked worktree can itself be on main, ahead of origin/main.
+    // Comparing main to itself would declare every unpublished commit landed.
+    let mut others = targets.iter().filter(|t| {
+        t.strip_prefix("refs/heads/").is_none_or(|b| Some(b) != branch && b != head && t.as_str() != head)
+    });
+    let target = others.clone().next()?;
+    if others.any(|t| succeeds(repo, &["merge-base", "--is-ancestor", head, t])) {
         return Some(Landed::Ancestor);
     }
-    let target = targets.first()?;
     // Commits only on this branch. Huge counts mean an unrelated or very old base: skip
     // the content checks rather than make git chew on them.
     let ahead: u64 = git(repo, &["rev-list", "--count", &format!("{}..{}", target, head)], 10)?.trim().parse().ok()?;
@@ -874,8 +941,7 @@ pub fn landed_on(repo: &Path, head: &str, targets: &[String], branch: Option<&st
             return Some(Landed::Tree);
         }
         if let Some(out) = git(repo, &["cherry", target, head], 20) {
-            let lines: Vec<&str> = out.lines().filter(|l| !l.trim().is_empty()).collect();
-            if !lines.is_empty() && lines.iter().all(|l| l.starts_with('-')) {
+            if out.lines().count() as u64 == ahead && out.lines().all(|l| l.starts_with('-')) && exact_patches(repo, target, head, ahead) {
                 return Some(Landed::Patch);
             }
         }
@@ -886,30 +952,116 @@ pub fn landed_on(repo: &Path, head: &str, targets: &[String], branch: Option<&st
     (!upstream.is_empty() && state.contains("gone")).then_some(Landed::Gone)
 }
 
-/// A merged pull request for `branch`, through the GitHub CLI: (number, merged head sha).
-/// Outer None: gh could not answer (not installed, signed out, offline, not on GitHub).
-pub fn merged_pr(repo: &Path, branch: &str) -> Option<Option<(u64, String)>> {
-    let slug = github_slug(repo)?;
+/// `git cherry` ignores whitespace (even inside a string) and skips merges.
+/// Confirm positive matches against the paths, modes and full before/after
+/// object IDs of each change. Keep the search bounded and require every
+/// commit on our side, so a merge with additional edits cannot slip through.
+fn exact_patches(repo: &Path, target: &str, head: &str, ahead: u64) -> bool {
+    let args = [
+        "log", "--raw", "--no-abbrev", "--no-renames", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none",
+        "--no-show-signature", "--no-color", "--no-decorate", "--no-notes", "--no-merges", "--max-count=1000",
+        "--left-right", "--format=%x00%m", &format!("{}...{}", target, head), "--",
+    ];
+    let Some(out) = git_bytes(repo, &args, 20) else { return false };
+    // With no -z, Git quotes filenames and only the format emits NULs.
+    let commits = out.split(|b| *b == 0).skip(1);
+    let mut upstream: std::collections::HashSet<_> = commits.clone().filter_map(|c| c.strip_prefix(b"<")).collect();
+    let mut matched = 0;
+    for change in commits.filter_map(|c| c.strip_prefix(b">")) {
+        if !change.contains(&b':') || !upstream.remove(change) {
+            return false;
+        }
+        matched += 1;
+    }
+    matched == ahead
+}
+
+/// GitHub's REST filter accepts owner:branch, unlike gh pr list. Ask for the
+/// default branch specifically, then verify both repositories and refs in the
+/// answer. An old release PR or a different fork is not a reason to clean.
+pub(super) fn merged_pulls(origin: &str, target: &str, base: &str, branch: &str) -> Option<Vec<(u64, String)>> {
+    let owner = origin.split_once('/')?.0;
     let out = run_capture(
-        &["gh", "pr", "list", "-R", &slug, "--head", branch, "--state", "merged", "--limit", "1", "--json", "number,headRefOid"],
+        &["gh", "api", "--hostname", "github.com", "--paginate", "--method", "GET", &format!("repos/{target}/pulls"),
+          "-f", "state=closed", "-f", &format!("head={owner}:{branch}"), "-f", &format!("base={base}")],
         15,
     )?;
-    let v: serde_json::Value = serde_json::from_str(&out).ok()?;
-    let Some(pr) = v.as_array()?.first() else { return Some(None) };
-    Some(Some((pr.get("number")?.as_u64()?, pr.get("headRefOid")?.as_str()?.to_string())))
+    let mut pulls = Vec::new();
+    // Older versions of gh write one array per page.
+    for page in serde_json::Deserializer::from_str(&out).into_iter::<Vec<serde_json::Value>>() {
+        for pr in page.ok()? {
+            if !pr["merged_at"].is_string() || pr["base"]["ref"] != base || pr["head"]["ref"] != branch
+                || !pr["head"]["repo"]["full_name"].as_str().is_some_and(|s| s.eq_ignore_ascii_case(origin))
+                || !pr["base"]["repo"]["full_name"].as_str().is_some_and(|s| s.eq_ignore_ascii_case(target)) {
+                continue;
+            }
+            let sha = pr["head"]["sha"].as_str()?;
+            if valid_oid(sha) {
+                pulls.push((pr["number"].as_u64()?, sha.to_string()));
+            }
+        }
+    }
+    Some(pulls)
+}
+
+pub(crate) fn valid_oid(sha: &str) -> bool {
+    matches!(sha.len(), 40 | 64) && sha.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// `owner/name` of the origin remote when it is on github.com.
 pub fn github_slug(repo: &Path) -> Option<String> {
-    let url = git(repo, &["remote", "get-url", "origin"], 5)?;
+    remote_slug(repo, "origin")
+}
+
+fn remote_slug(repo: &Path, remote: &str) -> Option<String> {
+    let url = git(repo, &["remote", "get-url", "--", remote], 5)?;
     let url = url.trim().trim_end_matches('/').trim_end_matches(".git");
     let rest = url
         .strip_prefix("git@github.com:")
         .or_else(|| url.strip_prefix("https://github.com/"))
         .or_else(|| url.strip_prefix("ssh://git@github.com/"))?;
-    let mut parts = rest.split('/');
+    github_repo(rest)
+}
+
+fn github_repo(slug: &str) -> Option<String> {
+    let mut parts = slug.split('/');
     let (owner, name) = (parts.next()?, parts.next()?);
-    (!owner.is_empty() && !name.is_empty() && parts.next().is_none()).then(|| format!("{}/{}", owner, name))
+    let valid = |s: &str| !matches!(s, "" | "." | "..") && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b));
+    (valid(owner) && valid(name) && parts.next().is_none()).then(|| format!("{}/{}", owner, name))
+}
+
+/// Only remote-tracking refs from the actual parent can prove a fork's work landed.
+pub fn parent_targets(repo: &Path, parent: &str, default: &str) -> Vec<String> {
+    git(repo, &["remote"], 5).unwrap_or_default().lines()
+        .filter(|r| *r != "origin" && remote_slug(repo, r).is_some_and(|slug| slug.eq_ignore_ascii_case(parent)))
+        .map(|r| format!("refs/remotes/{}/{}", r, default))
+        .filter(|t| exact_ref(repo, t).is_some())
+        .collect()
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(super) struct GitHubRepo {
+    pub default: String,
+    pub parent: Option<(String, String)>,
+}
+
+pub(super) fn github_repo_info(slug: &str) -> Option<GitHubRepo> {
+    let out = run_capture(&["gh", "api", "--hostname", "github.com", &format!("repos/{}", slug)], 15)?;
+    let v: serde_json::Value = serde_json::from_str(&out).ok()?;
+    if !v["full_name"].as_str()?.eq_ignore_ascii_case(slug) {
+        return None;
+    }
+    let default = |repo: &serde_json::Value| {
+        let b = repo["default_branch"].as_str()?;
+        (!b.is_empty() && !b.contains("..") && !b.chars().any(|c| c.is_control() || c.is_whitespace())).then(|| b.to_owned())
+    };
+    let parent = if v["fork"].as_bool()? {
+        let p = &v["parent"];
+        Some((github_repo(p["full_name"].as_str()?)?, default(p)?))
+    } else {
+        None
+    };
+    Some(GitHubRepo { default: default(&v)?, parent })
 }
 
 /// Local commits made after `merged_head`; None when that commit is not in this clone.

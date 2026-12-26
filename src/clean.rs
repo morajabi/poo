@@ -1104,7 +1104,7 @@ fn remove_worktree_steps(item: &Item, cat: &Catalog, opts: &CleanOptions, notes:
     // had, so `poo backups recover` can put it back in one step.
     let at = now();
     let head = git_out(&item.path, &["rev-parse", "--verify", "-q", "HEAD"]).ok().filter(|h| !h.is_empty());
-    let branch = git_out(&item.path, &["symbolic-ref", "-q", "HEAD"]).ok().and_then(|r| r.strip_prefix("refs/heads/").map(String::from));
+    let branch = git::current_branch(wt);
     // What git ignores here, read once: the backup takes its small files and the data no
     // rule explains, step 4 its folders.
     let ignored = git::ignored_listing(wt);
