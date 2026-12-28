@@ -824,7 +824,8 @@ struct OnboardingView: View {
         await sync("guard", guardOn, add: ["schedule", "add", "guard", "--preset", "guard", "--when-free-below", "5G", "--target-free", "20G"])
         if notify != store.notifyCleans { await store.setNotifyCleans(notify) }
         if notify && (nightly || guardOn) && Onboarding.isBundled {
-            _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
+            // Not awaited: this returns only once the person answers macOS, and setup goes on without it.
+            Task { _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) }
         }
         await store.loadSchedules()
     }
