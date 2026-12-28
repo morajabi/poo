@@ -8,6 +8,7 @@ use crate::util::{bytes, now};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use std::ops::RangeInclusive;
 
 const DAY: i64 = 86400;
 /// Samples older than this are dropped.
@@ -92,11 +93,11 @@ pub fn compact(mut samples: Vec<Sample>, at: i64) -> Vec<Sample> {
     out
 }
 
-/// The sample closest to `at - ago`, if one is at least `min_age` old.
-fn baseline(samples: &[Sample], at: i64, ago: i64, min_age: i64) -> Option<&Sample> {
+/// The sample closest to `at - ago` whose age is in `ages`.
+fn baseline(samples: &[Sample], at: i64, ago: i64, ages: RangeInclusive<i64>) -> Option<&Sample> {
     samples
         .iter()
-        .filter(|s| at - s.at >= min_age)
+        .filter(|s| ages.contains(&(at - s.at)))
         .min_by_key(|s| ((at - s.at) - ago).abs())
 }
 
@@ -107,9 +108,11 @@ fn delta(now: u64, then: Option<u64>) -> Option<i64> {
 /// Growth since a point in the past, per bucket and group, plus anomalies and a forecast.
 pub fn compute(samples: &[Sample], current: &Sample, names: &BTreeMap<String, String>, since: i64) -> Value {
     let at = current.at;
-    let day = baseline(samples, at, DAY, DAY * 5 / 6);
-    let week = baseline(samples, at, 7 * DAY, 6 * DAY);
-    let base = baseline(samples, at, since, since * 5 / 6);
+    // After a pause in scanning the closest sample can be weeks old. That is not yesterday or
+    // last week, so those stay unknown. `base` can be any age: `from` says when it was.
+    let day = baseline(samples, at, DAY, DAY * 5 / 6..=DAY * 3 / 2);
+    let week = baseline(samples, at, 7 * DAY, 6 * DAY..=9 * DAY);
+    let base = baseline(samples, at, since, since * 5 / 6..=i64::MAX);
     let buckets: Vec<Value> = current
         .buckets
         .iter()
@@ -298,6 +301,27 @@ mod tests {
         assert_eq!(v["buckets"][0]["delta_24h"], json!(18 * gb as i64));
         assert_eq!(parse_since("7d"), Some(7 * DAY));
         assert_eq!(parse_since("x"), None);
+    }
+
+    #[test]
+    fn an_old_scan_is_not_yesterday() {
+        let t = 100 * DAY;
+        let gb = 1_000_000_000u64;
+        let grown = s(t, 800 * gb, 83 * gb);
+        let since = |ago: i64| compute(&[s(t - ago, 900 * gb, 8 * gb)], &grown, &BTreeMap::new(), 7 * DAY);
+        // The only earlier scan was 20 days ago: no daily or weekly number, but the growth since
+        // that scan stays, with its date.
+        let v = since(20 * DAY);
+        assert_eq!(v["anomalies"], json!([]));
+        assert_eq!((&v["buckets"][0]["delta_24h"], &v["buckets"][0]["delta_7d"]), (&Value::Null, &Value::Null));
+        assert_eq!((&v["from"], &v["buckets"][0]["delta"]), (&json!(t - 20 * DAY), &json!(75 * gb)));
+        // The edges of what counts as a day and as a week.
+        for (ago, day, week) in [(19 * 3600, false, false), (20 * 3600, true, false), (36 * 3600, true, false), (37 * 3600, false, false), (6 * DAY, false, true), (9 * DAY, false, true), (10 * DAY, false, false)] {
+            let v = since(ago);
+            assert_eq!(!v["buckets"][0]["delta_24h"].is_null(), day, "{ago}");
+            assert_eq!(!v["anomalies"].as_array().unwrap().is_empty(), day, "{ago}");
+            assert_eq!(!v["buckets"][0]["delta_7d"].is_null(), week, "{ago}");
+        }
     }
 
     #[test]
