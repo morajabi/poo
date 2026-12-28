@@ -85,7 +85,7 @@ pub struct PlanResult {
 
 /// What the clean that follows a plan accepts: its mode, tier limit and the user's roots on
 /// external volumes. A plan keeps only items `clean` would admit with the same flags, so its
-/// total is what that clean frees.
+/// totals are what that clean reports: `bytes` in full, `frees` as the lower bound.
 #[derive(Debug, Clone, Copy)]
 pub struct Admission<'a> {
     pub mode: RiskLevel,
@@ -239,7 +239,7 @@ pub fn drop_nested(items: Vec<Item>) -> Vec<Item> {
         .collect()
 }
 
-/// Each plan's total as a plain `clean --plan` would free it; `allowed_roots` as in `Admission`.
+/// Each plan's totals as a plain `clean --plan` would report them; `allowed_roots` as in `Admission`.
 pub fn summaries(cat: &Catalog, report: &Report, allowed_roots: &[std::path::PathBuf]) -> Vec<PlanSummary> {
     let adm = Admission { allowed_roots, ..Default::default() };
     cat.plans

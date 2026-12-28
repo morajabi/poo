@@ -173,6 +173,9 @@ Before adding or enabling one, show `poo schedule presets` for it and `poo plan 
 - Plans list only what `poo clean` would take with the same flags: `poo plan stale` is
   exactly `poo clean --plan stale`, and `poo plan stale --include-in-use` previews that
   mode (worktrees with uncommitted work, stashed first; items used in the last hour).
+- In JSON totals, `frees` is the space sure to come back, while `bytes` and `freed_bytes`
+  are the full size; when `frees` is lower (files share blocks with APFS clones), tell the
+  user "at least" that much.
 - What takes space: `poo`, then `poo ls <bucket>` and `poo show <id>`.
 - After a feature lands: `poo worktrees`; propose removing merged worktrees (squash and
   rebase merges and merged PRs count; `landed_by` on the item says how). Their

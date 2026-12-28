@@ -343,7 +343,8 @@ pub fn resolve_ids(r: &Report, keys: &[String]) -> Result<Vec<Item>> {
 }
 
 /// A plan as `clean` would run it with `adm` (mode and tier limit): items it would refuse
-/// are left out, so the plan's total is what that clean frees.
+/// are left out, so the plan's totals (`bytes` in full, `frees` as the lower bound)
+/// are what that clean reports.
 pub fn make_plan(ctx: &Ctx, r: &Report, id: &str, target: Option<u64>, f: &Filter, adm: plan::Admission) -> Result<PlanResult> {
     let p = ctx.cat.plan(id).ok_or_else(|| {
         anyhow!("unknown plan `{}`; plans: {}", id, ctx.cat.plans.iter().map(|p| p.id.as_str()).collect::<Vec<_>>().join(", "))
