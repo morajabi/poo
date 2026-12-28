@@ -289,6 +289,18 @@ fn every_screen_renders_at_every_size() {
         assert!(t.contains("CLI-only") && t.contains("right-click back"), "help cut at {}x{}:\n{}", w, h, t);
     }
     app.modal = Modal::None;
+    // A lower bound is shown whole wherever a plan's total is, never clipped.
+    for p in &mut app.report.as_mut().unwrap().plans {
+        p.frees = 0;
+    }
+    for p in &mut app.plans {
+        (p.bytes, p.frees) = (2_300_000_000, 0);
+    }
+    for (tab, w) in [(Tab::Overview, 80), (Tab::Overview, 132), (Tab::Plans, 60), (Tab::Plans, 80), (Tab::Plans, 132)] {
+        app.tab = tab;
+        let t = text_of(&render(&mut app, &th, w, 38));
+        assert!(t.contains("frees at least 0 B"), "no bound on {} at width {}:\n{}", tab.title(), w, t);
+    }
     // NO_COLOR still renders, with no colors at all.
     th.color = false;
     app.modal = Modal::None;

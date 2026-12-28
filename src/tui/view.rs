@@ -4,7 +4,7 @@ use super::app::*;
 use super::fmt::{self, cells, fit, fit_mid, pad, rpad};
 use super::theme::Theme;
 use crate::model::*;
-use crate::util::{age, bytes, tilde};
+use crate::util::{age, bytes, freed_size, plan_size, tilde};
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -366,6 +366,31 @@ fn largest_panel(f: &mut Frame, area: Rect, r: &Report, th: &Theme) {
     f.render_widget(Paragraph::new(lines), inner);
 }
 
+/// "frees at least X", when the space sure to come back reads differently from the size.
+fn bound(size: u64, frees: u64) -> Option<String> {
+    (bytes(size) != bytes(frees)).then(|| format!("frees at least {}", bytes(frees)))
+}
+
+/// Cells of a plan row before its bound: name, size, item count.
+const PLAN_ROW: usize = 14 + 9 + 12;
+
+/// A plan's name, size and count, then its bound if all of it fits in `w` cells. A bound
+/// that doesn't fit is handed back: a clipped number would mislead.
+fn plan_row(name: &str, size: u64, frees: u64, count: usize, w: usize, th: &Theme) -> (Vec<Span<'static>>, Option<String>) {
+    let mut row = vec![
+        Span::styled(pad(name, 14), th.bold()),
+        Span::styled(rpad(&bytes(size), 9), if size > 0 { th.good() } else { th.dim() }),
+        Span::styled(format!("  {:>4} items", count), th.dim()),
+    ];
+    match bound(size, frees) {
+        Some(b) if PLAN_ROW + 3 + cells(&b) <= w => {
+            row.push(Span::styled(format!(" · {}", b), th.dim()));
+            (row, None)
+        }
+        left_out => (row, left_out),
+    }
+}
+
 fn plans_panel(f: &mut Frame, area: Rect, r: &Report, th: &Theme) {
     let block = panel("Plans", th, false);
     let inner = block.inner(area);
@@ -374,13 +399,14 @@ fn plans_panel(f: &mut Frame, area: Rect, r: &Report, th: &Theme) {
     let mut lines = vec![];
     let room = inner.height as usize >= r.plans.len() * 2;
     for p in &r.plans {
-        lines.push(Line::from(vec![
-            Span::styled(pad(&p.name, 14), th.bold()),
-            Span::styled(rpad(&bytes(p.bytes), 9), if p.bytes > 0 { th.good() } else { th.dim() }),
-            Span::styled(format!("  {:>4} items", p.count), th.dim()),
-        ]));
+        let (row, left_out) = plan_row(&p.name, p.bytes, p.frees, p.count, w, th);
+        lines.push(Line::from(row));
         if room && w > 20 {
-            lines.push(Line::from(Span::styled(fit(&p.description, w), th.dim())));
+            let description = match left_out {
+                Some(b) => format!("{} · {}", b, p.description),
+                None => p.description.clone(),
+            };
+            lines.push(Line::from(Span::styled(fit(&description, w), th.dim())));
         }
     }
     f.render_widget(Paragraph::new(lines), inner);
@@ -857,7 +883,10 @@ fn plans(f: &mut Frame, area: Rect, app: &mut App, th: &Theme) {
     f.render_widget(Paragraph::new(Line::from(vec![Span::styled("Plans", th.bold()), Span::styled("   ready-made cleanups; each one is reviewed before anything is removed", th.dim())])), top);
     let wide = body.width >= 80;
     let (lst, detail) = if wide {
-        let [a, _, b] = Layout::horizontal([Constraint::Length(40), Constraint::Length(1), Constraint::Min(30)]).areas(body);
+        // The list widens for a bound, as far as the details keep their room.
+        let longest = app.plans.iter().filter_map(|p| bound(p.bytes, p.frees)).map(|b| 2 + PLAN_ROW + 3 + cells(&b)).max().unwrap_or(0);
+        let list_w = if longest <= body.width as usize - 31 { longest.max(40) as u16 } else { 40 };
+        let [a, _, b] = Layout::horizontal([Constraint::Length(list_w), Constraint::Length(1), Constraint::Min(30)]).areas(body);
         (a, Some(b))
     } else {
         (body, None)
@@ -865,12 +894,9 @@ fn plans(f: &mut Frame, area: Rect, app: &mut App, th: &Theme) {
     let mut lines = vec![];
     for p in &app.plans {
         let sel = !p.items.is_empty() && p.items.iter().all(|i| app.selected.contains(&i.id));
-        lines.push(Line::from(vec![
-            mark(sel, false, th),
-            Span::styled(pad(&p.name, 14), th.bold()),
-            Span::styled(rpad(&bytes(p.bytes), 9), if p.bytes > 0 { th.good() } else { th.dim() }),
-            Span::styled(format!("  {:>4} items", p.count), th.dim()),
-        ]));
+        let mut row = vec![mark(sel, false, th)];
+        row.extend(plan_row(&p.name, p.bytes, p.frees, p.count, (lst.width as usize).saturating_sub(2), th).0);
+        lines.push(Line::from(row));
     }
     let cur = app.plans_cursor.0;
     list(f, lst, None, lines, app, th);
@@ -880,7 +906,15 @@ fn plans(f: &mut Frame, area: Rect, app: &mut App, th: &Theme) {
     f.render_widget(block, d);
     let w = inner.width as usize;
     let mut lines = vec![Line::from(Span::styled(p.description.clone(), th.dim())), Line::raw("")];
-    lines.push(Line::from(vec![Span::styled(bytes(p.bytes), th.good().add_modifier(Modifier::BOLD)), Span::styled(format!(" in {}", crate::util::plural(p.count as u64, "item")), th.dim())]));
+    let size = Span::styled(bytes(p.bytes), th.good().add_modifier(Modifier::BOLD));
+    let count = format!(" in {}", crate::util::plural(p.count as u64, "item"));
+    match bound(p.bytes, p.frees) {
+        Some(b) if cells(&bytes(p.bytes)) + 3 + cells(&b) + cells(&count) <= w => lines.push(Line::from(vec![size, Span::styled(format!(" · {}{}", b, count), th.dim())])),
+        left_out => {
+            lines.push(Line::from(vec![size, Span::styled(count, th.dim())]));
+            lines.extend(left_out.map(|b| Line::from(Span::styled(b, th.dim()))));
+        }
+    }
     if let Some(t) = p.target_bytes {
         lines.push(Line::from(Span::styled(format!("aims to free {}", bytes(t)), th.dim())));
     }
@@ -969,13 +1003,16 @@ fn review(f: &mut Frame, area: Rect, app: &mut App, th: &Theme) {
     let inner = inset(block.inner(r), 1, 0);
     f.render_widget(block, r);
     let [sum, modes, _g, body, foot] = Layout::vertical([Constraint::Length(1), Constraint::Length(1), Constraint::Length(1), Constraint::Min(3), Constraint::Length(2)]).areas(inner);
-    let (n, b) = rv.cleanable();
+    let (n, b, frees) = rv.cleanable();
     let stays = rv.items.len() - n;
     let mut s = vec![
         Span::styled(format!("{} to clean", n), th.bold()),
         Span::styled("  ·  ", th.dim()),
         Span::styled(bytes(b), th.good().add_modifier(Modifier::BOLD)),
     ];
+    if let Some(bound) = bound(b, frees) {
+        s.push(Span::styled(format!(" · {}", bound), th.dim()));
+    }
     if stays > 0 {
         s.push(Span::styled(format!("  ·  {} stay", stays), th.dim()));
     }
@@ -1029,7 +1066,7 @@ fn review(f: &mut Frame, area: Rect, app: &mut App, th: &Theme) {
     if rv.confirming {
         let verb = if rv.dry { "Preview cleaning" } else if rv.trash { "Move to Trash" } else { "Clean" };
         fl.push(Line::from(vec![
-            Span::styled(format!("{} {}, {}?  ", verb, crate::util::plural(n as u64, "item"), bytes(b)), th.bold()),
+            Span::styled(format!("{} {}, {}?  ", verb, crate::util::plural(n as u64, "item"), plan_size(b, frees)), th.bold()),
             Span::styled("y", th.accent()),
             Span::styled(" yes   ", th.dim()),
             Span::styled("n", th.accent()),
@@ -1041,7 +1078,7 @@ fn review(f: &mut Frame, area: Rect, app: &mut App, th: &Theme) {
         let b = crate::backup::dir();
         fl.push(Line::from(Span::styled(fit(&format!("↺ backups, stashes and rescue branches are kept in {} (poo backups)", tilde(&b)), w), th.dim())));
     }
-    f.render_widget(Paragraph::new(fl), foot);
+    f.render_widget(Paragraph::new(fl).wrap(Wrap { trim: true }), foot);
 }
 
 /// Safeguards that save something (backups, stashes, branches), not plain action notes.
@@ -1088,7 +1125,9 @@ fn cleaning(f: &mut Frame, area: Rect, app: &mut App, th: &Theme) {
 
 fn summary(f: &mut Frame, area: Rect, app: &mut App, th: &Theme) {
     let Modal::Summary(s) = &app.modal else { return };
-    let rows = s.res.results.len() + s.res.results.iter().map(|x| x.notes.len()).sum::<usize>() + 9;
+    // A total with its bound can wrap onto one more row.
+    let wrapped = usize::from(bound(s.res.freed_bytes, s.res.frees).is_some());
+    let rows = s.res.results.len() + s.res.results.iter().map(|x| x.notes.len()).sum::<usize>() + 9 + wrapped;
     let r = popup(area, 74, 0, 54, rows.min(u16::MAX as usize) as u16);
     app.hits.modal = Some(r);
     let Modal::Summary(s2) = &app.modal else { return };
@@ -1100,11 +1139,11 @@ fn summary(f: &mut Frame, area: Rect, app: &mut App, th: &Theme) {
     let w = inner.width as usize;
     let mut lines = vec![];
     if res.dry_run {
-        lines.push(Line::from(vec![Span::styled("Would free ", th.text()), Span::styled(bytes(res.freed_bytes), th.good().add_modifier(Modifier::BOLD)), Span::styled("  ·  nothing was removed", th.dim())]));
+        lines.push(Line::from(vec![Span::styled("Would free ", th.text()), Span::styled(freed_size(res.freed_bytes, res.frees), th.good().add_modifier(Modifier::BOLD)), Span::styled("  ·  nothing was removed", th.dim())]));
     } else {
         lines.push(Line::from(vec![
             Span::styled("Freed ", th.bold()),
-            Span::styled(bytes(res.freed_bytes), th.good().add_modifier(Modifier::BOLD)),
+            Span::styled(freed_size(res.freed_bytes, res.frees), th.good().add_modifier(Modifier::BOLD)),
             Span::styled("  ·  free ", th.dim()),
             Span::raw(bytes(res.disk_free_before)),
             Span::styled(" → ", th.dim()),
