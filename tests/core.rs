@@ -492,3 +492,13 @@ fn freed_total_respects_kept_subtrees() {
     a.meta.remove("inner");
     assert_eq!(poo::plan::freed_total(&[&a, &b]), 10);
 }
+
+#[test]
+fn qmd_files_never_look_like_an_unused_cache() {
+    let cat = catalog::load(&Config::default());
+    let models = cat.rule("qmd.models").unwrap();
+    assert_eq!((models.tier, &models.paths[..]), (Some(Tier::Review), &["~/.cache/qmd/models".to_string()][..]));
+    assert!(cat.rule("qmd.index").unwrap().report_only);
+    // The catch-all rule would offer the folder that holds both, dated by the download.
+    assert!(cat.rule("system.xdg-cache").unwrap().exclude.matches("qmd"));
+}
