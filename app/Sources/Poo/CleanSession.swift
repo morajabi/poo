@@ -79,7 +79,8 @@ final class CleanSession: Identifiable {
         done = r.cleaned + r.skipped + r.failed
         current = nil
         freeAfter = r.dry_run ? nil : r.disk_free_after
-        erasingBytes = r.dry_run ? 0 : min(r.erasing_bytes ?? 0, r.freed_bytes)
+        // Shared blocks never come back as free space, so don't wait for them.
+        erasingBytes = r.dry_run ? 0 : min(r.erasing_bytes ?? 0, r.frees ?? r.freed_bytes)
         phase = .finished
         if erasingBytes > 0 { settle(after: r.disk_free_after, simulated: fakeTask != nil) }
     }

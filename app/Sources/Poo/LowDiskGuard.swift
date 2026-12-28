@@ -83,7 +83,7 @@ final class LowDiskGuard {
         let after = await Self.freeSpace()?.free ?? free
         store.lowDisk = after < threshold
         if freedBytes > 0, store.notifyCleans, g.schedule.notify != false {
-            Self.notify(title: String(localized: "Freed \(Fmt.bytes(freedBytes))"), body: Self.freedBody(free: after, message: run?.message))
+            Self.notify(title: Fmt.freed(freedBytes, frees: run?.frees), body: Self.freedBody(free: after, message: run?.message))
         }
     }
 

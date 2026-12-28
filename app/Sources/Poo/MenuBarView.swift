@@ -443,7 +443,7 @@ struct MenuCleaningView: View {
                     Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).textStyle(.title2)
                         .symbolEffect(.bounce, options: .nonRepeating, value: celebrate)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(session.dryRun ? "Would free \(Fmt.bytes(r?.freed_bytes ?? 0))" : "Freed \(Fmt.bytes(r?.freed_bytes ?? 0))")
+                        Text(Fmt.freed(r?.freed_bytes ?? 0, frees: r?.frees, dryRun: session.dryRun))
                             .textStyle(.title3, weight: .semibold).monospacedDigit()
                         Text([r.map { String(localized: "\($0.cleaned) cleaned") }, (r?.skipped ?? 0) > 0 ? String(localized: "\(r!.skipped) skipped") : nil].compactMap { $0 }.joined(separator: " · "))
                             .textStyle(.caption).foregroundStyle(.secondary)

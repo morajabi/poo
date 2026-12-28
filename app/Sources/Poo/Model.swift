@@ -146,6 +146,8 @@ struct PlanSummary: Codable, Hashable, Identifiable {
     var name: String
     var description: String
     var bytes: UInt64
+    /// The part of `bytes` sure to come back; clones share the rest. Older CLIs omit it.
+    var frees: UInt64?
     var count: Int
     var target_bytes: UInt64?
 
@@ -259,6 +261,8 @@ struct Item: Codable, Hashable, Identifiable {
     var safeguards: [String]?
     /// Bytes a clean actually returns (APFS private size); clones and hard links share the rest.
     var frees: UInt64?
+    /// `frees` including nested items, on the same basis as `total_bytes`.
+    var total_frees: UInt64?
     /// Shown for awareness only (iOS backups, snapshots, Messages): poo never cleans it.
     var report_only: Bool?
     /// Where the owner manages it, e.g. an x-apple.systempreferences: URL.
@@ -333,12 +337,14 @@ struct Item: Codable, Hashable, Identifiable {
 extension Collection where Element == Item {
     /// Bytes for each row in the same order, counting separately selected
     /// build output on its own row instead of inside a worktree too.
-    var cleanByteShares: [UInt64] {
+    var cleanByteShares: [UInt64] { cleanShares(\.total_bytes) }
+
+    private func cleanShares(_ size: (Item) -> UInt64) -> [UInt64] {
         var sizes: [UInt64] = []
         var containers: [Substring: Int] = [:]
         for item in self {
             if item.takesNested { containers[item.path[...]] = sizes.count }
-            sizes.append(item.total_bytes)
+            sizes.append(size(item))
         }
         guard !containers.isEmpty else { return sizes }
         for item in self {
@@ -346,7 +352,7 @@ extension Collection where Element == Item {
             // total already counts this item in the next container up.
             for path in item.ancestorPaths {
                 guard let parent = containers[path] else { continue }
-                sizes[parent] -= Swift.min(sizes[parent], item.total_bytes)
+                sizes[parent] -= Swift.min(sizes[parent], size(item))
                 break
             }
         }
@@ -354,6 +360,8 @@ extension Collection where Element == Item {
     }
 
     var cleanBytes: UInt64 { cleanByteShares.reduce(0, +) }
+    /// The part of `cleanBytes` sure to come back. An older CLI doesn't say: all of it.
+    var cleanFrees: UInt64 { cleanShares { $0.total_frees ?? $0.total_bytes }.reduce(0, +) }
 }
 
 struct Project: Codable, Hashable, Identifiable {
@@ -457,6 +465,8 @@ struct CleanItemResult: Codable, Identifiable {
 struct CleanResult: Codable {
     var dry_run: Bool
     var freed_bytes: UInt64
+    /// The part of `freed_bytes` sure to come back. Older CLIs omit it.
+    var frees: UInt64?
     var cleaned: Int
     var skipped: Int
     var failed: Int
@@ -589,6 +599,7 @@ struct ScheduleRun: Codable, Hashable {
     var at: Int64
     var status: String
     var freed_bytes: UInt64
+    var frees: UInt64?
     var cleaned: Int
     var skipped: Int
     var message: String?
@@ -832,6 +843,21 @@ enum Fmt {
 
     static func bytes(_ n: UInt64) -> String {
         n == 0 ? "0 KB" : byteFormatter.string(fromByteCount: Int64(clamping: n))
+    }
+
+    /// A total before a clean, with what is sure to come back when clones make that less.
+    static func planSize(_ size: UInt64, frees: UInt64?) -> String {
+        guard let frees, bytes(frees) != bytes(size) else { return bytes(size) }
+        return String(localized: "\(bytes(size)) · frees at least \(bytes(frees))")
+    }
+
+    /// What a clean (or a dry run) reports, on the same terms as `planSize`.
+    static func freed(_ size: UInt64, frees: UInt64?, dryRun: Bool = false) -> String {
+        guard let frees, bytes(frees) != bytes(size) else {
+            return dryRun ? String(localized: "Would free \(bytes(size))") : String(localized: "Freed \(bytes(size))")
+        }
+        return dryRun ? String(localized: "Would free at least \(bytes(frees)) of \(bytes(size))")
+            : String(localized: "Freed at least \(bytes(frees)) of \(bytes(size))")
     }
 
     /// Made once: list rows call `ago` for every row on every render.

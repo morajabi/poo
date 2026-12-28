@@ -118,7 +118,7 @@ struct CleanConfirmView: View {
                 }
             }
             HStack {
-                Text("\(allowed.count) of \(list.count) items · \(Fmt.bytes(total))").foregroundStyle(.secondary)
+                Text("\(allowed.count) of \(list.count) items · \(Fmt.planSize(total, frees: allowed.cleanFrees))").foregroundStyle(.secondary)
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Clean \(Fmt.bytes(total))", role: .destructive) {

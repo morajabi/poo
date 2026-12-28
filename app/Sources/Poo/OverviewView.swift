@@ -139,7 +139,7 @@ struct OverviewView: View {
     private func plansMenu(_ r: Report) -> some View {
         Menu("More plans") {
             ForEach(r.plans.filter { $0.id != "stale" && $0.id != "emergency" }) { p in
-                Button("\(p.displayName) · \(Fmt.bytes(p.bytes))…") { nav.review(plan: p.id) }
+                Button("\(p.displayName) · \(Fmt.planSize(p.bytes, frees: p.frees))…") { nav.review(plan: p.id) }
                     .disabled(p.count == 0)
             }
             Menu("Emergency: free up to…") {

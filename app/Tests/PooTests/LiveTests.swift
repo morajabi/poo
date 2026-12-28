@@ -290,4 +290,16 @@ final class ItemTruthTests: XCTestCase {
         XCTAssertEqual([outer, artifact].cleanByteShares, [3_000_000_000, 1_000_000_000])
         XCTAssertEqual([inner, artifact, outer].cleanBytes, outer.total_bytes)
     }
+
+    func testSelectionLowerBoundCountsNestedItemsOnce() throws {
+        var checkout = try item(#","total_frees":400000000"#, kind: "worktree-remove")
+        checkout.total_bytes = 2_000_000_000
+        var build = try item(#","total_frees":300000000"#)
+        build.path = "/tmp/x/target"
+        XCTAssertEqual([checkout, build].cleanFrees, 400_000_000)
+        XCTAssertEqual([build].cleanFrees, 300_000_000)
+        XCTAssertEqual(try [item("")].cleanFrees, 1_000_000_000, "an older CLI doesn't say")
+        XCTAssertEqual(Fmt.planSize(1_000_000_000, frees: nil), Fmt.bytes(1_000_000_000))
+        XCTAssertNotEqual(Fmt.planSize(1_000_000_000, frees: 0), Fmt.bytes(1_000_000_000))
+    }
 }

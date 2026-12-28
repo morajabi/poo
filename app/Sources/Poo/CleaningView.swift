@@ -85,7 +85,7 @@ struct CleaningView: View {
             }
             .frame(height: 80)
             VStack(spacing: 4) {
-                Text(session.dryRun ? "Would free \(Fmt.bytes(r?.freed_bytes ?? session.freedBytes))" : "Freed \(Fmt.bytes(r?.freed_bytes ?? session.freedBytes))")
+                Text(Fmt.freed(r?.freed_bytes ?? session.freedBytes, frees: r?.frees, dryRun: session.dryRun))
                     .textStyle(.title2, weight: .semibold)
                     .monospacedDigit()
                 if let before = session.freeBefore, let after = session.freeAfter, !session.dryRun {
