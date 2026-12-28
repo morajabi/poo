@@ -261,7 +261,7 @@ impl<'a> Walker<'a> {
                             path: e.path.clone(),
                             name: self.label(&e.path, &proj),
                             rule: rule.id.clone(),
-                            sized: Some((Sized::of(b, 0, n), vec![])),
+                            sized: self.ignored_size(&e.path, b, n),
                             project: proj.as_ref().map(|p| p.path.clone()),
                             disjoint: true,
                             origin: "ignored".into(),
@@ -296,6 +296,14 @@ impl<'a> Walker<'a> {
             return (0, 0);
         }
         (own, newest)
+    }
+
+    fn ignored_size(&self, path: &Path, bytes: u64, newest: i64) -> Option<(Sized, Vec<Child>)> {
+        let below = self.items.lock().unwrap().iter()
+            .filter(|r| r.path.starts_with(path)).map(|r| r.path.clone()).collect();
+        // The walk already counted these bytes. Don't claim hard links from other items.
+        let (measured, _) = SizeCtx::default().size_path(path, &below)?;
+        Some((Sized { bytes, newest, ..measured }, vec![]))
     }
 
     /// Incremental: look at one changed folder for new build folders or new checkouts,

@@ -150,12 +150,40 @@ fn worktree_counts_nested_private_bytes_once() {
     if !home.clone_to(&wt.join("node_modules/pkg/file.js")) {
         return;
     }
+    let repo = home.0.join("dev/repo");
+    let linked = home.0.join("dev/linked");
+    fs::create_dir(&repo).unwrap();
+    fs::write(repo.join(".gitignore"), "scratch/\n").unwrap();
+    for args in [
+        &["init", "-q"][..], &["add", ".gitignore"],
+        &["-c", "user.name=test", "-c", "user.email=t@example.com", "commit", "-qm", "init"],
+        &["worktree", "add", "-q", "../linked"],
+    ] {
+        assert!(Command::new("git").env("HOME", &home.0).current_dir(&repo).args(args).status().unwrap().success());
+    }
+    let scratch = linked.join("scratch");
+    fs::create_dir_all(scratch.join("node_modules")).unwrap();
+    fs::write(scratch.join("package.json"), "").unwrap();
+    fs::write(linked.join("shared"), vec![4; 1 << 20]).unwrap();
+    fs::hard_link(linked.join("shared"), scratch.join("shared")).unwrap();
+    fs::write(scratch.join("node_modules/file"), vec![3; 2 << 20]).unwrap();
+    for i in 0..32 {
+        assert!(home.clone_to(&scratch.join(i.to_string())));
+    }
     std::thread::sleep(std::time::Duration::from_millis(1200));
     let item = |path: &Path| {
         let ls = home.json(&["ls", "--json"]);
         ls["items"].as_array().unwrap().iter().find(|i| i["path"] == path.to_str().unwrap()).unwrap_or_else(|| panic!("{ls}")).clone()
     };
     home.poo(&["scan", "--full", "--json"]);
+    let tree = item(&linked);
+    let ignored = item(&scratch);
+    assert_eq!(ignored["rule"], "git.ignored");
+    assert_eq!(tree["total_frees"], tree["frees"].as_u64().unwrap() + (2 << 20));
+    assert_eq!(ignored["frees"], 0);
+    assert_eq!(ignored["bytes"], 97 << 20);
+    assert_eq!(tree["bytes"], tree["frees"].as_u64().unwrap() + (1 << 20));
+    assert_eq!(tree["total_bytes"], tree["bytes"].as_u64().unwrap() + (99 << 20));
     let folder = item(&wt);
     let child = item(&wt.join("target"));
     assert_eq!(folder["total_bytes"], folder["bytes"].as_u64().unwrap() + (5 << 20));
