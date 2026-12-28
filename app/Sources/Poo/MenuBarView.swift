@@ -191,7 +191,7 @@ struct MenuBarView: View {
         case .freed:
             if store.freedThisWeek > 0 {
                 Divider()
-                Label("\(Fmt.bytes(store.freedThisWeek)) freed this week", systemImage: "leaf")
+                Label(store.freedThisWeekText, systemImage: "leaf")
                     .textStyle(.caption)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 14)
@@ -220,9 +220,8 @@ struct MenuBarView: View {
 
     private func nextRunHelp(_ e: ScheduleEntry) -> Text {
         guard let l = e.last_run else { return Text("Next run of “\(e.id)”") }
-        guard l.freesLess else { return Text("Next run of “\(e.id)”. Last run freed \(Fmt.bytes(l.freed_bytes)).") }
-        let last = String(localized: "Last ran \(Fmt.ago(Date(timeIntervalSince1970: TimeInterval(l.at)))), \(l.freedText)")
-        return Text(verbatim: String(localized: "Next run of “\(e.id)”") + "\n" + last)
+        guard Fmt.lower(l.frees, than: l.freed_bytes) != nil else { return Text("Next run of “\(e.id)”. Last run freed \(Fmt.bytes(l.freed_bytes)).") }
+        return Text(verbatim: String(localized: "Next run of “\(e.id)”") + "\n" + l.freedCaption)
     }
 
     private func buckets(_ r: Report) -> some View {

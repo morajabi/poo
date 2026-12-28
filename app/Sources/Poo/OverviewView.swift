@@ -249,7 +249,7 @@ struct OverviewView: View {
 
     private var lastCleanHelp: Text {
         guard let c = store.lastClean else { return Text(verbatim: "") }
-        guard let frees = c.frees, Fmt.bytes(frees) != Fmt.bytes(c.freed_bytes) else {
+        guard let frees = Fmt.lower(c.frees, than: c.freed_bytes) else {
             return Text("Last clean freed \(Fmt.bytes(c.freed_bytes)): \(c.cleaned) cleaned, \(c.skipped) skipped")
         }
         return Text(verbatim: [Fmt.freed(c.freed_bytes, frees: frees), String(localized: "\(c.cleaned) cleaned"),
@@ -263,7 +263,7 @@ struct OverviewView: View {
         if !lines.isEmpty || store.freedThisWeek > 0 {
             VStack(alignment: .leading, spacing: 3) {
                 if store.freedThisWeek > 0 {
-                    Text("\(Fmt.bytes(store.freedThisWeek)) freed this week")
+                    Text(store.freedThisWeekText)
                         .help(lastCleanHelp)
                 }
                 ForEach(lines, id: \.self) { Text($0) }

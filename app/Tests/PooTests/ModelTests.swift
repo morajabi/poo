@@ -44,6 +44,35 @@ final class ModelTests: XCTestCase {
         XCTAssertEqual(localizedCoreText("My builds", bundle: de), "My builds")
     }
 
+    /// Clones make a week's cleans free less than their size, and the weekly label says so.
+    @MainActor func testWeeklyFreedCountsWhatClonesReallyFreed() async throws {
+        let cli = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        // `Store` runs the CLI on its own too: never leave it to find an installed poo.
+        defer { setenv("POO_BIN", "/usr/bin/false", 1); try? FileManager.default.removeItem(at: cli) }
+        // A clone, then a line from before history recorded `frees`.
+        let at = Int(Date().timeIntervalSince1970)
+        let history = #"{"history":[{"at":\#(at),"bytes":6291456,"frees":0},{"at":\#(at),"bytes":3145728}]}"#
+        try "#!/bin/sh\n[ \"$1\" = history ] && echo '\(history)'\n".write(to: cli, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: cli.path)
+        setenv("POO_BIN", cli.path, 1)
+        guard PooCLI.binary?.path == cli.path else { return XCTFail("not the fake CLI") }
+
+        let store = Store()
+        await store.loadHistory()
+        XCTAssertEqual(store.freedThisWeek, 9_437_184)
+        XCTAssertEqual(store.freedThisWeekText, "At least \(Fmt.bytes(3_145_728)) of \(Fmt.bytes(9_437_184)) freed this week")
+    }
+
+    /// A bound follows a dot, not the caption's comma.
+    func testScheduleCaptionJoinsABoundWithADot() throws {
+        let run = #"{"at":0,"status":"ran","freed_bytes":1000000,"cleaned":1,"skipped":0"#
+        let bound = try JSONDecoder().decode(ScheduleRun.self, from: Data((run + #","frees":0}"#).utf8))
+        let ago = Fmt.ago(Date(timeIntervalSince1970: 0))
+        XCTAssertEqual(bound.caption, "Last ran \(ago) · \(Fmt.freed(1_000_000, frees: 0))")
+        let full = try JSONDecoder().decode(ScheduleRun.self, from: Data((run + "}").utf8))
+        XCTAssertEqual(full.caption, "Last ran \(ago), freed \(Fmt.bytes(1_000_000))")
+    }
+
     /// `erasing_bytes` is newer than the app: older CLIs leave it out, and a dry run never erases.
     @MainActor func testCleanResultErasingBytes() throws {
         let base = #"{"dry_run":false,"freed_bytes":1000,"cleaned":2,"skipped":0,"failed":0,"disk_free_after":5000,"results":[]"#

@@ -453,8 +453,7 @@ struct AutomationSettings: View {
         if let c = e.schedule.when_free_below { parts.append(String(localized: "when free < \(c)")) }
         if let t = e.schedule.target_free { parts.append(String(localized: "free up to \(t)")) }
         if let l = e.last_run {
-            let what = l.status == "ran" ? l.freedText : l.status
-            parts.append(String(localized: "Last ran \(Fmt.ago(Date(timeIntervalSince1970: TimeInterval(l.at)))), \(what)"))
+            parts.append(l.caption)
         } else {
             parts.append(String(localized: "Hasn't run yet"))
         }
@@ -705,7 +704,7 @@ struct GuardSection: View {
             }
             .disabled(entry?.schedule.enabled != true)
             if let l = entry?.last_run {
-                Text("Last ran \(Fmt.ago(Date(timeIntervalSince1970: TimeInterval(l.at)))), \(l.status == "ran" ? l.freedText : l.status)")
+                Text(l.caption)
                     .textStyle(.caption).foregroundStyle(.secondary)
             }
         } header: {
@@ -790,11 +789,20 @@ struct HooksSection: View {
 }
 
 extension ScheduleRun {
-    /// Clones make what is sure to come back less than the run's full size.
-    var freesLess: Bool { frees.map { Fmt.bytes($0) != Fmt.bytes(freed_bytes) } ?? false }
+    /// When it last ran, and what it freed or why it didn't.
+    var caption: String { status == "ran" ? freedCaption : ranCaption(status) }
 
-    /// What a last-run caption says the run freed.
-    var freedText: String {
-        freesLess ? Fmt.freed(freed_bytes, frees: frees) : String(localized: "freed \(Fmt.bytes(freed_bytes))")
+    /// A bound starts with a capital, so it follows a " · " instead of the comma.
+    var freedCaption: String {
+        guard Fmt.lower(frees, than: freed_bytes) != nil else {
+            return ranCaption(String(localized: "freed \(Fmt.bytes(freed_bytes))"))
+        }
+        // No string says "Last ran %@" alone: format nothing after it and drop the comma.
+        let ran = ranCaption("").trimmingCharacters(in: CharacterSet(charactersIn: ",，、 "))
+        return "\(ran) · \(Fmt.freed(freed_bytes, frees: frees))"
+    }
+
+    private func ranCaption(_ what: String) -> String {
+        String(localized: "Last ran \(Fmt.ago(Date(timeIntervalSince1970: TimeInterval(at)))), \(what)")
     }
 }

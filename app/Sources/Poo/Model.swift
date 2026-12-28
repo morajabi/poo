@@ -484,6 +484,8 @@ struct CleanResult: Codable {
 struct HistoryEntry: Codable {
     var at: Int64
     var bytes: UInt64
+    /// The part of `bytes` sure to have come back. Older lines omit it.
+    var frees: UInt64?
 }
 
 struct HistoryList: Codable {
@@ -846,15 +848,20 @@ enum Fmt {
         n == 0 ? "0 KB" : byteFormatter.string(fromByteCount: Int64(clamping: n))
     }
 
+    /// `frees` when it reads differently from the `size` it is part of.
+    static func lower(_ frees: UInt64?, than size: UInt64) -> UInt64? {
+        frees.flatMap { bytes($0) == bytes(size) ? nil : $0 }
+    }
+
     /// A total before a clean, with what is sure to come back when clones make that less.
     static func planSize(_ size: UInt64, frees: UInt64?) -> String {
-        guard let frees, bytes(frees) != bytes(size) else { return bytes(size) }
+        guard let frees = lower(frees, than: size) else { return bytes(size) }
         return String(localized: "\(bytes(size)) · frees at least \(bytes(frees))")
     }
 
     /// What a clean (or a dry run) reports, on the same terms as `planSize`.
     static func freed(_ size: UInt64, frees: UInt64?, dryRun: Bool = false) -> String {
-        guard let frees, bytes(frees) != bytes(size) else {
+        guard let frees = lower(frees, than: size) else {
             return dryRun ? String(localized: "Would free \(bytes(size))") : String(localized: "Freed \(bytes(size))")
         }
         return dryRun ? String(localized: "Would free at least \(bytes(frees)) of \(bytes(size))")

@@ -34,6 +34,14 @@ final class Store {
     var launchers: LauncherList?
     /// Bytes poo freed in the last 7 days (`poo history`).
     var freedThisWeek: UInt64 = 0
+    /// The part of `freedThisWeek` sure to have come back.
+    var freedThisWeekFrees: UInt64 = 0
+    var freedThisWeekText: String {
+        guard let frees = Fmt.lower(freedThisWeekFrees, than: freedThisWeek) else {
+            return String(localized: "\(Fmt.bytes(freedThisWeek)) freed this week")
+        }
+        return String(localized: "At least \(Fmt.bytes(frees)) of \(Fmt.bytes(freedThisWeek)) freed this week")
+    }
     /// A clean started from the menu bar panel, shown in the panel.
     var menuSession: CleanSession?
     /// Shown briefly after "Copy prompt".
@@ -363,7 +371,9 @@ final class Store {
     func loadHistory() async {
         guard let h = try? await PooCLI.json(HistoryList.self, ["history"]) else { return }
         let since = Int64(Date().timeIntervalSince1970) - 7 * 86_400
-        freedThisWeek = h.history.filter { $0.at >= since }.reduce(0) { $0 + $1.bytes }
+        let week = h.history.filter { $0.at >= since }
+        freedThisWeek = week.reduce(0) { $0 + $1.bytes }
+        freedThisWeekFrees = week.reduce(0) { $0 + ($1.frees ?? $1.bytes) }
     }
 
     func plan(_ id: String, free: UInt64? = nil, bucket: String? = nil) async throws -> PlanResult {
