@@ -531,7 +531,6 @@ pub struct PlanSummary {
     pub name: String,
     pub description: String,
     pub bytes: u64,
-    #[serde(default)]
     pub frees: u64,
     pub count: usize,
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -335,11 +335,8 @@ pub fn resolve_ids(r: &Report, keys: &[String]) -> Result<Vec<Item>> {
             Some(i) if i.report_only => {
                 return Err(ReportOnlyError(format!("{}: {}", i.name, crate::clean::report_only_message(i))).into())
             }
-            Some(i) => {
-                if !out.iter().any(|item| item.id == i.id) {
-                    out.push(i.clone());
-                }
-            }
+            Some(i) if out.iter().any(|o| o.id == i.id) => {}
+            Some(i) => out.push(i.clone()),
             None => bail!("no item `{}` in the last scan (run `poo scan` or check `poo ls`)", k),
         }
     }

@@ -890,15 +890,8 @@ fn plans(f: &mut Frame, area: Rect, app: &mut App, th: &Theme) {
     f.render_widget(block, d);
     let w = inner.width as usize;
     let mut lines = vec![Line::from(Span::styled(p.description.clone(), th.dim())), Line::raw("")];
-    let size = Span::styled(bytes(p.bytes), th.good().add_modifier(Modifier::BOLD));
-    let count = format!(" in {}", crate::util::plural(p.count as u64, "item"));
-    match bound(p.bytes, p.frees) {
-        Some(b) if cells(&bytes(p.bytes)) + 3 + cells(&b) + cells(&count) <= w => lines.push(Line::from(vec![size, Span::styled(format!(" · {}{}", b, count), th.dim())])),
-        left_out => {
-            lines.push(Line::from(vec![size, Span::styled(count, th.dim())]));
-            lines.extend(left_out.map(|b| Line::from(Span::styled(b, th.dim()))));
-        }
-    }
+    lines.push(Line::from(vec![Span::styled(bytes(p.bytes), th.good().add_modifier(Modifier::BOLD)), Span::styled(format!(" in {}", crate::util::plural(p.count as u64, "item")), th.dim())]));
+    lines.extend(bound(p.bytes, p.frees).map(|b| Line::from(Span::styled(b, th.dim()))));
     if let Some(t) = p.target_bytes {
         lines.push(Line::from(Span::styled(format!("aims to free {}", bytes(t)), th.dim())));
     }

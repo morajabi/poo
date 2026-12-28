@@ -388,11 +388,7 @@ impl SizeCtx {
     }
 
     /// Sizes a directory tree without following symlinks or crossing devices.
-    pub fn size_dir(&self, path: &Path, dev: u64, exclude: &HashSet<PathBuf>) -> Sized {
-        self.size_dir_in(path, dev, exclude, &Links::default())
-    }
-
-    fn size_dir_in(&self, path: &Path, dev: u64, exclude: &HashSet<PathBuf>, links: &Links) -> Sized {
+    fn size_dir(&self, path: &Path, dev: u64, exclude: &HashSet<PathBuf>, links: &Links) -> Sized {
         if self.cancel.load(Ordering::Relaxed) {
             return Sized::default();
         }
@@ -432,7 +428,7 @@ impl SizeCtx {
         let sub: Vec<(String, Sized)> = dirs
             .par_iter()
             .map(|d| {
-                let mut s = self.size_dir_in(&d.path, dev, exclude, links);
+                let mut s = self.size_dir(&d.path, dev, exclude, links);
                 s.bytes += d.alloc;
                 s.frees += d.alloc;
                 self.remember(&d.path, s);
@@ -484,7 +480,7 @@ impl SizeCtx {
                     Some(m) if below.is_empty() => *m,
                     _ => {
                         let mut s = if below.is_empty() {
-                            self.size_dir_in(&d.path, dev, exclude, links)
+                            self.size_dir(&d.path, dev, exclude, links)
                         } else {
                             self.size_entries_delta(&read_entries(&d.path), dev, exclude, &below, links).0
                         };

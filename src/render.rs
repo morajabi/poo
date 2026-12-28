@@ -217,10 +217,7 @@ pub fn overview(r: &Report) {
         let size = if p.bytes > 0 { st.good(&rpad(&bytes(p.bytes), 9)) } else { st.dim(&rpad("–", 9)) };
         // The description wraps to two lines under itself; narrow terminals give it its own lines.
         let (first, rest_indent, room) = if desc_w >= 30 { (true, lead, desc_w) } else { (false, 4, w.saturating_sub(4)) };
-        let description = match bound(p.bytes, p.frees) {
-            Some(text) => format!("{text} · {}", p.description),
-            None => p.description.clone(),
-        };
+        let description = bound(p.bytes, p.frees).map_or(p.description.clone(), |b| format!("{b} · {}", p.description));
         let mut lines = wrap(&description, room, 0);
         if lines.len() > 2 {
             let tail = lines[1..].join(" ");
@@ -839,8 +836,7 @@ pub fn clean_summary(res: &crate::clean::CleanResult) {
         extra.push(format!("{} failed", res.failed));
     }
     // Free space only counts what the background erase has finished, and never gets shared blocks.
-    let erasing = res.erasing_frees;
-    let pending = if erasing > 0 { st.dim(&format!(" (+{} erasing)", bytes(erasing))) } else { String::new() };
+    let pending = if res.erasing_frees > 0 { st.dim(&format!(" (+{} erasing)", bytes(res.erasing_frees))) } else { String::new() };
     // "free 74.2 GB → 74.2 GB" says nothing: one number when they round the same.
     let free = if bytes(res.disk_free_before) == bytes(res.disk_free_after) {
         format!("{} {}", st.dim("· free"), st.bold(&bytes(res.disk_free_after)))

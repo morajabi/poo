@@ -103,7 +103,7 @@ fn build_output_in_an_orphaned_worktree_is_its_own_item() {
     // So do the terminal UI's review, the progress total, the question before cleaning and
     // the question for an agent.
     let review = Review { items: both.clone(), title: String::new(), mode: RiskLevel::Force, trash: false, dry: true, admits: vec![Ok(vec![]); 2], offset: 0, confirming: false, error: None };
-    assert_eq!(review.cleanable(), (2, folder.total_bytes));
+    assert_eq!(review.cleanable(), (2, folder.total_bytes, folder.total_frees));
     let progress = Cell::new(0);
     clean::clean_with(&both, &cat, &preview, Some(&|p| progress.set(p.total_bytes)));
     assert_eq!(progress.get(), folder.total_bytes);
