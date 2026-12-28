@@ -5,9 +5,9 @@
 use crate::catalog::Catalog;
 use crate::clean::{self, CleanOptions};
 use crate::config::{state_dir, Config, Schedule};
-use crate::model::{RiskLevel, Tier};
+use crate::model::{Report, RiskLevel, Tier};
 use crate::ops::Ctx;
-use crate::plan::Filter;
+use crate::plan::{Admission, Filter, PlanResult};
 use crate::scan::ScanOptions;
 use crate::util::{bytes, now, parse_bytes};
 use anyhow::{anyhow, bail, Context, Result};
@@ -23,6 +23,146 @@ pub const LABEL: &str = "com.morajabi.poo.scheduler";
 /// How often the scheduler wakes poo.
 pub const TICK_SECS: i64 = 900;
 
+/// What applies to a guard that does not set these itself. Saved schedules rely on them: to
+/// recommend other numbers, write them into the `guard` preset, which only new guards get, and
+/// leave these alone.
+///
+/// 5 and 10 GB: stopping where it starts would have the next build bring it back in minutes.
+const CLEAN_IN_USE_WHEN_FREE_BELOW: &str = "5G";
+const WAIT_IF_NOTHING_TO_CLEAN: &str = "1h";
+const SKIP_WAIT_IF_FREE_DROPS_BY: &str = "1G";
+const NOTIFY_MIN_FREED: &str = "100M";
+/// `clean_in_use_when_free_below` for a guard that leaves things in use alone, however full the disk is.
+const NEVER: &str = "never";
+
+/// Every setting of a schedule and what it does, in the order `poo schedule show` lists them.
+pub const KEYS: &[(&str, &str)] = &[
+    ("plan", "What it may clean: quick, stale, deep, emergency or a plan from a mod."),
+    ("every", "How often: 15m, 6h, 1d, 7d."),
+    ("at", "Time of day for daily and weekly runs, like 03:30."),
+    ("when_free_below", "Only run when less than this is free (5G or 10%). This makes it a low-disk guard."),
+    ("target_free", "Clean what nothing is using, but only until this much is free."),
+    ("clean_in_use_when_free_below", "If less than this is free after cleaning what nothing is using, also clean things in use, least regret first. `never` leaves them alone, however full the disk is."),
+    ("clean_in_use_until_free", "Stop cleaning things in use once this much is free. Not set: twice clean_in_use_when_free_below."),
+    ("wait_if_nothing_to_clean", "If the disk is still low and there is nothing more it may clean, wait this long before the next try (15m: no extra wait)."),
+    ("skip_wait_if_free_drops_by", "Do not sit out wait_if_nothing_to_clean if free space has dropped by this much since the last run."),
+    ("notify_min_freed", "Only notify if a run freed at least this much (0: any amount). Cleaning things in use always notifies."),
+    ("max_bytes", "Clean at most this much per run."),
+    ("buckets", "Only these buckets, separated by commas."),
+    ("exclude_buckets", "Never these buckets."),
+    ("tags", "Only rules with one of these tags."),
+    ("exclude_tags", "Never rules with one of these tags."),
+    ("notify", "Send notifications about what it cleaned: true or false."),
+    ("enabled", "Whether it runs on its own: true or false."),
+];
+
+/// The settings that only mean something with `when_free_below`.
+const GUARD_KEYS: [&str; 4] = ["clean_in_use_when_free_below", "clean_in_use_until_free", "wait_if_nothing_to_clean", "skip_wait_if_free_drops_by"];
+
+/// Changes settings from `key=value` words, for the CLI and MCP alike; the rest stay as they
+/// are. `default` (or `none`, where that is clear) goes back to not set.
+pub fn set(s: &mut Schedule, assignments: &[String]) -> Result<()> {
+    let mut t = toml::Table::try_from(&*s)?;
+    for a in assignments {
+        let (k, v) = a.split_once('=').map(|(k, v)| (k.trim(), v.trim())).ok_or_else(|| anyhow!("expected key=value, got `{}`", a))?;
+        if !KEYS.iter().any(|(x, _)| *x == k) {
+            bail!("unknown schedule setting `{}`; settings: {}", k, KEYS.iter().map(|(x, _)| *x).collect::<Vec<_>>().join(", "));
+        }
+        let word = v.to_ascii_lowercase();
+        let unset = match k {
+            // Said of cleaning things in use, `none` and `off` mean never, not the default.
+            "clean_in_use_when_free_below" => word == "default",
+            "wait_if_nothing_to_clean" | "skip_wait_if_free_drops_by" | "notify_min_freed" if word == "none" => bail!("{}={}: say `default` to go back to {}", k, v, default_of(k).unwrap_or("not set")),
+            _ => matches!(word.as_str(), "default" | "none" | ""),
+        };
+        if unset {
+            if matches!(k, "plan" | "every") {
+                bail!("a schedule needs `{}`", k);
+            }
+            t.remove(k);
+            continue;
+        }
+        let list = |v: &str| toml::Value::Array(v.split(',').map(str::trim).filter(|x| !x.is_empty()).map(|x| x.into()).collect());
+        let value = match k {
+            "buckets" | "exclude_buckets" | "tags" | "exclude_tags" => list(v),
+            "enabled" | "notify" => match word.as_str() {
+                "true" | "on" | "yes" => true.into(),
+                "false" | "off" | "no" => false.into(),
+                _ => bail!("{} is true or false, not `{}`", k, v),
+            },
+            "clean_in_use_when_free_below" if matches!(word.as_str(), "never" | "none" | "off" | "no" | "false" | "0") => NEVER.into(),
+            _ => v.into(),
+        };
+        t.insert(k.into(), value);
+    }
+    *s = t.try_into()?;
+    Ok(())
+}
+
+/// What applies when a guard does not set this one.
+fn default_of(key: &str) -> Option<&'static str> {
+    match key {
+        "clean_in_use_when_free_below" => Some(CLEAN_IN_USE_WHEN_FREE_BELOW),
+        "wait_if_nothing_to_clean" => Some(WAIT_IF_NOTHING_TO_CLEAN),
+        "skip_wait_if_free_drops_by" => Some(SKIP_WAIT_IF_FREE_DROPS_BY),
+        "notify_min_freed" => Some(NOTIFY_MIN_FREED),
+        _ => None,
+    }
+}
+
+/// What a guard goes by on a disk of this size, set or not. Empty for schedules that are not
+/// guards. A trigger or target below `clean_in_use_when_free_below` counts instead of it.
+pub fn effective(s: &Schedule, total: u64) -> std::collections::BTreeMap<&'static str, String> {
+    let mut out = std::collections::BTreeMap::new();
+    let Some(trigger) = &s.when_free_below else { return out };
+    let size = |v: &str| parse_amount(v, total).unwrap_or(u64::MAX);
+    let least = |vs: &[Option<&String>]| vs.iter().flatten().min_by_key(|v| size(v)).map(|v| v.to_string()).unwrap_or_default();
+    let or = |v: &Option<String>, k: &str| v.clone().or(default_of(k).map(String::from)).unwrap_or_default();
+    let mut below = or(&s.clean_in_use_when_free_below, "clean_in_use_when_free_below");
+    if below != NEVER {
+        below = least(&[Some(&below), Some(trigger), s.target_free.as_ref()]);
+        let until = s.clean_in_use_until_free.clone().filter(|u| size(u) >= size(&below)).unwrap_or_else(|| twice(&below));
+        out.insert("clean_in_use_until_free", least(&[Some(&until), s.target_free.as_ref()]));
+    }
+    out.insert("clean_in_use_when_free_below", below);
+    for k in ["wait_if_nothing_to_clean", "skip_wait_if_free_drops_by", "notify_min_freed"] {
+        out.insert(k, or(match k { "wait_if_nothing_to_clean" => &s.wait_if_nothing_to_clean, "skip_wait_if_free_drops_by" => &s.skip_wait_if_free_drops_by, _ => &s.notify_min_freed }, k));
+    }
+    out
+}
+
+/// "5G" as "10G", "2.5%" as "5%".
+fn twice(v: &str) -> String {
+    let at = v.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(v.len());
+    v[..at].parse::<f64>().map_or_else(|_| v.to_string(), |n| format!("{}{}", n * 2.0, v[at..].trim()))
+}
+
+/// What a schedule does, in plain words, with the numbers it goes by now.
+pub fn describe(s: &Schedule, auto: Tier, total: u64) -> String {
+    let what = match auto {
+        Tier::Junk => "junk",
+        Tier::Cold => "junk and what is unused",
+        Tier::Warm => "what nothing is using, then things in use,",
+        _ => "what nothing is using",
+    };
+    let max = s.max_bytes.as_ref().map(|m| format!(" At most {} per run.", m)).unwrap_or_default();
+    let Some(below) = &s.when_free_below else {
+        let at = s.at.as_ref().map(|a| format!(" at {}", a)).unwrap_or_default();
+        return format!("Every {}{}: runs plan `{}`, and goes no further than {}.{}", s.every, at, s.plan, what.trim_end_matches(','), max);
+    };
+    let e = effective(s, total);
+    let mut out = format!("Every {}, if less than {} is free: cleans {}", s.every, below, what);
+    out += &s.target_free.as_ref().map_or(" as far as the plan goes.".to_string(), |t| format!(" until {} is free.", t));
+    if auto != Tier::Warm {
+        out += &match e.get("clean_in_use_until_free") {
+            Some(until) => format!(" If less than {} is free even then: also cleans things in use, least regret first, until {} is free.", e["clean_in_use_when_free_below"], until),
+            None => " Never cleans things in use, however full the disk is.".into(),
+        };
+    }
+    out += &max;
+    out + &format!(" When there is nothing more it may clean, it looks again after {} or once another {} is gone.", e["wait_if_nothing_to_clean"], e["skip_wait_if_free_drops_by"])
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RunRecord {
     pub at: i64,
@@ -34,6 +174,9 @@ pub struct RunRecord {
     pub free_after: u64,
     #[serde(default)]
     pub message: String,
+    /// A guard cleaned all it may and free space is still below its trigger.
+    #[serde(default)]
+    pub still_low: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -60,6 +203,15 @@ fn save_state(s: &ScheduleState) {
     let p = state_path();
     let _ = std::fs::create_dir_all(p.parent().unwrap());
     let _ = crate::util::replace_file(&p, serde_json::to_vec_pretty(s).unwrap_or_default());
+}
+
+/// Changes the saved state as it is now. A run can take many minutes, and the scheduler, the
+/// app and the CLI all save here: a copy loaded before a run would undo what they saved.
+fn update_state(change: impl FnOnce(&mut ScheduleState)) -> ScheduleState {
+    let mut state = load_state();
+    change(&mut state);
+    save_state(&state);
+    state
 }
 
 pub fn parse_every(s: &str) -> Result<i64> {
@@ -142,8 +294,48 @@ pub fn validate(s: &Schedule, cat: &Catalog) -> Result<()> {
     if let Some(a) = &s.at {
         parse_at(a)?;
     }
-    for v in [&s.when_free_below, &s.target_free, &s.max_bytes].into_iter().flatten() {
-        parse_amount(v, 1_000_000_000_000)?;
+    // Percentages count from this disk, so a size and a percentage can be compared.
+    let total = crate::fsutil::disk_info(&crate::util::home()).total;
+    let amount = |k: &str, v: &str| -> Result<u64> {
+        // A bare 20 would be read as 20 bytes, which nobody means.
+        if v != "0" && v.parse::<f64>().is_ok() {
+            bail!("{}: `{}` needs a unit, like {}G or {}%", k, v, v, v);
+        }
+        parse_amount(v, total).map_err(|e| anyhow!("{}: {}", k, e))
+    };
+    if s.notify_min_freed.as_ref().is_some_and(|v| v.ends_with('%')) {
+        bail!("notify_min_freed is a size like 100M, not a percentage");
+    }
+    let (Some(trigger), below) = (&s.when_free_below, s.clean_in_use_when_free_below.as_deref().filter(|b| *b != NEVER)) else {
+        let set = [&s.clean_in_use_when_free_below, &s.clean_in_use_until_free, &s.wait_if_nothing_to_clean, &s.skip_wait_if_free_drops_by];
+        if let Some((k, _)) = GUARD_KEYS.iter().zip(set).find(|(_, v)| v.is_some()) {
+            bail!("{} only works with when_free_below, which makes a schedule a low-disk guard", k);
+        }
+        for (k, v) in [("target_free", &s.target_free), ("max_bytes", &s.max_bytes), ("notify_min_freed", &s.notify_min_freed)] {
+            v.as_ref().map(|v| amount(k, v)).transpose()?;
+        }
+        return Ok(());
+    };
+    let trigger_bytes = amount("when_free_below", trigger)?;
+    for (k, v) in [("max_bytes", &s.max_bytes), ("skip_wait_if_free_drops_by", &s.skip_wait_if_free_drops_by), ("notify_min_freed", &s.notify_min_freed)] {
+        v.as_ref().map(|v| amount(k, v)).transpose()?;
+    }
+    if let Some(t) = &s.target_free {
+        if amount("target_free", t)? < trigger_bytes {
+            bail!("target_free ({}) must be at least when_free_below ({})", t, trigger);
+        }
+    }
+    if let Some(b) = below {
+        amount("clean_in_use_when_free_below", b)?;
+    }
+    if let (Some(until), true) = (&s.clean_in_use_until_free, s.clean_in_use_when_free_below.as_deref() != Some(NEVER)) {
+        let below = below.unwrap_or(CLEAN_IN_USE_WHEN_FREE_BELOW);
+        if amount("clean_in_use_until_free", until)? < amount("clean_in_use_when_free_below", below)?.min(trigger_bytes) {
+            bail!("clean_in_use_until_free ({}) must be at least clean_in_use_when_free_below ({})", until, below);
+        }
+    }
+    if let Some(v) = &s.wait_if_nothing_to_clean {
+        parse_every(v).map_err(|e| anyhow!("wait_if_nothing_to_clean: {}", e))?;
     }
     Ok(())
 }
@@ -176,7 +368,51 @@ pub fn next_run(s: &Schedule, state: &ScheduleState) -> i64 {
     let last = state.last_run.get(&s.id).map(|r| r.at);
     let since = state.first_seen.get(&s.id).copied().unwrap_or(t);
     let next_tick = if (1..=t).contains(&state.last_tick) { state.last_tick + TICK_SECS } else { t };
-    due_at(s, last, since, t).max(next_tick).max(t)
+    due_at(s, last, since, t).max(next_tick).max(resting(s, state.last_run.get(&s.id)).unwrap_or(t)).max(t)
+}
+
+/// Until when a guard rests after a run that left it below its trigger with nothing more it
+/// may clean. None when it should look now: space is very low, or has dropped since.
+pub fn rests_until(s: &Schedule, last: Option<&RunRecord>, disk: &crate::model::DiskInfo) -> Option<i64> {
+    let last = last.filter(|r| r.still_low)?;
+    let e = effective(s, disk.total);
+    let below = in_use_limits(s, disk).ok()?.map_or(0, |l| l.0);
+    let drop = parse_amount(e.get("skip_wait_if_free_drops_by")?, disk.total).ok()?;
+    let urgent = disk.free < below || disk.free.saturating_add(drop) <= last.free_after;
+    (!urgent).then_some(last.at + parse_every(e.get("wait_if_nothing_to_clean")?).ok()?)
+}
+
+/// The earliest the app may run a guard again, by its own `every` and `wait_if_nothing_to_clean`.
+pub fn not_before(s: &Schedule, last: Option<&RunRecord>) -> i64 {
+    let t = now();
+    last.map_or(t, |l| due_at(s, Some(l.at), t, t)).max(resting(s, last).unwrap_or(0))
+}
+
+/// `rests_until` with the space free now.
+pub fn resting(s: &Schedule, last: Option<&RunRecord>) -> Option<i64> {
+    last.filter(|r| r.still_low)?;
+    rests_until(s, last, &crate::fsutil::disk_info(&crate::util::home())).filter(|&u| u > now())
+}
+
+/// The notification after a run, if it is worth one. `prev` is the run before it: a guard that
+/// stays below its trigger says so once, not every time.
+pub fn notice(s: &Schedule, prev: Option<&RunRecord>, rec: &RunRecord) -> Option<String> {
+    let took = rec.message.contains(TOOK_IN_USE);
+    let from = s.notify_min_freed.as_deref().or(s.when_free_below.as_ref().map(|_| NOTIFY_MIN_FREED));
+    let least = if took { 0 } else { from.and_then(parse_bytes).unwrap_or(0) }.max(1);
+    let freed = rec.freed_bytes >= least;
+    let newly_low = rec.still_low && !prev.is_some_and(|p| p.still_low && rec.at - p.at < 86_400);
+    if rec.status != "ran" || !(freed || newly_low) {
+        return None;
+    }
+    let mut text = if freed { format!("{} freed {}. ", s.id, bytes(rec.freed_bytes)) } else { String::new() };
+    text += &format!("{} free now.", bytes(rec.free_after));
+    if took {
+        text += " Space was still very low, so it also cleaned things you use.";
+    } else if newly_low {
+        text += &format!(" That is still below {}: the rest is in use or needs your OK, so it stays.", s.when_free_below.as_deref().unwrap_or_default());
+    }
+    Some(text)
 }
 
 /// Whether a run's record replaces the stored one. Busy runs keep the last real run so the
@@ -192,24 +428,17 @@ pub fn records(prev: Option<&RunRecord>, rec: &RunRecord) -> bool {
 
 pub fn presets() -> Vec<(&'static str, &'static str, Schedule)> {
     let mk = |id: &str, plan: &str, every: &str, at: Option<&str>, below: Option<&str>, target: Option<&str>| Schedule {
-        id: id.into(),
         plan: plan.into(),
         every: every.into(),
         at: at.map(String::from),
         when_free_below: below.map(String::from),
         target_free: target.map(String::from),
-        max_bytes: None,
-        buckets: vec![],
-        exclude_buckets: vec![],
-        tags: vec![],
-        exclude_tags: vec![],
-        enabled: true,
-        notify: true,
+        ..Schedule::new(id)
     };
     vec![
         ("nightly", "Every night at 03:30, clean everything nothing is using (plan `stale`).", mk("nightly", "stale", "1d", Some("03:30"), None, None)),
         ("quick", "Every 6 hours, clean junk only: logs, temp, crash reports.", mk("quick", "quick", "6h", None, None, None)),
-        ("guard", "Low-disk guard: every 15 minutes, if free space drops below 5 GB, clean what is not in use until 20 GB are free; only if that cannot get it back above 5 GB, also items in use, least regret first. Never removes items marked check first or kept.", mk("guard", "emergency", "15m", None, Some("5G"), Some("20G"))),
+        ("guard", "Low-disk guard: every 15 minutes, if free space drops below 5 GB, clean what is not in use until 20 GB are free. If less than 5 GB is free even then, also clean items in use, least regret first, only until 10 GB are free. Never removes items marked check first or kept. Every number can be changed: `poo schedule show guard`.", mk("guard", "emergency", "15m", None, Some("5G"), Some("20G"))),
         ("weekly", "Every Sunday-ish, a weekly `stale` run for machines that sleep at night.", mk("weekly", "stale", "7d", Some("12:00"), None, None)),
     ]
 }
@@ -766,8 +995,17 @@ pub(crate) fn not_needed(s: &Schedule, disk: &crate::model::DiskInfo) -> Result<
     Ok((disk.free >= parse_amount(b, disk.total)?).then(|| format!("{} free, at or above {}", bytes(disk.free), b)))
 }
 
-/// Both approval previews and runs apply the same limits and low-disk escalation.
-pub(crate) fn selection(ctx: &Ctx, s: &Schedule, report: &crate::model::Report) -> Result<(crate::plan::PlanResult, Tier, bool)> {
+/// Free space below which this guard may clean items in use, and at which it stops; none for
+/// other schedules and for guards that never do.
+fn in_use_limits(s: &Schedule, disk: &crate::model::DiskInfo) -> Result<Option<(u64, u64)>> {
+    let e = effective(s, disk.total);
+    let Some(until) = e.get("clean_in_use_until_free") else { return Ok(None) };
+    Ok(Some((parse_amount(&e["clean_in_use_when_free_below"], disk.total)?, parse_amount(until, disk.total)?)))
+}
+
+/// Both approval previews and runs apply the same limits and low-disk escalation. Reads free
+/// space from `report.disk`. The tier is how far the clean that follows may go.
+pub fn selection(ctx: &Ctx, s: &Schedule, report: &Report) -> Result<(PlanResult, Tier)> {
     let disk = &report.disk;
     let target = match &s.target_free {
         Some(t) => Some(parse_amount(t, disk.total)?.saturating_sub(report.disk.free)),
@@ -782,20 +1020,30 @@ pub(crate) fn selection(ctx: &Ctx, s: &Schedule, report: &crate::model::Report) 
     };
     // Schedules and the guard clean no further than `safety.auto_max_tier`, whatever the plan
     // says: what nothing is using goes first, and items in use stay.
-    let mut cap = ctx.cfg.safety.auto_tier();
-    let adm = |t: Tier| crate::plan::Admission { mode: RiskLevel::Standard, max_tier: Some(t), ..Default::default() };
-    let mut plan = crate::ops::make_plan(ctx, report, &s.plan, target, &filter, adm(cap))?;
-    // Unless that is not enough: a guard still below its trigger after cleaning everything up
-    // to the cap is a disk about to fill, and builds failing for lack of space cost more than
-    // rebuilding caches. Then the plan goes on, least regret first, as far as it allows.
-    if let (Some(below), true) = (&s.when_free_below, cap.rank() < Tier::Warm.rank()) {
-        let threshold = parse_amount(below, disk.total)?;
-        if disk.free.saturating_add(plan.bytes) < threshold {
-            let wider = crate::ops::make_plan(ctx, report, &s.plan, target, &filter, adm(Tier::Warm))?;
-            if wider.bytes > plan.bytes {
-                plan = wider;
-                cap = Tier::Warm;
+    let auto = ctx.cfg.safety.auto_tier();
+    let adm = |t: Tier| Admission { mode: RiskLevel::Standard, max_tier: Some(t), ..Default::default() };
+    let mut plan = crate::ops::make_plan(ctx, report, &s.plan, target, &filter, adm(auto))?;
+    // Unless the disk is about to fill: builds failing for lack of space cost more than
+    // rebuilding caches. The guard then goes on to items in use, least regret first, just far
+    // enough that the next build fits. Not up to `target_free`: being a little short must not
+    // cost everything in use. Each step adds to the ones before, which stay whole: one plan for all of it
+    // could keep unused items and take a big one in use instead.
+    if let Some((below, until)) = in_use_limits(s, disk)? {
+        let mut done = auto;
+        for next in [Tier::Idle, Tier::Warm] {
+            let free = disk.free.saturating_add(plan.bytes);
+            if free >= below || next.rank() <= done.rank() {
+                continue;
             }
+            // What a picked worktree takes along is already counted in its size.
+            let taken: Vec<PathBuf> = plan.items.iter().filter(|i| i.takes_nested()).map(|i| PathBuf::from(&i.path)).collect();
+            let mut rest = report.clone();
+            rest.items.retain(|i| i.tier.rank() > done.rank() && !taken.iter().any(|t| std::path::Path::new(&i.path).starts_with(t)));
+            let more = crate::ops::make_plan(ctx, &rest, &s.plan, Some(until - free), &filter, adm(next))?;
+            plan.bytes += more.bytes;
+            plan.count += more.count;
+            plan.items.extend(more.items);
+            done = next;
         }
     }
     if let Some(m) = &s.max_bytes {
@@ -811,13 +1059,45 @@ pub(crate) fn selection(ctx: &Ctx, s: &Schedule, report: &crate::model::Report) 
         plan.bytes = sum;
         plan.count = plan.items.len();
     }
-    let escalated = plan.items.iter().any(|i| i.tier.rank() > ctx.cfg.safety.auto_tier().rank());
-    Ok((plan, cap, escalated))
+    let cap = plan.items.iter().map(|i| i.tier).chain([auto]).max_by_key(|t| t.rank()).unwrap_or(auto);
+    Ok((plan, cap))
 }
 
-/// Runs one schedule now. `dry_run` previews without deleting.
+/// Runs one schedule now. `dry_run` previews without deleting. A real run is logged and saved
+/// as the schedule's last run here, so it counts whoever started it: the scheduler, the app,
+/// the CLI or an agent.
 pub fn run(ctx: &Ctx, s: &Schedule, dry_run: bool) -> Result<RunRecord> {
-    let dry_run = dry_run || crate::clean::read_only();
+    let dry_run = dry_run || clean::read_only();
+    let res = run_now(ctx, s, dry_run);
+    if !dry_run {
+        record_run(&s.id, &res);
+    }
+    res
+}
+
+/// Logs a real run and saves it as the schedule's last one. A busy schedule did not run.
+fn record_run(id: &str, res: &Result<RunRecord>) {
+    let rec = match res {
+        Ok(rec) if rec.status == "busy" => return,
+        Ok(rec) => {
+            let note = if rec.status == "ran" && !rec.message.is_empty() { format!("; {}", rec.message) } else { String::new() };
+            log_line(&format!("{}: {} freed {} ({} cleaned, {} skipped, {} failed){}", id, rec.status, bytes(rec.freed_bytes), rec.cleaned, rec.skipped, rec.failed, note));
+            rec.clone()
+        }
+        Err(e) => {
+            log_line(&format!("{}: failed: {:#}", id, e));
+            RunRecord { at: now(), status: "error".into(), message: format!("{:#}", e), ..Default::default() }
+        }
+    };
+    update_state(|state| {
+        if records(state.last_run.get(id), &rec) {
+            state.last_run.insert(id.to_string(), rec);
+            state.first_seen.remove(id);
+        }
+    });
+}
+
+fn run_now(ctx: &Ctx, s: &Schedule, dry_run: bool) -> Result<RunRecord> {
     let disk = crate::fsutil::disk_info(&crate::util::home());
     if let Some(message) = not_needed(s, &disk)? {
         return Ok(RunRecord {
@@ -834,7 +1114,7 @@ pub fn run(ctx: &Ctx, s: &Schedule, dry_run: bool) -> Result<RunRecord> {
     };
     // Always rescan (from the journal when possible): never act on an old picture of the disk.
     let report = crate::scan::scan_auto_saved(&ctx.cfg, &ctx.cat, &ScanOptions::default())?;
-    let (plan, cap, escalated) = selection(ctx, s, &report)?;
+    let (plan, cap) = selection(ctx, s, &report)?;
     let mut opts = CleanOptions::from_config(&ctx.cfg, RiskLevel::Standard, dry_run, &format!("schedule:{}", s.id));
     opts.max_tier = Some(cap);
     // systemd closes a oneshot service's control group on exit. Finish erasing
@@ -842,11 +1122,17 @@ pub fn run(ctx: &Ctx, s: &Schedule, dry_run: bool) -> Result<RunRecord> {
     #[cfg(target_os = "linux")]
     { opts.background_delete = false; }
     let res = clean::clean(&plan.items, &ctx.cat, &opts);
+    // With a maximum per run there can be more to clean, so that one goes on at the next tick.
+    let still_low = match (&s.when_free_below, &s.max_bytes) {
+        (Some(below), None) => report.disk.free.saturating_add(res.freed_bytes) < parse_amount(below, report.disk.total)?,
+        _ => false,
+    };
+    let message = run_note(ctx, s, &report, &plan, &res, still_low)?;
     let mut report = report;
     if !dry_run {
         crate::ops::forget_cleaned(ctx, &mut report, &res);
     }
-    let rec = RunRecord {
+    Ok(RunRecord {
         at: now(),
         status: if dry_run { "dry-run".into() } else { "ran".into() },
         freed_bytes: res.freed_bytes,
@@ -854,59 +1140,68 @@ pub fn run(ctx: &Ctx, s: &Schedule, dry_run: bool) -> Result<RunRecord> {
         skipped: res.skipped,
         failed: res.failed,
         free_after: res.disk_free_after,
-        message: res.read_only.clone().or_else(|| res.snapshot_note.clone()).unwrap_or_else(|| {
-            if escalated {
-                format!("still below {} after cleaning what nothing uses, so it also cleaned items in use", s.when_free_below.as_deref().unwrap_or_default())
-            } else {
-                String::new()
-            }
-        }),
-    };
-    Ok(rec)
+        message,
+        still_low,
+    })
+}
+
+/// In the message of a run that cleaned items in use. Poo.app looks for "items in use".
+const TOOK_IN_USE: &str = "it also cleaned items in use";
+
+/// What a person should know about a run beyond its numbers.
+fn run_note(ctx: &Ctx, s: &Schedule, report: &Report, plan: &PlanResult, res: &clean::CleanResult, still_low: bool) -> Result<String> {
+    let mut notes: Vec<String> = res.read_only.iter().cloned().collect();
+    // From the results, not the plan: the clean checks every item again and can skip it.
+    // With `auto_max_tier = "warm"` items in use are part of every run, not worth a note.
+    let in_use = |id: &str| plan.items.iter().any(|i| i.id == id && i.tier == Tier::Warm);
+    let took = ctx.cfg.safety.auto_tier() != Tier::Warm
+        && res.results.iter().any(|r| matches!(r.status.as_str(), "cleaned" | "would-clean") && in_use(&r.id));
+    if let (true, Some((below, _))) = (took, in_use_limits(s, &report.disk)?) {
+        let what = if res.dry_run { "it would also clean items in use" } else { TOOK_IN_USE };
+        notes.push(format!("less than {} free after cleaning what nothing uses, so {}", bytes(below), what));
+    } else if let (true, Some(trigger)) = (still_low, &s.when_free_below) {
+        notes.push(format!("still below {}; the rest is in use or needs your OK, so it stays", trigger));
+    }
+    notes.extend(res.snapshot_note.clone());
+    Ok(notes.join("; "))
 }
 
 /// Run whichever schedules are due at this tick.
 pub fn tick() -> Result<Vec<(String, RunRecord)>> {
     let ctx = Ctx::load().context("loading config")?;
-    let mut state = load_state();
     let t = now();
-    state.last_tick = t;
-    // Only enabled schedules that have not run yet keep a first-seen time.
-    let waiting: Vec<&str> = ctx.cfg.schedule.iter().filter(|s| s.enabled && !state.last_run.contains_key(&s.id)).map(|s| s.id.as_str()).collect();
-    state.first_seen.retain(|id, _| waiting.contains(&id.as_str()));
+    // Saved before the runs: each one saves its own record when it is done.
+    let state = update_state(|state| {
+        state.last_tick = t;
+        // Only enabled schedules that have not run yet keep a first-seen time.
+        let waiting: Vec<&str> = ctx.cfg.schedule.iter().filter(|s| s.enabled && !state.last_run.contains_key(&s.id)).map(|s| s.id.as_str()).collect();
+        state.first_seen.retain(|id, _| waiting.contains(&id.as_str()));
+        for id in waiting {
+            state.first_seen.entry(id.to_string()).or_insert(t);
+        }
+    });
     let mut done = vec![];
     for s in ctx.cfg.schedule.iter().filter(|s| s.enabled) {
-        let prev = state.last_run.get(&s.id).cloned();
+        // Read again: the app may have run this one while the schedule before it was cleaning.
+        let prev = load_state().last_run.get(&s.id).or(state.last_run.get(&s.id)).cloned();
         let last = prev.as_ref().map(|r| r.at);
-        let since = if last.is_none() { *state.first_seen.entry(s.id.clone()).or_insert(t) } else { t };
-        if t < due_at(s, last, since, t) {
+        let since = state.first_seen.get(&s.id).copied().unwrap_or(t);
+        if t < due_at(s, last, since, t) || resting(s, prev.as_ref()).is_some() {
             continue;
         }
         match run(&ctx, s, false) {
-            Ok(rec) if rec.status == "busy" => {
-                log_line(&format!("{}: {}; trying again next tick", s.id, rec.message));
-                done.push((s.id.clone(), rec));
-            }
             Ok(rec) => {
-                log_line(&format!("{}: {} freed {} ({} cleaned, {} skipped, {} failed)", s.id, rec.status, bytes(rec.freed_bytes), rec.cleaned, rec.skipped, rec.failed));
-                if s.notify && ctx.cfg.app.notify_cleans && rec.status == "ran" && rec.freed_bytes > 0 {
-                    notify("poo", &format!("{} freed {}. {} free now.", s.id, bytes(rec.freed_bytes), bytes(rec.free_after)));
+                if rec.status == "busy" {
+                    log_line(&format!("{}: {}; trying again next tick", s.id, rec.message));
                 }
-                if records(prev.as_ref(), &rec) {
-                    state.last_run.insert(s.id.clone(), rec.clone());
-                    state.first_seen.remove(&s.id);
+                if let (true, Some(text)) = (s.notify && ctx.cfg.app.notify_cleans, notice(s, prev.as_ref(), &rec)) {
+                    notify("poo", &text);
                 }
                 done.push((s.id.clone(), rec));
             }
-            Err(e) => {
-                log_line(&format!("{}: failed: {:#}", s.id, e));
-                crate::telemetry::schedule_failed(&s.id, &format!("{:#}", e));
-                state.last_run.insert(s.id.clone(), RunRecord { at: now(), status: "error".into(), message: format!("{:#}", e), ..Default::default() });
-                state.first_seen.remove(&s.id);
-            }
+            Err(e) => crate::telemetry::schedule_failed(&s.id, &format!("{:#}", e)),
         }
     }
-    save_state(&state);
     Ok(done)
 }
 

@@ -8931,6 +8931,70 @@
         }
       }
     },
+    "Also clean things in use": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auch Dinge in Verwendung bereinigen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Limpiar también cosas en uso"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nettoyer aussi les éléments utilisés"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pulisci anche elementi in uso"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用中のものもクリーンアップ"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "사용 중인 항목도 정리"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Limpar também coisas em uso"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Очищать и используемое"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "也清理使用中的内容"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "也清理使用中的項目"
+          }
+        }
+      }
+    },
     "Also cleans recently used items and checkouts an agent has open. Check what Poo will save before you clean.": {
       "localizations": {
         "de": {
@@ -9439,6 +9503,70 @@
           "stringUnit": {
             "state": "translated",
             "value": "匿名錯誤報告"
+          }
+        }
+      }
+    },
+    "Any amount": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Jede Menge"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cualquier cantidad"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "N’importe quelle quantité"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Qualsiasi quantità"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "すべて"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "모두"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Qualquer quantidade"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Любой объём"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "任意大小"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "任意大小"
           }
         }
       }
@@ -10915,66 +11043,136 @@
         }
       }
     },
-    "Below 5 GB free, clean until 20 GB are free": {
+    "Below %@ free": {
       "localizations": {
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Unter 5 GB frei bereinigen, bis 20 GB frei sind"
+            "value": "Unter %@ frei"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Por debajo de 5 GB libres, limpiar hasta que haya 20 GB libres"
+            "value": "Con menos de %@ libres"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Sous 5 Go disponibles, nettoyer jusqu’à avoir 20 Go disponibles"
+            "value": "Sous %@ disponibles"
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Sotto i 5 GB disponibili, pulisce finché non ci sono 20 GB disponibili"
+            "value": "Sotto i %@ disponibili"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "空きが 5 GB を下回ったら、20 GB 空くまでクリーンアップ"
+            "value": "空きが %@ 未満"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "여유 공간이 5 GB 미만이면 20 GB가 확보될 때까지 정리"
+            "value": "여유 공간 %@ 미만"
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Abaixo de 5 GB livres, limpar até ter 20 GB livres"
+            "value": "Abaixo de %@ livres"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Если свободно меньше 5 ГБ, очищать, пока не освободится 20 ГБ"
+            "value": "Если свободно меньше %@"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "可用空间低于 5 GB 时，清理到有 20 GB 可用为止"
+            "value": "可用空间低于 %@"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "可用空間低於 5 GB 時，清理到有 20 GB 可用"
+            "value": "可用空間低於 %@"
+          }
+        }
+      }
+    },
+    "Below %@ free, clean until %@ are free": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unter %1$@ frei bereinigen, bis %2$@ frei sind"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Por debajo de %1$@ libres, limpiar hasta que haya %2$@ libres"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sous %1$@ disponibles, nettoyer jusqu’à avoir %2$@ disponibles"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sotto i %1$@ disponibili, pulisce finché non ci sono %2$@ disponibili"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "空きが %1$@ を下回ったら、%2$@ 空くまでクリーンアップ"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "여유 공간이 %1$@ 미만이면 %2$@가 확보될 때까지 정리"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abaixo de %1$@ livres, limpar até ter %2$@ livres"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Если свободно меньше %1$@, очищать, пока не освободится %2$@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可用空间低于 %1$@ 时，清理到有 %2$@ 可用为止"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可用空間低於 %1$@ 時，清理到有 %2$@ 可用"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "new",
+            "value": "Below %1$@ free, clean until %2$@ are free"
           }
         }
       }
@@ -13994,66 +14192,66 @@
         }
       }
     },
-    "Cleans what nothing is using, oldest and cheapest first. Only if that can't get back above the threshold does it clean things in use, least regret first. Never removes big downloads like simulator runtimes or models; those wait for you. Checks every minute while Poo runs.": {
+    "Cleans what nothing is using, oldest and cheapest first. Never removes big downloads like simulator runtimes or models; those wait for you. Checks every minute while Poo runs. Your agent can set these too, or use `poo schedule set guard` in Terminal.": {
       "localizations": {
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Bereinigt, was nichts nutzt, Ältestes und Günstigstes zuerst. Nur wenn das nicht reicht, um wieder über den Schwellenwert zu kommen, werden auch Dinge in Verwendung bereinigt, das am wenigsten Bedauerliche zuerst. Entfernt nie große Downloads wie Simulator-Runtimes oder Modelle; die warten auf dich. Prüft jede Minute, solange Poo läuft."
+            "value": "Bereinigt, was nichts nutzt, Ältestes und Günstigstes zuerst. Entfernt nie große Downloads wie Simulator-Runtimes oder Modelle; die warten auf dich. Prüft jede Minute, solange Poo läuft. Auch dein Agent kann das einstellen, oder du nutzt `poo schedule set guard` im Terminal."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Limpia lo que nada está usando, empezando por lo más antiguo y lo que menos cuesta recuperar. Solo si así no se vuelve a superar el umbral, limpia cosas en uso, empezando por lo que menos echarás de menos. Nunca elimina descargas grandes como runtimes de simulador o modelos; esas esperan a que decidas tú. Comprueba cada minuto mientras Poo está abierto."
+            "value": "Limpia lo que nada está usando, empezando por lo más antiguo y lo que menos cuesta recuperar. Nunca elimina descargas grandes como runtimes de simulador o modelos; esas esperan a que decidas tú. Comprueba cada minuto mientras Poo está abierto. Tu agente también puede ajustarlo, o usa `poo schedule set guard` en Terminal."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Nettoie ce que rien n’utilise, du plus ancien et du moins coûteux au plus récent. Seulement si cela ne suffit pas à repasser au-dessus du seuil, nettoie des éléments utilisés, en commençant par ceux que vous regretterez le moins. Ne supprime jamais les gros téléchargements comme les runtimes de simulateur ou les modèles ; ils vous attendent. Vérifie chaque minute tant que Poo est ouvert."
+            "value": "Nettoie ce que rien n’utilise, du plus ancien et du moins coûteux au plus récent. Ne supprime jamais les gros téléchargements comme les runtimes de simulateur ou les modèles ; ils vous attendent. Vérifie chaque minute tant que Poo est ouvert. Votre agent peut aussi régler tout cela, ou utilisez `poo schedule set guard` dans Terminal."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Pulisce ciò che nulla sta usando, partendo dal più vecchio e meno costoso. Solo se così non torna sopra la soglia pulisce elementi in uso, partendo da quelli di cui ti pentiresti meno. Non rimuove mai download pesanti come runtime dei simulatori o modelli: quelli aspettano te. Controlla ogni minuto mentre Poo è in esecuzione."
+            "value": "Pulisce ciò che nulla sta usando, partendo dal più vecchio e meno costoso. Non rimuove mai download pesanti come runtime dei simulatori o modelli: quelli aspettano te. Controlla ogni minuto mentre Poo è in esecuzione. Anche il tuo agente può regolarlo, oppure usa `poo schedule set guard` nel Terminale."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "何も使っていないものを、古くて再作成が容易なものから順にクリーンアップします。それでもしきい値を上回るほど空かない場合にのみ、使用中のものを影響の少ない順にクリーンアップします。シミュレータランタイムやモデルのような大きなダウンロードは削除せず、判断をあなたに任せます。Poo の実行中は 1 分ごとに確認します。"
+            "value": "何も使っていないものを、古くて再作成が容易なものから順にクリーンアップします。シミュレータランタイムやモデルのような大きなダウンロードは削除せず、判断をあなたに任せます。Poo の実行中は 1 分ごとに確認します。エージェントに設定を任せることも、ターミナルで `poo schedule set guard` を使うこともできます。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "아무것도 사용하지 않는 항목부터, 오래되고 복구 비용이 적은 순서로 정리합니다. 그래도 기준치 위로 회복되지 않을 때에만 사용 중인 항목을 아쉬움이 적은 순서로 정리합니다. 시뮬레이터 런타임이나 모델 같은 대용량 다운로드는 절대 제거하지 않고 사용자에게 맡깁니다. Poo가 실행 중일 때 1분마다 확인합니다."
+            "value": "아무것도 사용하지 않는 항목부터, 오래되고 복구 비용이 적은 순서로 정리합니다. 시뮬레이터 런타임이나 모델 같은 대용량 다운로드는 절대 제거하지 않고 사용자에게 맡깁니다. Poo가 실행 중일 때 1분마다 확인합니다. 에이전트가 설정하게 하거나 터미널에서 `poo schedule set guard`를 사용할 수도 있습니다."
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Limpa o que nada está usando, do mais antigo e barato primeiro. Só se isso não bastar para voltar acima do limite, limpa coisas em uso, começando pelo que menos fará falta. Nunca remove grandes downloads como runtimes de simulador ou modelos; esses esperam por você. Verifica a cada minuto enquanto o Poo está aberto."
+            "value": "Limpa o que nada está usando, do mais antigo e barato primeiro. Nunca remove grandes downloads como runtimes de simulador ou modelos; esses esperam por você. Verifica a cada minuto enquanto o Poo está aberto. Seu agente também pode ajustar isso, ou use `poo schedule set guard` no Terminal."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Очищает то, что ничто не использует, начиная с самого старого и дешёвого. Только если этого не хватает, чтобы подняться выше порога, очищает используемое, начиная с наименее ценного. Никогда не удаляет большие загрузки вроде сред выполнения симуляторов или моделей — они ждут вашего решения. Проверяет каждую минуту, пока Poo работает."
+            "value": "Очищает то, что ничто не использует, начиная с самого старого и дешёвого. Никогда не удаляет большие загрузки вроде сред выполнения симуляторов или моделей — они ждут вашего решения. Проверяет каждую минуту, пока Poo работает. Это может настроить и ваш агент, или используйте `poo schedule set guard` в Терминале."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "先清理未被使用的内容，从最旧、代价最小的开始。只有这样仍无法回到阈值以上时，才会清理使用中的内容，从最不可惜的开始。绝不移除模拟器运行时或模型等大型下载，这些留给你决定。Poo 运行时每分钟检查一次。"
+            "value": "先清理未被使用的内容，从最旧、代价最小的开始。绝不移除模拟器运行时或模型等大型下载，这些留给你决定。Poo 运行时每分钟检查一次。你的代理也可以设置这些，或在终端中使用 `poo schedule set guard`。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "先清理沒在使用的項目，從最舊、重建成本最低的開始。只有在這樣仍無法回到門檻以上時，才會清理使用中的項目，從最不可惜的開始。絕不移除模擬器執行環境或模型等大型下載項目，這些會留給你決定。Poo 執行時每分鐘檢查一次。"
+            "value": "先清理沒在使用的項目，從最舊、重建成本最低的開始。絕不移除模擬器執行環境或模型等大型下載項目，這些會留給你決定。Poo 執行時每分鐘檢查一次。你的代理也可以設定這些，或在終端機中使用 `poo schedule set guard`。"
           }
         }
       }
@@ -22578,70 +22776,6 @@
         }
       }
     },
-    "If the disk is still nearly full after cleaning what nothing uses, the low-disk guard also cleans items in use, least regret first. Active, check-first and kept items are only cleaned when you pick them.": {
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ist die Festplatte nach dem Bereinigen dessen, was nichts nutzt, immer noch fast voll, bereinigt der Speicherwächter auch Objekte in Verwendung, das am wenigsten Bedauerliche zuerst. Gerade aktive, erst zu prüfende und behaltene Objekte werden nur bereinigt, wenn du sie auswählst."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Si el disco sigue casi lleno después de limpiar lo que nada usa, la protección por poco espacio también limpia ítems en uso, empezando por lo que menos echarás de menos. Los ítems Activo, Revisar antes y Conservado solo se limpian cuando los eliges tú."
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Si le disque est toujours presque plein après le nettoyage de ce que rien n’utilise, la protection disque plein nettoie aussi les éléments utilisés, en commençant par ceux que vous regretterez le moins. Les éléments actifs, à vérifier et conservés ne sont nettoyés que si vous les choisissez."
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Se il disco è ancora quasi pieno dopo aver pulito ciò che nulla usa, la protezione disco pieno pulisce anche elementi in uso, partendo da quelli di cui ti pentiresti meno. Gli elementi attivi, da controllare e conservati vengono puliti solo se li scegli tu."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "何も使っていないものをクリーンアップしてもディスクがほぼいっぱいのままなら、容量不足ガードは使用中の項目も影響の少ない順にクリーンアップします。稼働中、要確認、保持の項目は、あなたが選んだときだけクリーンアップされます。"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "아무것도 사용하지 않는 항목을 정리한 후에도 디스크가 거의 가득 차 있으면, 디스크 부족 방지 기능이 사용 중인 항목도 아쉬움이 적은 순서로 정리합니다. 현재 활성, 먼저 확인, 유지됨 항목은 직접 선택할 때만 정리됩니다."
-          }
-        },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Se o disco continuar quase cheio depois de limpar o que nada usa, a proteção de disco cheio também limpa itens em uso, começando pelo que menos fará falta. Itens ativos, a verificar antes e mantidos só são limpos quando você os escolhe."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Если после очистки неиспользуемого диск всё ещё почти заполнен, защита от нехватки места очищает и используемые объекты, начиная с наименее ценных. Объекты «Активно сейчас», «Сначала проверить» и «Сохранено» очищаются, только когда вы их выберете."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "如果清理未被使用的内容后磁盘仍接近已满，低空间守护还会清理使用中的条目，从最不可惜的开始。当前活跃、先检查和已保留的条目只会在你选中时清理。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "如果清理完沒有東西在用的項目後，磁碟仍幾乎全滿，低磁碟空間防護也會清理使用中的項目，從最不可惜的開始。正在使用、先檢查和保留的項目，只有在你選取時才會清理。"
-          }
-        }
-      }
-    },
     "In use": {
       "localizations": {
         "de": {
@@ -23726,6 +23860,70 @@
           "stringUnit": {
             "state": "translated",
             "value": "在你離開時安靜地安裝"
+          }
+        }
+      }
+    },
+    "It always tells you when it cleaned things in use.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wenn Dinge in Verwendung bereinigt wurden, erfährst du es immer."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Siempre te avisa cuando limpia cosas en uso."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vous êtes toujours prévenu quand des éléments utilisés ont été nettoyés."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ti avvisa sempre quando ha pulito elementi in uso."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用中のものをクリーンアップしたときは必ず通知します。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "사용 중인 항목을 정리하면 항상 알려 줍니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Você sempre é avisado quando coisas em uso são limpas."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Об очистке используемого сообщается всегда."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清理了使用中的内容时，始终会通知你。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清理了使用中的項目時，一律會通知你。"
           }
         }
       }
@@ -27130,6 +27328,70 @@
         }
       }
     },
+    "More options": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Weitere Optionen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Más opciones"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Plus d’options"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Altre opzioni"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "その他のオプション"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "추가 옵션"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mais opções"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Дополнительно"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更多选项"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更多選項"
+          }
+        }
+      }
+    },
     "More plans": {
       "localizations": {
         "de": {
@@ -30528,6 +30790,70 @@
         }
       }
     },
+    "Notify me when it frees at least": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Benachrichtigen, wenn mindestens so viel frei wird"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Avisarme cuando libere al menos"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Me prévenir quand il libère au moins"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Avvisami quando libera almeno"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通知する最小の解放量"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "알림을 받을 최소 확보량"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Avisar quando liberar pelo menos"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Уведомлять, если освобождено не меньше"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "释放至少这么多时通知我"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "釋放至少這麼多時通知我"
+          }
+        }
+      }
+    },
     "Notify me when space runs low": {
       "localizations": {
         "de": {
@@ -30908,6 +31234,70 @@
           "stringUnit": {
             "state": "translated",
             "value": "自行清理"
+          }
+        }
+      }
+    },
+    "Only if cleaning what nothing uses is not enough. They come back with the next build or download.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nur wenn es nicht reicht, zu bereinigen, was nichts nutzt. Sie kommen mit dem nächsten Build oder Download zurück."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Solo si no basta con limpiar lo que nada usa. Vuelven con la próxima compilación o descarga."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Seulement si nettoyer ce que rien n’utilise ne suffit pas. Ils reviennent au prochain build ou téléchargement."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Solo se pulire ciò che nulla usa non basta. Tornano con la prossima build o il prossimo download."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "何も使っていないもののクリーンアップで足りない場合のみ。次のビルドやダウンロードで元に戻ります。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "아무것도 사용하지 않는 항목을 정리해도 부족할 때만 정리합니다. 다음 빌드나 다운로드 때 다시 생깁니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Só se limpar o que nada usa não bastar. Elas voltam no próximo build ou download."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Только если очистки неиспользуемого не хватает. Всё вернётся при следующей сборке или загрузке."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅在清理未被使用的内容后仍不够时。它们会在下次构建或下载时恢复。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "僅在清理沒在使用的項目後仍不夠時。它們會在下次建置或下載時恢復。"
           }
         }
       }
@@ -41726,6 +42116,70 @@
         }
       }
     },
+    "Sooner if space keeps dropping.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Früher, wenn der Platz weiter schwindet."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antes si el espacio sigue bajando."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Plus tôt si l’espace continue de baisser."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prima, se lo spazio continua a diminuire."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "空き容量が減り続ける場合は早めに確認します。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "공간이 계속 줄어들면 더 일찍 확인합니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antes, se o espaço continuar caindo."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Раньше, если места становится всё меньше."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "如果空间持续减少，会更早检查。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "如果空間持續減少，會更早檢查。"
+          }
+        }
+      }
+    },
     "Sort By": {
       "localizations": {
         "de": {
@@ -41982,6 +42436,70 @@
         }
       }
     },
+    "Space is still low": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Speicherplatz ist noch immer knapp"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sigue quedando poco espacio"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "L’espace est toujours faible"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lo spazio è ancora poco"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "空き容量はまだ少ない状態です"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "여유 공간이 아직 부족합니다"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O espaço continua baixo"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Места по-прежнему мало"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可用空间仍然不足"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可用空間仍然不足"
+          }
+        }
+      }
+    },
     "Space macOS can use now.": {
       "localizations": {
         "de": {
@@ -42110,66 +42628,66 @@
         }
       }
     },
-    "Space was still low, so it also cleaned builds you use. They come back when you rebuild.": {
+    "Space was still very low, so it also cleaned builds and caches you use. They come back with the next build or download.": {
       "localizations": {
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Der Speicher war noch knapp, daher wurden auch Builds bereinigt, die du nutzt. Sie kommen zurück, wenn du neu baust."
+            "value": "Der Speicher war immer noch sehr knapp, daher wurden auch Builds und Caches bereinigt, die du nutzt. Sie kommen mit dem nächsten Build oder Download zurück."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Seguía quedando poco espacio, así que también se limpiaron compilaciones que usas. Vuelven cuando recompiles."
+            "value": "Seguía quedando muy poco espacio, así que también se limpiaron compilaciones y cachés que usas. Vuelven con la próxima compilación o descarga."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "L’espace était toujours faible, des compilations que vous utilisez ont donc aussi été nettoyées. Elles reviennent à la recompilation."
+            "value": "L’espace était toujours très faible, des compilations et des caches que vous utilisez ont donc aussi été nettoyés. Ils reviennent à la prochaine compilation ou au prochain téléchargement."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Lo spazio era ancora poco, quindi ha pulito anche build che usi. Tornano quando ricompili."
+            "value": "Lo spazio era ancora pochissimo, quindi ha pulito anche build e cache che usi. Tornano con la prossima build o il prossimo download."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "まだ空き容量が少なかったため、使用中のビルドもクリーンアップしました。再ビルドすると戻ります。"
+            "value": "まだ空き容量が非常に少なかったため、使用中のビルドとキャッシュもクリーンアップしました。次回のビルドやダウンロードで戻ります。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "공간이 여전히 부족해 사용 중인 빌드도 정리했습니다. 다시 빌드하면 복구됩니다."
+            "value": "공간이 여전히 매우 부족해 사용 중인 빌드와 캐시도 정리했습니다. 다음 빌드나 다운로드 때 복구됩니다."
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "O espaço continuava baixo, então também limpou builds que você usa. Eles voltam quando você recompilar."
+            "value": "O espaço continuava muito baixo, então também limpou builds e caches que você usa. Eles voltam no próximo build ou download."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Места всё ещё было мало, поэтому очищены и используемые сборки. Они вернутся после пересборки."
+            "value": "Места всё ещё было очень мало, поэтому очищены и используемые сборки и кэши. Они вернутся при следующей сборке или загрузке."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "空间仍然不足，因此也清理了你在用的构建产物。重新构建后即可恢复。"
+            "value": "空间仍然严重不足，因此也清理了你在用的构建产物和缓存。下次构建或下载后即可恢复。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "空間仍然不足，所以也清理了你在用的建置。重新建置時就會回來。"
+            "value": "空間仍然嚴重不足，所以也清理了你在用的建置和快取。下次建置或下載時就會回來。"
           }
         }
       }
@@ -42624,6 +43142,70 @@
           "stringUnit": {
             "state": "translated",
             "value": "停止清理"
+          }
+        }
+      }
+    },
+    "Stop cleaning things in use at": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dinge in Verwendung nur bereinigen bis"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dejar de limpiar cosas en uso al llegar a"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Arrêter de nettoyer les éléments utilisés à"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Smetti di pulire elementi in uso a"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用中のもののクリーンアップを止める空き容量"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "사용 중인 항목 정리를 멈출 여유 공간"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Parar de limpar coisas em uso ao chegar a"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Прекращать очистку используемого, когда"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "停止清理使用中内容的条件"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "停止清理使用中項目的條件"
           }
         }
       }
@@ -43268,6 +43850,70 @@
         }
       }
     },
+    "The low-disk guard can also clean items in use when the disk is almost full; choose when, or never, in Automation. Active, check-first and kept items are only cleaned when you pick them.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Speicherwächter kann auch Objekte in Verwendung bereinigen, wenn das Volume fast voll ist; wann oder ob überhaupt, legst du unter „Automatisierung“ fest. Gerade aktive, erst zu prüfende und behaltene Objekte werden nur bereinigt, wenn du sie auswählst."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La protección por poco espacio también puede limpiar ítems en uso cuando el disco está casi lleno; elige cuándo, o nunca, en Automatización. Los ítems Activo, Revisar antes y Conservado solo se limpian cuando los eliges tú."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La protection disque plein peut aussi nettoyer les éléments utilisés quand le disque est presque plein ; choisissez quand, ou jamais, dans Automatisation. Les éléments actifs, à vérifier et conservés ne sont nettoyés que si vous les choisissez."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La protezione disco pieno può pulire anche elementi in uso quando il disco è quasi pieno; scegli quando, o mai, in Automazione. Gli elementi attivi, da controllare e conservati vengono puliti solo se li scegli tu."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "容量不足ガードは、ディスクがほぼいっぱいのときに使用中の項目もクリーンアップできます。いつ行うか、または行わないかは「自動化」で選べます。稼働中、要確認、保持の項目は、あなたが選んだときだけクリーンアップされます。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "디스크 부족 방지 기능은 디스크가 거의 가득 찼을 때 사용 중인 항목도 정리할 수 있습니다. 언제 정리할지, 아예 하지 않을지는 자동화에서 선택하세요. 현재 활성, 먼저 확인, 유지됨 항목은 직접 선택할 때만 정리됩니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A proteção de disco cheio também pode limpar itens em uso quando o disco está quase cheio; escolha quando, ou nunca, em Automação. Itens ativos, a verificar antes e mantidos só são limpos quando você os escolhe."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Защита от нехватки места может очищать и используемые объекты, когда диск почти заполнен; когда именно или никогда — выберите в разделе «Автоматизация». Объекты «Активно сейчас», «Сначала проверить» и «Сохранено» очищаются, только когда вы их выберете."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "磁盘快满时，低空间守护也可以清理使用中的条目；可在“自动化”中选择何时清理或永不清理。当前活跃、先检查和已保留的条目只会在你选中时清理。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "磁碟快滿時，低磁碟空間防護也可以清理使用中的項目；可在「自動化」中選擇何時清理或永不清理。正在使用、先檢查和保留的項目，只有在你選取時才會清理。"
+          }
+        }
+      }
+    },
     "The low-disk guard couldn't clean: %@": {
       "localizations": {
         "de": {
@@ -43392,6 +44038,70 @@
           "stringUnit": {
             "state": "translated",
             "value": "找不到 poo 命令列工具。"
+          }
+        }
+      }
+    },
+    "The rest is in use or needs your OK, so Poo leaves it.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Rest ist in Verwendung oder braucht dein OK, deshalb lässt Poo ihn liegen."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El resto está en uso o necesita tu aprobación, así que Poo no lo toca."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le reste est utilisé ou demande votre accord, donc Poo n’y touche pas."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Il resto è in uso o richiede il tuo OK, quindi Poo non lo tocca."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "残りは使用中か、あなたの確認が必要なため、Poo は手を付けません。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "나머지는 사용 중이거나 확인이 필요하므로 Poo가 그대로 둡니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O restante está em uso ou precisa do seu OK, então o Poo não mexe nele."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Остальное используется или требует вашего согласия, поэтому Poo это не трогает."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "其余内容正在使用或需要你确认，因此 Poo 会保留它们。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "其餘項目正在使用或需要你確認，因此 Poo 會保留它們。"
           }
         }
       }
@@ -48002,6 +48712,70 @@
         }
       }
     },
+    "With nothing left to clean, look again after": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wenn es nichts mehr zu bereinigen gibt, erneut prüfen nach"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Si no queda nada por limpiar, volver a mirar después de"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quand il n’y a plus rien à nettoyer, revérifier après"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se non resta nulla da pulire, ricontrolla dopo"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "クリーンアップするものがないとき、次に確認するまで"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "정리할 항목이 없으면 다시 확인하기까지"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sem nada mais para limpar, verificar de novo após"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Если чистить больше нечего, проверить снова через"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有可清理的内容时，再次检查的间隔"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "沒有可清理的項目時，再次檢查的間隔"
+          }
+        }
+      }
+    },
     "Worktrees": {
       "localizations": {
         "de": {
@@ -48258,66 +49032,66 @@
         }
       }
     },
-    "You are working with this. Poo leaves it alone unless you include items in use.": {
+    "You are working with this. Poo leaves it alone unless you include items in use or the disk is about to fill.": {
       "localizations": {
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Du arbeitest damit. Poo lässt es in Ruhe, außer du beziehst Objekte in Verwendung ein."
+            "value": "Du arbeitest damit. Poo lässt es in Ruhe, außer du beziehst Objekte in Verwendung ein oder die Festplatte ist fast voll."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Estás trabajando con esto. Poo no lo toca salvo que incluyas ítems en uso."
+            "value": "Estás trabajando con esto. Poo no lo toca salvo que incluyas ítems en uso o el disco esté a punto de llenarse."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Vous travaillez avec. Poo n’y touche pas, sauf si vous incluez les éléments utilisés."
+            "value": "Vous travaillez avec. Poo n’y touche pas, sauf si vous incluez les éléments utilisés ou si le disque est sur le point d’être plein."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ci stai lavorando. Poo non lo tocca a meno che tu non includa gli elementi in uso."
+            "value": "Ci stai lavorando. Poo non lo tocca a meno che tu non includa gli elementi in uso o il disco stia per riempirsi."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "作業中の項目です。使用中の項目を含めない限り、Poo は触れません。"
+            "value": "作業中の項目です。使用中の項目を含めるか、ディスクがいっぱいになりかけない限り、Poo は触れません。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "작업 중인 항목입니다. 사용 중인 항목을 포함하지 않는 한 Poo는 건드리지 않습니다."
+            "value": "작업 중인 항목입니다. 사용 중인 항목을 포함하거나 디스크가 거의 가득 차지 않는 한 Poo는 건드리지 않습니다."
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Você está trabalhando com isto. O Poo não mexe nele, a menos que você inclua itens em uso."
+            "value": "Você está trabalhando com isto. O Poo não mexe nele, a menos que você inclua itens em uso ou o disco esteja prestes a encher."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Вы с этим работаете. Poo это не трогает, если вы не включите используемые объекты."
+            "value": "Вы с этим работаете. Poo это не трогает, если вы не включите используемые объекты или диск не будет почти заполнен."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "你正在使用它。除非你选择包括使用中的条目，否则 Poo 不会动它。"
+            "value": "你正在使用它。除非你选择包括使用中的条目，或磁盘即将写满，否则 Poo 不会动它。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "你正在使用這個。除非你包含使用中的項目，否則 Poo 不會動它。"
+            "value": "你正在使用這個。除非你包含使用中的項目，或磁碟即將寫滿，否則 Poo 不會動它。"
           }
         }
       }

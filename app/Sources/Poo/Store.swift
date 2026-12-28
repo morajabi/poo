@@ -781,13 +781,14 @@ final class Store {
         await loadHooks()
     }
 
-    /// Adds or replaces the low-disk guard schedule.
-    func setGuard(below: String, target: String, enabled: Bool) async {
-        if schedules.contains(where: { $0.id == "guard" }) {
-            _ = try? await PooCLI.run(["schedule", "rm", "guard"])
+    /// Changes settings of the low-disk guard, showing them before the CLI has saved them.
+    /// Whatever else you or an agent set on it stays.
+    func setGuard(_ changes: [GuardSettings.Change]) async {
+        if let i = schedules.firstIndex(where: { $0.id == "guard" }) {
+            schedules[i].schedule = GuardSettings.applying(changes, to: schedules[i].schedule)
+            for c in changes { schedules[i].effective?[c.key.rawValue] = c.value == "default" ? nil : c.value }
         }
-        await configure(["schedule", "add", "guard", "--preset", "guard", "--when-free-below", below, "--target-free", target])
-        if !enabled { await configure(["schedule", "disable", "guard"]) }
+        await configure(["schedule", "set", "guard"] + changes.map { "\($0.key.rawValue)=\($0.value)" })
         await loadSchedules()
     }
 

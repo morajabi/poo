@@ -229,3 +229,48 @@ fn rules_explain_and_show_have_a_text_view() {
     assert!(out.contains("comes back with cargo build"), "{}", out);
     assert!(!out.contains('{'), "still JSON: {}", out);
 }
+
+#[test]
+fn a_schedule_shows_every_setting_and_mistakes_say_what_to_do() {
+    let home = std::env::temp_dir().join(format!("poo-cli-schedule-{}", std::process::id()));
+    std::fs::create_dir_all(home.join(".poo/config")).unwrap();
+    let config = home.join(".poo/config/config.toml");
+    std::fs::write(&config, "[[schedule]]\nid = \"guard\"\nplan = \"emergency\"\nevery = \"15m\"\nwhen_free_below = \"20G\"\ntarget_free = \"50G\"\nmax_bytes = \"30G\"\nenabled = false\n").unwrap();
+    let run = |args: &[&str], agent: bool| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_poo"));
+        c.args(args).env("HOME", &home).env("POO_HOME", home.join(".poo")).env("POO_ISOLATED", "1").env("POO_NO_UPDATE_CHECK", "1").env("COLUMNS", "100");
+        c.env("POO_AGENT", if agent { "test" } else { "0" });
+        let o = c.output().unwrap();
+        (o.status.code(), String::from_utf8(o.stdout).unwrap() + &String::from_utf8(o.stderr).unwrap())
+    };
+    let (code, shown) = run(&["schedule", "show", "guard", "--text"], false);
+    assert_eq!(code, Some(0), "{shown}");
+    for (k, _) in poo::schedule::KEYS {
+        assert!(shown.contains(&format!("  {k} ")), "{k} is missing:\n{shown}");
+    }
+    assert!(shown.contains("5G (default)") && shown.contains("30G"), "{shown}");
+    assert!(widest(&shown) <= 104, "{shown}");
+
+    let before = std::fs::read_to_string(&config).unwrap();
+    for (args, code, says) in [
+        (&["schedule", "set", "guard", "clean_in_use=never"][..], 2, "clean_in_use_when_free_below"),
+        (&["schedule", "set", "guard", "target_free=10G"], 2, "at least when_free_below"),
+        (&["schedule", "set", "nope", "every=1d"], 3, "poo schedule presets"),
+        (&["config", "set", "schedule.guard.target_free", "60G"], 2, "poo schedule set guard"),
+    ] {
+        let (got, text) = run(args, false);
+        assert!(got == Some(code) && text.contains(says), "{args:?}: {got:?} {text}");
+    }
+    // An agent has to ask first, and gets told what the schedule would do.
+    let (code, text) = run(&["schedule", "set", "guard", "clean_in_use_when_free_below=never"], true);
+    assert!(code == Some(5) && text.contains("Never cleans things in use"), "{code:?} {text}");
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), before, "nothing was saved");
+
+    let (code, text) = run(&["schedule", "set", "guard", "clean_in_use_when_free_below=never"], false);
+    assert_eq!(code, Some(0), "{text}");
+    let saved = std::fs::read_to_string(&config).unwrap();
+    for line in ["clean_in_use_when_free_below = \"never\"", "max_bytes = \"30G\"", "target_free = \"50G\"", "enabled = false"] {
+        assert!(saved.contains(line), "{line}:\n{saved}");
+    }
+    let _ = std::fs::remove_dir_all(&home);
+}

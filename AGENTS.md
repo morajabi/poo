@@ -9,6 +9,9 @@
   config path. Its single exception: below a root from the user's own config file that sits
   on a mounted non-boot volume (`/Volumes/<name>/...`, see `safe_configured_roots`), standard
   mode cleans as it does in home, two or more levels down, with every other check intact.
+- A schedule's numbers are the user's (`schedule::KEYS`, `poo schedule set`). A new one becomes a
+  setting, not a constant. The defaults for a setting that is not saved never change: guards
+  already on people's disks rely on them. Put a better recommendation in the preset instead.
 - The JSON shapes in `src/model.rs` are a contract with the app (`app/Sources/Poo/Model.swift`)
   and agents. Additive changes only; bump `SCHEMA` for breaking ones.
 - Test against real disks read-only: `POO_HOME=$(mktemp -d) cargo run --release -- scan`.

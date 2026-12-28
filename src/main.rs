@@ -749,9 +749,33 @@ enum ScheduleCmd {
         exclude_tag: Vec<String>,
         #[arg(long)]
         no_notify: bool,
+        /// Any other setting, as in `poo schedule set`: clean_in_use_when_free_below=never notify_min_freed=1G
+        values: Vec<String>,
         /// Confirm a change asked for by a coding agent (agents must ask the user first).
         #[arg(long, short = 'y')]
         yes: bool,
+    },
+    /// Change settings of a schedule and keep the rest: poo schedule set guard clean_in_use_when_free_below=never target_free=30G
+    ///
+    /// `poo schedule show guard` lists every setting. `default` goes back to not set.
+    Set {
+        id: String,
+        #[arg(required = true)]
+        values: Vec<String>,
+        /// Confirm a change asked for by a coding agent (agents must ask the user first).
+        #[arg(long, short = 'y')]
+        yes: bool,
+    },
+    /// What a schedule does, in plain words, and every setting it has.
+    Show { id: String },
+    /// What a schedule would clean, without cleaning: now, or if less space were free.
+    Preview {
+        id: String,
+        /// Pretend this much is free (4G or 1%), to see what a guard does on a full disk.
+        #[arg(long)]
+        if_free: Option<String>,
+        /// Settings to try without saving them: clean_in_use_when_free_below=never
+        values: Vec<String>,
     },
     Rm { id: String },
     Enable {
@@ -971,7 +995,8 @@ fn check_setting(key: &str) -> R {
         Some(c) => format!("unknown setting `{}`; did you mean `{}`?", key, c),
         None => format!("unknown setting `{}`", key),
     };
-    Err(CliError::new("usage", 2, msg).hint("see `poo config keys`"))
+    let hint = if key.starts_with("schedule.") { "schedules have their own command: `poo schedule set guard clean_in_use_when_free_below=never`" } else { "see `poo config keys`" };
+    Err(CliError::new("usage", 2, msg).hint(hint))
 }
 
 /// A folder argument that has to exist: a usage error with an example otherwise.
@@ -2371,23 +2396,20 @@ fn print_doctor(ctx: &Ctx, roots: &[std::path::PathBuf], detected: bool, integra
 
 /// What a schedule does and would clean right now, for the user to approve.
 fn schedule_summary(ctx: &mut Ctx, s: &poo::config::Schedule) -> String {
-    let when = format!("every {}{}{}", s.every, s.at.as_ref().map(|a| format!(" at {}", a)).unwrap_or_default(), s.when_free_below.as_ref().map(|b| format!(" when free space is below {}", b)).unwrap_or_default());
-    match poo::mcp::schedule_preview(ctx, s) {
-        Ok(v) => {
-            let w = &v["would_clean_now"];
-            if let Some(reason) = w["reason"].as_str() {
-                return format!("schedule `{}` runs plan `{}` {}. It would skip this run ({}).", s.id, s.plan, when, reason);
-            }
-            let names: Vec<&str> = w["items"].as_array().map(|a| a.iter().take(8).filter_map(|i| i["name"].as_str()).collect()).unwrap_or_default();
-            let listed = if names.is_empty() { String::new() } else { format!(" ({})", names.join(", ")) };
-            format!("schedule `{}` runs plan `{}` {}. Right now it would clean {} in {}{}. Scheduled runs skip items with risks", s.id, s.plan, when, bytes(w["bytes"].as_u64().unwrap_or(0)), plural(w["count"].as_u64().unwrap_or(0), "item"), listed)
-        }
-        Err(_) => format!("schedule `{}` runs plan `{}` {}", s.id, s.plan, when),
+    let total = poo::fsutil::disk_info(&poo::util::home()).total;
+    let does = format!("schedule `{}` (plan `{}`): {}", s.id, s.plan, poo::schedule::describe(s, ctx.cfg.safety.auto_tier(), total));
+    let Ok(w) = poo::mcp::schedule_would_clean(ctx, s, None) else { return does };
+    if let Some(reason) = w["reason"].as_str() {
+        return format!("{} It would skip this run ({}).", does, reason);
     }
+    let names: Vec<&str> = w["items"].as_array().map(|a| a.iter().take(8).filter_map(|i| i["name"].as_str()).collect()).unwrap_or_default();
+    let listed = if names.is_empty() { String::new() } else { format!(" ({})", names.join(", ")) };
+    format!("{} Right now it would clean {} in {}{}. Scheduled runs skip items with risks", does, bytes(w["bytes"].as_u64().unwrap_or(0)), plural(w["count"].as_u64().unwrap_or(0), "item"), listed)
 }
 
 fn schedule_cmd(ctx: &mut Ctx, out: &Out, cmd: ScheduleCmd) -> R {
     use poo::schedule as sch;
+    let total = poo::fsutil::disk_info(&poo::util::home()).total;
     let report = |what: String, note: Option<String>| -> R {
         if out.json {
             emit(out, &json!({"ok": true, "changed": what, "agent": note}));
@@ -2414,7 +2436,8 @@ fn schedule_cmd(ctx: &mut Ctx, out: &Out, cmd: ScheduleCmd) -> R {
                 .iter()
                 .map(|s| {
                     let last = state.last_run.get(&s.id);
-                    json!({"schedule": s, "last_run": last, "next_run": s.enabled.then(|| sch::next_run(s, &state))})
+                    json!({"schedule": s, "last_run": last, "next_run": s.enabled.then(|| sch::next_run(s, &state)), "not_before": sch::not_before(s, last),
+                        "does": sch::describe(s, ctx.cfg.safety.auto_tier(), total), "effective": sch::effective(s, total)})
                 })
                 .collect();
             if out.json {
@@ -2430,7 +2453,7 @@ fn schedule_cmd(ctx: &mut Ctx, out: &Out, cmd: ScheduleCmd) -> R {
                     None if !sch::can_install() => sch::NO_SCHEDULER.into(),
                     None => "not installed".into(),
                 };
-                render::schedules(&ctx.cfg.schedule, &state, &status);
+                render::schedules(&ctx.cfg.schedule, &state, &status, |s| sch::describe(s, ctx.cfg.safety.auto_tier(), total));
             }
             Ok(())
         }
@@ -2445,38 +2468,19 @@ fn schedule_cmd(ctx: &mut Ctx, out: &Out, cmd: ScheduleCmd) -> R {
             }
             Ok(())
         }
-        ScheduleCmd::Add { id, preset, plan, every, at, when_free_below, target_free, max, bucket, exclude_bucket, tag, exclude_tag, no_notify, yes } => {
+        ScheduleCmd::Add { id, preset, plan, every, at, when_free_below, target_free, max, bucket, exclude_bucket, tag, exclude_tag, no_notify, values, yes } => {
             let base = preset
                 .as_deref()
                 .or(if plan.is_none() && every.is_none() { Some(id.as_str()) } else { None })
                 .and_then(|p| sch::presets().into_iter().find(|(pid, _, _)| *pid == p).map(|(_, _, s)| s));
-            let mut s = base.unwrap_or(poo::config::Schedule {
-                id: id.clone(),
-                plan: "stale".into(),
-                every: "1d".into(),
-                at: None,
-                when_free_below: None,
-                target_free: None,
-                max_bytes: None,
-                buckets: vec![],
-                exclude_buckets: vec![],
-                tags: vec![],
-                exclude_tags: vec![],
-                enabled: true,
-                notify: true,
-            });
+            let mut s = base.unwrap_or_else(|| poo::config::Schedule::new(&id));
             s.id = id.clone();
-            if let Some(v) = plan { s.plan = v; }
-            if let Some(v) = every { s.every = v; }
-            if at.is_some() { s.at = at; }
-            if when_free_below.is_some() { s.when_free_below = when_free_below; }
-            if target_free.is_some() { s.target_free = target_free; }
-            if max.is_some() { s.max_bytes = max; }
-            if !bucket.is_empty() { s.buckets = bucket; }
-            if !exclude_bucket.is_empty() { s.exclude_buckets = exclude_bucket; }
-            if !tag.is_empty() { s.tags = tag; }
-            if !exclude_tag.is_empty() { s.exclude_tags = exclude_tag; }
-            if no_notify { s.notify = false; }
+            let one = [("plan", plan), ("every", every), ("at", at), ("when_free_below", when_free_below), ("target_free", target_free), ("max_bytes", max), ("notify", no_notify.then(|| "false".into()))];
+            let many = [("buckets", bucket), ("exclude_buckets", exclude_bucket), ("tags", tag), ("exclude_tags", exclude_tag)];
+            let mut changes: Vec<String> = one.into_iter().filter_map(|(k, v)| Some(format!("{}={}", k, v?))).collect();
+            changes.extend(many.into_iter().filter(|(_, v)| !v.is_empty()).map(|(k, v)| format!("{}={}", k, v.join(","))));
+            changes.extend(values);
+            sch::set(&mut s, &changes).map_err(|e| CliError::new("usage", 2, e.to_string()))?;
             sch::validate(&s, &ctx.cat).map_err(|e| CliError::new("usage", 2, e.to_string()))?;
             if !yes && poo::agent::agent_context().is_some() {
                 agent_gate(false, schedule_summary(ctx, &s))?;
@@ -2486,8 +2490,44 @@ fn schedule_cmd(ctx: &mut Ctx, out: &Out, cmd: ScheduleCmd) -> R {
             cfg.schedule.push(s.clone());
             save_sync(&cfg, format!("schedule `{}`: plan {} every {}{}", s.id, s.plan, s.every, s.at.map(|a| format!(" at {}", a)).unwrap_or_default()))
         }
-        ScheduleCmd::Rm { id } | ScheduleCmd::Enable { id, .. } | ScheduleCmd::Disable { id } if !ctx.cfg.schedule.iter().any(|s| s.id == id) => {
-            Err(CliError::new("not_found", 3, format!("no schedule `{}`", id)))
+        ScheduleCmd::Rm { id } | ScheduleCmd::Enable { id, .. } | ScheduleCmd::Disable { id } | ScheduleCmd::Set { id, .. } | ScheduleCmd::Show { id } | ScheduleCmd::Preview { id, .. }
+            if !ctx.cfg.schedule.iter().any(|s| s.id == id) =>
+        {
+            Err(CliError::new("not_found", 3, format!("no schedule `{}`", id)).hint("`poo schedule` lists yours; `poo schedule presets` the ones you can add"))
+        }
+        ScheduleCmd::Set { id, values, yes } => {
+            let mut cfg = ctx.cfg.clone();
+            let s = cfg.schedule.iter_mut().find(|s| s.id == id).unwrap();
+            sch::set(s, &values).and_then(|_| sch::validate(s, &ctx.cat)).map_err(|e| CliError::new("usage", 2, e.to_string()).hint(format!("`poo schedule show {}` lists every setting", id)))?;
+            let s = s.clone();
+            if !yes && poo::agent::agent_context().is_some() {
+                agent_gate(false, schedule_summary(ctx, &s))?;
+            }
+            save_sync(&cfg, format!("schedule `{}`: {}", id, sch::describe(&s, cfg.safety.auto_tier(), total)))
+        }
+        ScheduleCmd::Show { id } => {
+            let s = ctx.cfg.schedule.iter().find(|s| s.id == id).unwrap();
+            let (does, effective) = (sch::describe(s, ctx.cfg.safety.auto_tier(), total), sch::effective(s, total));
+            if out.json {
+                let about: serde_json::Map<String, Value> = sch::KEYS.iter().map(|(k, a)| (k.to_string(), json!(a))).collect();
+                emit(out, &json!({"schedule": s, "does": does, "effective": effective, "settings": about}));
+            } else {
+                render::schedule(s, &does, &effective);
+            }
+            Ok(())
+        }
+        ScheduleCmd::Preview { id, if_free, values } => {
+            let usage = |e: anyhow::Error| CliError::new("usage", 2, e.to_string());
+            let mut s = ctx.cfg.schedule.iter().find(|s| s.id == id).cloned().unwrap();
+            sch::set(&mut s, &values).and_then(|_| sch::validate(&s, &ctx.cat)).map_err(usage)?;
+            let free = if_free.map(|f| sch::parse_amount(&f, total)).transpose().map_err(usage)?;
+            let v = poo::mcp::schedule_would_clean(ctx, &s, free)?;
+            if out.json {
+                emit(out, &v);
+            } else {
+                render::schedule_preview(&v);
+            }
+            Ok(())
         }
         ScheduleCmd::Rm { id } => {
             let mut cfg = ctx.cfg.clone();

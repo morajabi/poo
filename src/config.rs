@@ -279,7 +279,7 @@ impl Default for HooksConfig {
 }
 
 /// A routine cleanup the scheduler runs on its own (standard mode only).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Schedule {
     pub id: String,
@@ -296,6 +296,23 @@ pub struct Schedule {
     /// Free least-regret items until this much is free ("80G" or "20%").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_free: Option<String>,
+    /// If less than this is free even then, also clean things in use ("5G", "3%"), or "never".
+    /// This and the next four are for schedules with `when_free_below`; `schedule::KEYS` says
+    /// what each does and `poo schedule show` what applies when it is not set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clean_in_use_when_free_below: Option<String>,
+    /// Stop cleaning things in use once this much is free.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clean_in_use_until_free: Option<String>,
+    /// If the disk is still low with nothing more to clean, wait this long before the next try.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_if_nothing_to_clean: Option<String>,
+    /// Do not sit that wait out if free space has dropped by this much since the last run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip_wait_if_free_drops_by: Option<String>,
+    /// Only notify if a run freed at least this much.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notify_min_freed: Option<String>,
     /// Never clean more than this per run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_bytes: Option<String>,
@@ -313,6 +330,32 @@ pub struct Schedule {
     pub notify: bool,
 }
 
+impl Schedule {
+    /// A daily clean of what nothing is using, with nothing else set.
+    pub fn new(id: &str) -> Self {
+        Self {
+            id: id.into(),
+            plan: "stale".into(),
+            every: "1d".into(),
+            at: None,
+            when_free_below: None,
+            target_free: None,
+            clean_in_use_when_free_below: None,
+            clean_in_use_until_free: None,
+            wait_if_nothing_to_clean: None,
+            skip_wait_if_free_drops_by: None,
+            notify_min_freed: None,
+            max_bytes: None,
+            buckets: vec![],
+            exclude_buckets: vec![],
+            tags: vec![],
+            exclude_tags: vec![],
+            enabled: true,
+            notify: true,
+        }
+    }
+}
+
 fn yes() -> bool {
     true
 }
@@ -323,8 +366,7 @@ fn yes() -> bool {
 pub struct SafetyConfig {
     /// Highest tier schedules and the low-disk guard clean on their own: junk, cold, idle
     /// or warm. Check-first and kept items are never cleaned on their own, whatever this says.
-    /// A guard still below its trigger after that pass goes on to items in use, least
-    /// regret first, so a full disk never waits on politeness.
+    /// A guard goes on to items in use when its `clean_in_use_when_free_below` says so.
     pub auto_max_tier: Tier,
     /// Never cleaned (kept), not even with `--include-in-use`. Folders (and what is inside
     /// them), globs (`~/dev/**/fixtures`), `bucket:<id>`, `rule:<id>` or `tag:<tag>`.
@@ -436,7 +478,7 @@ pub const KEYS: &[(&str, &str)] = &[
     ("bucket / bucket_overrides.<id>", "Add buckets or rename, recolor, reorder or hide built-in ones."),
     ("plan_overrides.<id>", "Change a plan's tiers, max_cost, exclude_buckets or target."),
     ("projects.<path>.policy", "auto | active (keep warm) | stale (treat as unused) | protected (never touch)."),
-    ("safety.auto_max_tier", "Highest tier schedules and the low-disk guard clean on their own: junk | cold | idle | warm (default idle: what nothing is using). A guard still below its trigger after that also cleans items in use, least regret first. Check-first and kept items never clean on their own."),
+    ("safety.auto_max_tier", "Highest tier schedules and the low-disk guard clean on their own: junk | cold | idle | warm (default idle: what nothing is using). When space is still very low after that, the guard goes on to items in use, as far as its own clean_in_use_when_free_below and clean_in_use_until_free say (`poo schedule show guard`). Check-first and kept items never clean on their own."),
     ("safety.keep", "Never cleaned, not even with --include-in-use: folders (and everything inside), globs (~/dev/**/fixtures), bucket:<id>, rule:<id> or tag:<tag>. `poo config add safety.keep <entry>`."),
     ("safety.check_first", "Cleaned only when someone picks them: never by schedules, the guard, agent hooks, or agents without your approval. Same forms as safety.keep."),
     ("safety.disposable", "Not in use as soon as nothing is using it right now, no waiting for days. Never overrides data, kept items, protected projects or check-first rules. Same forms as safety.keep."),
@@ -466,7 +508,7 @@ pub const KEYS: &[(&str, &str)] = &[
     ("hooks.on_agent_done", "After `poo hooks install`, use landed (default), always or off. Each stop can also retry one earlier stop after its work lands."),
     ("hooks.remove_landed_worktrees", "Also remove a landed, clean worktree from the hook (default off)."),
     ("hooks.notify", "Show a notification after a hook cleans something (default on)."),
-    ("schedule", "Routine cleanups; manage with `poo schedule` (presets nightly, quick, guard, weekly)."),
+    ("schedule", "Routine cleanups (presets nightly, quick, guard, weekly). See every setting of one with `poo schedule show guard`; change any with `poo schedule set guard clean_in_use_when_free_below=never target_free=30G`."),
     ("menubar.show", "Show Poo in the menu bar (default on). Off: Poo is a regular Dock app."),
     ("menubar.title", "What the menu bar shows: icon | free | not_in_use | percent_free, or a mix joined with + (default icon)."),
     ("menubar.warn / menubar.warn_below", "Tint the menu bar number when free space is below this, \"10%\" or \"20G\" (default off, 10%)."),

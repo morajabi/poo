@@ -416,7 +416,7 @@ struct OnboardingView: View {
             VStack(spacing: 0) {
                 toggleRow("moon.stars", "Nightly cleanup", "Every night at 03:30", $nightly)
                 Divider().padding(.leading, 44)
-                toggleRow("gauge.with.dots.needle.0percent", "Low-disk guard", "Below 5 GB free, clean until 20 GB are free", $guardOn)
+                toggleRow("gauge.with.dots.needle.0percent", "Low-disk guard", "Below \(guardLabel(.when_free_below)) free, clean until \(guardLabel(.target_free)) are free", $guardOn)
                 Divider().padding(.leading, 44)
                 toggleRow("bell", "Tell me when it cleans", "A short notification with what was freed", $notify)
                     .disabled(!nightly && !guardOn)
@@ -808,6 +808,10 @@ struct OnboardingView: View {
         if let next = Step(rawValue: step.rawValue + delta) { step = next }
     }
 
+    private func guardLabel(_ key: GuardSettings.Key) -> String {
+        GuardSettings.label(GuardSettings.value(key, store.schedules.first { $0.id == "guard" }))
+    }
+
     /// Makes the schedules match the toggles: adds, turns on or turns off each one.
     private func applyRoutines() async {
         AppDelegate.updateActivationPolicy(windowOpen: true)
@@ -821,7 +825,7 @@ struct OnboardingView: View {
             }
         }
         await sync("nightly", nightly, add: ["schedule", "add", "nightly"])
-        await sync("guard", guardOn, add: ["schedule", "add", "guard", "--preset", "guard", "--when-free-below", "5G", "--target-free", "20G"])
+        await sync("guard", guardOn, add: ["schedule", "add", "guard"])
         if notify != store.notifyCleans { await store.setNotifyCleans(notify) }
         if notify && (nightly || guardOn) && Onboarding.isBundled {
             _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])

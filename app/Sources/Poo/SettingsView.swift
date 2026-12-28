@@ -673,67 +673,6 @@ struct SafetySettings: View {
     }
 }
 
-// MARK: - Low-disk guard
-
-struct GuardSection: View {
-    @Environment(Store.self) private var store
-    @State private var below = "5G"
-    @State private var target = "20G"
-
-    private var entry: ScheduleEntry? { store.schedules.first { $0.id == "guard" } }
-
-    var body: some View {
-        Section {
-            Toggle(isOn: Binding(get: { entry?.schedule.enabled ?? false }, set: { on in
-                Task {
-                    if entry == nil {
-                        await store.setGuard(below: below, target: target, enabled: on)
-                    } else {
-                        await store.configure(["schedule", on ? "enable" : "disable", "guard"])
-                    }
-                }
-            })) {
-                Text("Clean up when the disk runs low")
-            }
-            Group {
-                LabeledContent("When free space is below") {
-                    sizePicker($below, ["5G", "10G", "20G", "30G"], current: entry?.schedule.when_free_below)
-                }
-                LabeledContent("Free up until") {
-                    sizePicker($target, ["10G", "20G", "30G", "50G", "100G"], current: entry?.schedule.target_free)
-                }
-            }
-            .disabled(entry?.schedule.enabled != true)
-            if let l = entry?.last_run {
-                Text("Last ran \(Fmt.ago(Date(timeIntervalSince1970: TimeInterval(l.at)))), \(l.status == "ran" ? String(localized: "freed \(Fmt.bytes(l.freed_bytes))") : l.status)")
-                    .textStyle(.caption).foregroundStyle(.secondary)
-            }
-        } header: {
-            Text("Low-disk guard")
-        } footer: {
-            Text("Cleans what nothing is using, oldest and cheapest first. Only if that can't get back above the threshold does it clean things in use, least regret first. Never removes big downloads like simulator runtimes or models; those wait for you. Checks every minute while Poo runs.")
-                .textStyle(.caption).foregroundStyle(.secondary)
-        }
-        .onAppear {
-            if let b = entry?.schedule.when_free_below { below = b }
-            if let t = entry?.schedule.target_free { target = t }
-        }
-    }
-
-    private func sizePicker(_ value: Binding<String>, _ options: [String], current: String?) -> some View {
-        Picker("", selection: Binding(get: { value.wrappedValue }, set: { new in
-            value.wrappedValue = new
-            Task { await store.setGuard(below: below, target: target, enabled: entry?.schedule.enabled ?? true) }
-        })) {
-            ForEach(Array(Set(options + [value.wrappedValue])).sorted { (LowDiskGuard.parseThreshold($0, total: 1_000_000_000_000) ?? 0) < (LowDiskGuard.parseThreshold($1, total: 1_000_000_000_000) ?? 0) }, id: \.self) { o in
-                Text(o.hasSuffix("G") ? o.dropLast() + " GB" : o).tag(o)
-            }
-        }
-        .labelsHidden()
-        .fixedSize()
-    }
-}
-
 // MARK: - Agent hooks
 
 struct HooksSection: View {

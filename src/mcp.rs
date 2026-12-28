@@ -77,16 +77,18 @@ fn tools() -> Value {
          }, "required": ["action"]}},
         {"name": "setup_brief", "description": "A brief for configuring poo to this user's workflows: machine, space, projects, duplication, everything poo knows, questions to ask and commands to apply.",
          "inputSchema": {"type": "object", "properties": {}}},
-        {"name": "schedules", "description": "Routine cleanups run by a launchd agent or systemd user timer (standard mode only, rescan first). Actions: list, presets, add (preset, or id with plan+every; optional at HH:MM, when_free_below, target_free, max_bytes, buckets, exclude_buckets, tags, exclude_tags), remove, enable, disable, run (id, dry_run). add, enable and a real run return a preview of what the schedule would clean until you pass approved_by_user: true, which you may only do after showing that preview to the user and getting a yes, even when they asked for the schedule.",
+        {"name": "schedules", "description": "Routine cleanups (standard mode, rescan first). Actions: list (what each does, in words), presets (and what every setting means), add (preset, or id with plan+every; replaces that id), set (id and only the settings to change; `default` unsets), preview (id, if_free, settings to try), remove, enable, disable, run (id, dry_run). Low-disk guard: when_free_below starts it, target_free ends it, the clean_in_use settings bound cleaning things in use (`never`). add, set, enable and a real run return a preview until approved_by_user: true: pass it only after the user saw that and said yes.",
          "inputSchema": {"type": "object", "properties": {
-            "action": {"type": "string", "enum": ["list", "presets", "add", "remove", "enable", "disable", "run"]},
+            "action": {"type": "string", "enum": ["list", "presets", "add", "set", "preview", "remove", "enable", "disable", "run"]},
             "id": {"type": "string"}, "preset": {"type": "string"}, "plan": {"type": "string"},
             "every": {"type": "string"}, "at": {"type": "string"}, "when_free_below": {"type": "string"},
-            "target_free": {"type": "string"}, "max_bytes": {"type": "string"},
+            "target_free": {"type": "string"}, "clean_in_use_when_free_below": {"type": "string"}, "clean_in_use_until_free": {"type": "string"},
+            "wait_if_nothing_to_clean": {"type": "string"}, "skip_wait_if_free_drops_by": {"type": "string"}, "notify_min_freed": {"type": "string"}, "notify": {"type": "boolean"},
+            "max_bytes": {"type": "string"}, "if_free": {"type": "string", "description": "For preview: pretend this much is free (4G or 1%)"},
             "buckets": {"type": "array", "items": {"type": "string"}}, "exclude_buckets": {"type": "array", "items": {"type": "string"}},
             "tags": {"type": "array", "items": {"type": "string"}}, "exclude_tags": {"type": "array", "items": {"type": "string"}},
             "dry_run": {"type": "boolean", "default": true},
-            "approved_by_user": {"type": "boolean", "default": false, "description": "For add, enable, and run with dry_run false: only after the user saw the preview and said yes"}
+            "approved_by_user": {"type": "boolean", "default": false, "description": "For add, set, enable, and run with dry_run false: only after the user saw the preview and said yes"}
          }, "required": ["action"]}},
         {"name": "backups", "description": "What poo saved before cleaning (copies of small ignored files and, with backup.ignored_data, ignored data no rule explains, stashes of uncommitted work, rescue branches). Actions: list, prune (ids or older_than_days; permanent), restore (id; copies files back without overwriting), recover (id of any backup from one worktree removal: recreates that worktree at its branch or commit, applies its stash and copies its files back; the backups stay). prune and recover with dry_run false return a preview and needs_approval until you pass approved_by_user: true after the user agreed.",
          "inputSchema": {"type": "object", "properties": {
@@ -567,9 +569,16 @@ fn schedules_tool(ctx: &mut Ctx, a: &Value) -> Result<Value> {
     use crate::schedule as sch;
     let action = s(a, "action").unwrap_or_else(|| "list".into());
     let approved = a.get("approved_by_user").and_then(|v| v.as_bool()).unwrap_or(false);
-    let list_of = |k: &str| -> Vec<String> {
-        a.get(k).and_then(|v| v.as_array()).map(|v| v.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default()
+    // The settings among the arguments, as the `key=value` words `poo schedule set` takes.
+    let given = |a: &Value| -> Vec<String> {
+        let text = |v: &Value| v.as_str().map_or_else(|| v.to_string(), String::from);
+        sch::KEYS
+            .iter()
+            .filter_map(|(k, _)| Some((k, a.get(*k).filter(|v| !v.is_null())?)))
+            .map(|(k, v)| format!("{}={}", k, v.as_array().map_or_else(|| text(v), |l| l.iter().map(text).collect::<Vec<_>>().join(","))))
+            .collect()
     };
+    let (auto, total) = (ctx.cfg.safety.auto_tier(), crate::fsutil::disk_info(&crate::util::home()).total);
     let save = |ctx: &mut Ctx, cfg: crate::config::Config| -> Result<Value> {
         cfg.save()?;
         let note = sch::sync_agent(&cfg)?;
@@ -582,29 +591,18 @@ fn schedules_tool(ctx: &mut Ctx, a: &Value) -> Result<Value> {
             let agent = sch::agent_status(&state);
             Ok(json!({"schedules": ctx.cfg.schedule.iter().map(|x| {
                 let last = state.last_run.get(&x.id);
-                json!({"schedule": x, "last_run": last, "next_run": sch::next_run(x, &state)})
+                json!({"schedule": x, "last_run": last, "next_run": sch::next_run(x, &state), "does": sch::describe(x, auto, total), "effective": sch::effective(x, total)})
             }).collect::<Vec<_>>(), "agent_installed": agent.installed, "agent_loaded": agent.loaded,
                 "agent_stopped": agent.problem, "last_tick": state.last_tick, "agent_needs_attention": agent.needs_attention(&ctx.cfg)}))
         }
-        "presets" => Ok(json!({"presets": sch::presets().into_iter().map(|(id, d, x)| json!({"id": id, "description": d, "schedule": x})).collect::<Vec<_>>()})),
+        "presets" => Ok(json!({"presets": sch::presets().into_iter().map(|(id, d, x)| json!({"id": id, "description": d, "schedule": x})).collect::<Vec<_>>(),
+            "settings": sch::KEYS.iter().map(|(k, about)| (k.to_string(), json!(about))).collect::<serde_json::Map<_, _>>()})),
         "add" => {
             let id = s(a, "id").or_else(|| s(a, "preset")).ok_or_else(|| anyhow!("pass a preset (nightly, quick, guard, weekly) or an id with plan and every"))?;
             let preset = s(a, "preset").unwrap_or_else(|| id.clone());
-            let mut x = sch::presets().into_iter().find(|(p, _, _)| *p == preset).map(|(_, _, x)| x).unwrap_or(crate::config::Schedule {
-                id: id.clone(), plan: "stale".into(), every: "1d".into(), at: None, when_free_below: None, target_free: None,
-                max_bytes: None, buckets: vec![], exclude_buckets: vec![], tags: vec![], exclude_tags: vec![], enabled: true, notify: true,
-            });
+            let mut x = sch::presets().into_iter().find(|(p, _, _)| *p == preset).map(|(_, _, x)| x).unwrap_or_else(|| crate::config::Schedule::new(&id));
             x.id = id;
-            if let Some(v) = s(a, "plan") { x.plan = v; }
-            if let Some(v) = s(a, "every") { x.every = v; }
-            if let Some(v) = s(a, "at") { x.at = Some(v); }
-            if let Some(v) = s(a, "when_free_below") { x.when_free_below = Some(v); }
-            if let Some(v) = s(a, "target_free") { x.target_free = Some(v); }
-            if let Some(v) = s(a, "max_bytes") { x.max_bytes = Some(v); }
-            for (k, f) in [("buckets", &mut x.buckets), ("exclude_buckets", &mut x.exclude_buckets), ("tags", &mut x.tags), ("exclude_tags", &mut x.exclude_tags)] {
-                let v = list_of(k);
-                if !v.is_empty() { *f = v; }
-            }
+            sch::set(&mut x, &given(a))?;
             sch::validate(&x, &ctx.cat)?;
             if !approved {
                 return schedule_preview(ctx, &x);
@@ -612,6 +610,26 @@ fn schedules_tool(ctx: &mut Ctx, a: &Value) -> Result<Value> {
             let mut cfg = ctx.cfg.clone();
             cfg.schedule.retain(|y| y.id != x.id);
             cfg.schedule.push(x);
+            save(ctx, cfg)
+        }
+        "set" | "preview" => {
+            let id = s(a, "id").ok_or_else(|| anyhow!("id is required"))?;
+            let mut x = ctx.cfg.schedule.iter().find(|y| y.id == id).cloned().ok_or_else(|| anyhow!("no schedule `{}`", id))?;
+            let changes = given(a);
+            sch::set(&mut x, &changes)?;
+            sch::validate(&x, &ctx.cat)?;
+            if action == "preview" {
+                let free = s(a, "if_free").map(|v| sch::parse_amount(&v, total)).transpose()?;
+                return schedule_would_clean(ctx, &x, free);
+            }
+            if changes.is_empty() {
+                return Err(anyhow!("nothing to change: pass settings such as clean_in_use_when_free_below or target_free (action presets lists them)"));
+            }
+            if !approved {
+                return schedule_preview(ctx, &x);
+            }
+            let mut cfg = ctx.cfg.clone();
+            cfg.schedule.iter_mut().filter(|y| y.id == id).for_each(|y| *y = x.clone());
             save(ctx, cfg)
         }
         "remove" | "enable" | "disable" => {
@@ -646,23 +664,38 @@ fn schedules_tool(ctx: &mut Ctx, a: &Value) -> Result<Value> {
     }
 }
 
-/// What a schedule would clean if it ran now, for the user to approve before it is saved.
+/// What a schedule would clean now, or with this much free instead (from the last scan).
+pub fn schedule_would_clean(ctx: &mut Ctx, x: &crate::config::Schedule, if_free: Option<u64>) -> Result<Value> {
+    let mut disk = crate::fsutil::disk_info(&crate::util::home());
+    disk.free = if_free.unwrap_or(disk.free).min(disk.total);
+    let does = crate::schedule::describe(x, ctx.cfg.safety.auto_tier(), disk.total);
+    if let Some(reason) = crate::schedule::not_needed(x, &disk)? {
+        return Ok(json!({"plan": x.plan, "does": does, "free": disk.free, "bytes": 0, "count": 0, "items": [], "reason": reason}));
+    }
+    let mut r = ops::report(ctx, false, ScanOptions::default())?;
+    // The cached report can predate a change in free space.
+    r.disk = disk;
+    let (p, _) = crate::schedule::selection(ctx, x, &r)?;
+    let in_use = p.items.iter().filter(|i| i.tier == Tier::Warm);
+    Ok(json!({
+        "plan": p.plan, "does": does, "free": r.disk.free, "bytes": p.bytes, "count": p.count,
+        "in_use_bytes": in_use.clone().map(|i| i.total_bytes).sum::<u64>(), "in_use_count": in_use.count(),
+        "items": lean(p.items.iter().take(15)),
+    }))
+}
+
+/// A schedule and what it would clean if it ran now, for the user to approve before it is saved.
 pub fn schedule_preview(ctx: &mut Ctx, x: &crate::config::Schedule) -> Result<Value> {
-    let disk = crate::fsutil::disk_info(&crate::util::home());
-    let (preview, summary) = if let Some(reason) = crate::schedule::not_needed(x, &disk)? {
-        (json!({"plan": x.plan, "bytes": 0, "count": 0, "items": [], "reason": reason}), reason)
-    } else {
-        let mut r = ops::report(ctx, false, ScanOptions::default())?;
-        // The cached report can predate a change in free space.
-        r.disk = disk;
-        let (p, _, _) = crate::schedule::selection(ctx, x, &r)?;
-        let summary = format!("{} in {}", crate::util::bytes(p.bytes), crate::util::plural(p.count as u64, "item"));
-        (json!({"plan": p.plan, "bytes": p.bytes, "count": p.count, "items": lean(p.items.iter().take(15))}), summary)
-    };
+    let preview = schedule_would_clean(ctx, x, None)?;
+    let summary = preview["reason"].as_str().map_or_else(
+        || format!("{} in {}", crate::util::bytes(preview["bytes"].as_u64().unwrap_or(0)), crate::util::plural(preview["count"].as_u64().unwrap_or(0), "item")),
+        |r| format!("nothing: {}; action preview with if_free shows what it would clean on a fuller disk", r),
+    );
     Ok(json!({
         "status": "needs_approval",
-        "message": format!("Not saved. Show the user this schedule and its current preview ({}). Call again with approved_by_user: true only after they say yes.", summary),
+        "message": format!("Not saved. Show the user this schedule, what it does and its current preview ({}). Call again with approved_by_user: true only after they say yes.", summary),
         "schedule": x,
+        "does": preview["does"],
         "would_clean_now": preview,
     }))
 }

@@ -352,7 +352,7 @@ fn contrib_lint_and_scrub() {
         group: Some("Model weights".into()),
         paths: Some(vec!["~/.acme/models".into()]),
         cost: Some(Cost::Redownload),
-        tier,
+        tier: tier.map(RuleTier::Fixed),
         ..base()
     };
     assert!(!errors(model(None)).is_empty(), "Model weights without review tier must fail lint");
@@ -491,4 +491,20 @@ fn freed_total_respects_kept_subtrees() {
     assert_eq!(poo::plan::freed_total(&[&a, &b, &c]), 30);
     a.meta.remove("inner");
     assert_eq!(poo::plan::freed_total(&[&a, &b]), 10);
+}
+
+#[test]
+fn an_override_can_undo_a_rules_fixed_tier() {
+    let old = Config::default();
+    let cat = catalog::load(&old);
+    assert_eq!(cat.rule("junk.installers").unwrap().tier, Some(Tier::Review));
+    let mut cfg = old.clone();
+    let spec: RuleSpec = toml::from_str("tier = 'by-use'\nwarm_days = 14").unwrap();
+    cfg.rule_overrides.insert("junk.installers".into(), spec.clone());
+    let new = catalog::load(&cfg);
+    let r = new.rule("junk.installers").unwrap();
+    assert_eq!((r.tier, r.warm_days), (None, 14), "it goes by use again");
+    assert!(!poo::safety::loosens_with(&old, &cfg, &cat).is_empty(), "an agent has to ask for that");
+    assert_eq!(toml::from_str::<RuleSpec>(&toml::to_string(&spec).unwrap()).unwrap().tier, spec.tier, "saved as written");
+    assert!(toml::from_str::<RuleSpec>("tier = 'sometimes'").unwrap_err().to_string().contains("use by-use, junk"));
 }

@@ -128,7 +128,9 @@ Matching extras for any kind:
   checkout, and marks it orphaned, so cold, once the project is gone.
 - Hints from agents and tools are read on every scan; see [Hints](#hints).
 - `running_apps = ["Google Chrome"]` makes items hot while one of those processes runs.
-- `tier = "review"` forces a tier (for example archives you should look at first).
+- `tier = "review"` forces a tier (for example archives you should look at first). In an
+  override, `tier = "by-use"` undoes a built-in rule's fixed tier, so it goes by use again:
+  `poo rules set junk.installers tier=by-use warm_days=14` cleans old installers on schedule.
 - `recommend` is advice shown to people and agents.
 - `tags = ["needs-permission"]` marks locations macOS protects (browser profiles,
   Safari, Mail, Messages, device backups, other apps' containers). poo only reads them
@@ -408,6 +410,41 @@ plan = "emergency"
 every = "30m"
 when_free_below = "10%"
 target_free = "20%"
+clean_in_use_when_free_below = "never"
+```
+
+`poo schedule show <id>` says in plain words what a schedule does and lists every setting.
+`poo schedule set <id> key=value` changes some and keeps the rest (`default` unsets one), and
+`poo schedule preview <id> --if-free 4G key=value` shows what it would clean on a fuller disk,
+with settings you have not saved. Over MCP these are the `list`, `set` and `preview` actions.
+
+A schedule with `when_free_below` is a low-disk guard. It works in two steps:
+
+| setting | not set | what it does |
+|---|---|---|
+| `when_free_below` | | runs only when less than this is free |
+| `target_free` | the plan's target | step 1: clean what nothing is using until this much is free |
+| `clean_in_use_when_free_below` | `5G` | step 2: if less than this is free after step 1, also clean things in use, least regret first; `never` skips it |
+| `clean_in_use_until_free` | twice `clean_in_use_when_free_below` | stop step 2 once this much is free |
+| `wait_if_nothing_to_clean` | `1h` | if the disk is still low and there is nothing more it may clean, wait this long before the next try |
+| `skip_wait_if_free_drops_by` | `1G` | do not sit that wait out if free space has dropped by this much since the last run |
+| `notify_min_freed` | `100M` | only notify if a run freed at least this much (`0`: any amount); cleaning things in use always notifies |
+
+Sizes are `5G` or `10%` of the disk (`notify_min_freed` only a size). A trigger or target below
+`clean_in_use_when_free_below` counts instead of it. How far step 1 goes is `safety.auto_max_tier`. Active,
+check-first and kept items are never cleaned on their own, whatever these say.
+
+Some ways to set it:
+
+```sh
+# Never lose a build I still use, even on a full disk
+poo schedule set guard clean_in_use_when_free_below=never
+# Always keep lots of room, even if caches in use go: what poo did up to 0.1.30
+poo schedule set guard when_free_below=20G target_free=50G clean_in_use_when_free_below=20G clean_in_use_until_free=50G
+# Big builds: keep more room before touching anything in use
+poo schedule set guard when_free_below=60G target_free=100G clean_in_use_when_free_below=15G clean_in_use_until_free=30G
+# Only tell me about big cleans
+poo schedule set guard notify_min_freed=5G
 ```
 
 ## Exec providers
@@ -490,7 +527,9 @@ policy = "stale"           # active | stale | protected | auto
 auto_clean_max_tier = "cold"   # MCP may clean junk and cold without asking
 
 [safety]
-auto_max_tier = "idle"         # schedules and the guard: junk | cold | idle (default) | warm
+# schedules and the guard: junk | cold | idle (default) | warm. On an almost full disk the guard
+# goes on to items in use, as its own clean_in_use_when_free_below and clean_in_use_until_free say
+auto_max_tier = "idle"
 keep = ["~/dev/data-app/fixtures"]            # never cleaned
 check_first = ["bucket:models", "rule:docker.*"]  # only when you pick it
 disposable = ["~/scratch/**", "tag:logs"]     # unused as soon as nothing uses it
