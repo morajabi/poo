@@ -120,6 +120,7 @@ poo catalog                 every bucket, rule, provider and recommendation (lar
                             `poo rules ls --bucket <id>` or the MCP catalog with a filter)
 poo rules explain PATH      which rule matches a path and why
 poo history                 what poo cleaned before
+poo history <id|path>       why poo cleaned it (works for a missing path): who asked, rule, reasons, what ran
 poo history --rebuilt       cleaned in the last 14 days, then used again: poo was too eager there
 poo config keys             every setting with its default and meaning
 poo config get safety       what is kept, checked first, disposable; how far schedules go

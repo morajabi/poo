@@ -1207,7 +1207,7 @@ fn remove_worktree(item: &Item, cat: &Catalog, opts: &CleanOptions, notes: &mut 
     // Drop a redundant copy only when the originals stayed in the worktree.
     // A failed rollback or Git removal takes the backup ID below to retain it.
     if let (Err(_), Some((id, note))) = (&res, made) {
-        let _ = crate::backup::prune(&[id], None, true, false);
+        let _ = crate::backup::prune(&[id], None, true, false, &opts.actor, "backup not needed: its worktree was not removed, so the originals are still there");
         notes.retain(|n| *n != note);
     }
     res
@@ -1923,7 +1923,7 @@ pub fn clean_with(items: &[Item], cat: &Catalog, opts: &CleanOptions, progress: 
     let mut cancelled = false;
     let started = now();
     if !opts.dry_run {
-        crate::backup::enforce(&opts.backup);
+        crate::backup::enforce(&opts.backup, &opts.actor);
         // Folders an interrupted clean moved aside go back (or to the reaper) first.
         crate::delete::recover_staging();
     }
@@ -1993,22 +1993,28 @@ pub fn clean_with(items: &[Item], cat: &Catalog, opts: &CleanOptions, progress: 
         };
         match admitted {
             Err(e) => {
-                if !opts.dry_run && (e.contains("could not tell") || procs_unknown) {
-                    log_skip(item, &opts.actor, opts.mode, &e);
+                let unsure = e.contains("could not tell") || procs_unknown;
+                if !opts.dry_run && unsure {
                     crate::telemetry::clean_skipped(item, &e, opts);
                 }
                 res.reason = Some(e);
+                if !opts.dry_run && unsure {
+                    log_result(item, &mut res, opts);
+                }
                 results.push(res);
                 continue;
             }
             Ok(w) => res.warnings = w,
         }
         if let Err(e) = probe_ok(item, cat) {
-            if !opts.dry_run && e.contains("could not tell") {
-                log_skip(item, &opts.actor, opts.mode, &e);
+            let unsure = e.contains("could not tell");
+            if !opts.dry_run && unsure {
                 crate::telemetry::clean_skipped(item, &e, opts);
             }
             res.reason = Some(e);
+            if !opts.dry_run && unsure {
+                log_result(item, &mut res, opts);
+            }
             results.push(res);
             continue;
         }
@@ -2027,7 +2033,6 @@ pub fn clean_with(items: &[Item], cat: &Catalog, opts: &CleanOptions, progress: 
             Ok(Some(0)) if item.total_bytes > 0 && item.meta.get("measure").and_then(|m| m.as_str()) == Some("path") => {
                 let cmd = command_argv(item).map(|a| shown(&a)).unwrap_or_else(|| "its command".into());
                 let why = format!("`{}` ran but removed nothing; what is left is what the tool keeps for now", cmd);
-                log_skip(item, &opts.actor, opts.mode, &why);
                 // Until the folder grows, scans stop offering what the tool will not let go.
                 remember_kept(&item.path, item.total_bytes, &cmd);
                 res.bytes = 0;
@@ -2043,20 +2048,21 @@ pub fn clean_with(items: &[Item], cat: &Catalog, opts: &CleanOptions, progress: 
                 if erasing {
                     erasing_bytes += res.bytes;
                 }
-                log_history(item, &opts.actor, opts.mode, &notes, res.bytes);
             }
             Err(e) if e == GONE => {
                 res.bytes = 0;
                 res.reason = Some(e);
             }
             Err(e) => {
-                log_failure(item, &opts.actor, opts.mode, &e);
                 crate::telemetry::clean_failed(item, &e, opts);
                 res.status = "failed".into();
                 res.reason = Some(e);
             }
         }
         res.notes = notes;
+        if res.reason.as_deref() != Some(GONE) {
+            log_result(item, &mut res, opts);
+        }
         results.push(res);
     }
     if let Some(cb) = progress {
@@ -2065,7 +2071,7 @@ pub fn clean_with(items: &[Item], cat: &Catalog, opts: &CleanOptions, progress: 
     }
     if !opts.dry_run {
         // New backups may push past the budget; the ones this clean made stay (it just said so).
-        crate::backup::enforce_keeping(&opts.backup, started);
+        crate::backup::enforce_keeping(&opts.backup, started, &opts.actor);
     }
     // A detached reaper erases what this clean (or an interrupted earlier one) buried.
     let graveyard_busy = !opts.dry_run && opts.background_delete && !crate::delete::pending().is_empty();
@@ -2174,25 +2180,6 @@ fn snapshot_hint_counts_only_time_machine_snapshots() {
     assert!(snapshot_hint_for(&mixed).unwrap().contains("1 local Time Machine snapshot may"));
 }
 
-/// Items skipped because a probe or guard could not answer are kept in the history with
-/// zero bytes, so "why was this left?" has an answer later.
-fn log_skip(item: &Item, actor: &str, mode: RiskLevel, reason: &str) {
-    append_history(serde_json::json!({
-        "at": now(),
-        "actor": actor,
-        "mode": mode,
-        "status": "skipped",
-        "reason": reason,
-        "id": item.id,
-        "path": item.path,
-        "name": item.name,
-        "rule": item.rule,
-        "bucket": item.bucket,
-        "tier": item.tier,
-        "bytes": 0,
-    }));
-}
-
 /// How long a folder whose owner's command removed nothing stays off the offer list.
 pub const KEPT_FOR: i64 = 7 * 86400;
 
@@ -2244,57 +2231,114 @@ fn forget_kept(path: &str) {
     }
 }
 
+/// The history moves aside past this size, replacing the part moved before: at least this
+/// much of the latest is always there, and never much more than twice it.
+pub const HISTORY_BYTES: u64 = 5_000_000;
+
+/// The history's two files, newest first.
+fn history_files() -> [PathBuf; 2] {
+    ["history.jsonl", "history.old.jsonl"].map(|n| state_dir().join(n))
+}
+
 /// Appends one line in a single write, so cleans running side by side never interleave.
-fn append_history(line: serde_json::Value) {
-    let p = state_dir().join("history.jsonl");
-    let _ = std::fs::create_dir_all(p.parent().unwrap());
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
-        let _ = f.write_all(format!("{}\n", line).as_bytes());
+pub(crate) fn append_history(line: &serde_json::Value) -> std::io::Result<()> {
+    let [p, old] = history_files();
+    std::fs::create_dir_all(p.parent().unwrap())?;
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&p)?;
+    f.write_all(format!("{}\n", line).as_bytes())?;
+    // A rename loses no line another clean is appending. Ask the path again under the lock:
+    // moving the short file that follows would drop everything before it.
+    let full = |m: std::io::Result<std::fs::Metadata>| m.is_ok_and(|m| m.len() > HISTORY_BYTES);
+    if full(f.metadata()) && crate::util::try_lock(&f) && full(std::fs::metadata(&p)) {
+        let _ = std::fs::rename(&p, &old);
+    }
+    Ok(())
+}
+
+/// The trace of one item poo acted on: what it did and the evidence it went by, so a wrong
+/// or surprising delete can be explained once the item and the report that listed it are gone.
+/// Cleans carry no `status`. Every other line has one, with zero bytes: a failure, or an item
+/// left because a probe or guard could not answer.
+fn log_result(item: &Item, res: &mut ItemResult, opts: &CleanOptions) {
+    use serde_json::json;
+    let cleaned = res.status == "cleaned";
+    let action = if opts.trash && item.action.kind == ActionKind::Delete { ActionKind::Trash } else { item.action.kind };
+    let mut line = json!({
+        "at": now(),
+        "version": crate::VERSION,
+        "actor": opts.actor,
+        "mode": opts.mode,
+        "id": item.id,
+        "path": item.path,
+        "name": item.name,
+        "rule": item.rule,
+        "bucket": item.bucket,
+        "tier": item.tier,
+        "bytes": if cleaned { res.bytes } else { 0 },
+        "action": action,
+        "why": item.reasons,
+        "notes": res.notes,
+    });
+    let mut add = |key: &str, v: serde_json::Value| {
+        if !v.is_null() {
+            line[key] = v;
+        }
+    };
+    if !cleaned {
+        add("status", json!(res.status));
+    }
+    add("reason", json!(res.reason));
+    add("last_used", json!(item.last_used));
+    if !res.warnings.is_empty() {
+        add("accepted", json!(res.warnings));
+    }
+    if opts.unattended {
+        add("unattended", json!(true));
+    }
+    match action {
+        ActionKind::Command => add("command", json!(command_argv(item))),
+        // What `git worktree add` needs, for a removal that had nothing to back up.
+        ActionKind::WorktreeRemove => {
+            add("repo", json!(item.repo));
+            add("branch", json!(item.meta.get("branch")));
+            add("head", json!(item.meta.get("checkout_head")));
+        }
+        _ => {}
+    }
+    if let Err(e) = append_history(&line) {
+        res.notes.push(format!("not in `poo history`: {}", e));
     }
 }
 
-fn log_history(item: &Item, actor: &str, mode: RiskLevel, notes: &[String], bytes: u64) {
-    append_history(serde_json::json!({
-        "at": now(),
-        "actor": actor,
-        "mode": mode,
-        "id": item.id,
-        "path": item.path,
-        "name": item.name,
-        "rule": item.rule,
-        "bucket": item.bucket,
-        "tier": item.tier,
-        "bytes": bytes,
-        "notes": notes,
-    }));
+fn read_history() -> impl Iterator<Item = serde_json::Value> {
+    history_files().into_iter().flat_map(|p| {
+        let text = std::fs::read_to_string(p).unwrap_or_default();
+        text.lines().rev().map(String::from).collect::<Vec<_>>()
+    }).filter_map(|l| serde_json::from_str(&l).ok())
 }
 
-/// Failed items are kept in the history with zero bytes and the error, so a clean that
-/// "did nothing" can be traced afterwards (`poo history`).
-fn log_failure(item: &Item, actor: &str, mode: RiskLevel, reason: &str) {
-    append_history(serde_json::json!({
-        "at": now(),
-        "actor": actor,
-        "mode": mode,
-        "status": "failed",
-        "reason": reason,
-        "id": item.id,
-        "path": item.path,
-        "name": item.name,
-        "rule": item.rule,
-        "bucket": item.bucket,
-        "tier": item.tier,
-        "bytes": 0,
-    }));
-}
-
+/// What poo did, newest first.
 pub fn history(limit: usize) -> Vec<serde_json::Value> {
-    let p = state_dir().join("history.jsonl");
-    let text = std::fs::read_to_string(p).unwrap_or_default();
-    let mut v: Vec<serde_json::Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
-    v.reverse();
-    v.truncate(limit);
-    v
+    read_history().take(limit).collect()
+}
+
+/// What poo did to one item id, or at a path: that path, anything inside it, and any folder
+/// above it that went as a whole. The path is usually gone, so only what is left of it resolves.
+pub fn history_of(key: &str, limit: usize) -> Vec<serde_json::Value> {
+    let asked = if key.contains("://") { PathBuf::from(key) } else { std::path::absolute(expand(key)).unwrap_or_else(|_| expand(key)) };
+    let path = asked
+        .ancestors()
+        .find_map(|a| Some(crate::util::canonicalize(a).ok()?.join(asked.strip_prefix(a).ok()?)))
+        .unwrap_or_else(|| asked.clone());
+    // An id is not also a name in the current folder.
+    let is_id = read_history().any(|e| e["id"] == key);
+    read_history()
+        .filter(|e| {
+            let at = Path::new(e["path"].as_str().unwrap_or_default());
+            if is_id { e["id"] == key } else { !at.as_os_str().is_empty() && (at.starts_with(&path) || path.starts_with(at)) }
+        })
+        .take(limit)
+        .collect()
 }
 
 #[cfg(test)]

@@ -83,16 +83,16 @@ pub fn new_folder(label: &str) -> std::io::Result<PathBuf> {
 
 /// Applies the age limit and the size budget from config. Stashes and branches are only
 /// pruned by age, and only when `auto_prune_git` is on.
-pub fn enforce(cfg: &crate::config::BackupConfig) -> PruneResult {
-    enforce_keeping(cfg, i64::MAX)
+pub fn enforce(cfg: &crate::config::BackupConfig, actor: &str) -> PruneResult {
+    enforce_keeping(cfg, i64::MAX, actor)
 }
 
 /// `enforce`, but the size budget never drops a file backup made at or after `since` (the
 /// ones the clean that just ran made: it reported them as kept).
-pub fn enforce_keeping(cfg: &crate::config::BackupConfig, since: i64) -> PruneResult {
+pub fn enforce_keeping(cfg: &crate::config::BackupConfig, since: i64, actor: &str) -> PruneResult {
     let mut res = PruneResult { pruned: vec![], failed: vec![], freed_bytes: 0, dry_run: false };
     if cfg.auto_prune_days > 0 {
-        let r = prune(&[], Some(cfg.auto_prune_days), !cfg.auto_prune_git, false);
+        let r = prune(&[], Some(cfg.auto_prune_days), !cfg.auto_prune_git, false, actor, &format!("backup older than backup.auto_prune_days ({})", cfg.auto_prune_days));
         res.pruned.extend(r.pruned);
         res.failed.extend(r.failed);
         res.freed_bytes += r.freed_bytes;
@@ -110,7 +110,8 @@ pub fn enforce_keeping(cfg: &crate::config::BackupConfig, since: i64) -> PruneRe
             drop.push(b.id.clone());
         }
         if !drop.is_empty() {
-            let r = prune(&drop, None, true, false);
+            let why = format!("oldest backup, over backup.max_backup_bytes ({})", crate::util::bytes(cfg.max_backup_bytes));
+            let r = prune(&drop, None, true, false, actor, &why);
             res.pruned.extend(r.pruned);
             res.failed.extend(r.failed);
             res.freed_bytes += r.freed_bytes;
@@ -242,7 +243,9 @@ pub struct PruneResult {
 
 /// Prunes backups by id, or every backup older than `older_than_days` (files kind only when
 /// `files_only`, which automatic pruning uses so stashes and branches stay until a person acts).
-pub fn prune(ids: &[String], older_than_days: Option<u32>, files_only: bool, dry_run: bool) -> PruneResult {
+/// The history keeps who pruned each one, why, and its record: a dropped stash's commit can
+/// still be applied until git collects it.
+pub fn prune(ids: &[String], older_than_days: Option<u32>, files_only: bool, dry_run: bool, actor: &str, why: &str) -> PruneResult {
     let dry_run = dry_run || crate::clean::read_only();
     let all = read_all();
     let cutoff = older_than_days.map(|d| now() - d as i64 * 86400);
@@ -264,6 +267,10 @@ pub fn prune(ids: &[String], older_than_days: Option<u32>, files_only: bool, dry
         }
         match remove(&b) {
             Ok(()) => {
+                let _ = crate::clean::append_history(&serde_json::json!({
+                    "at": now(), "version": crate::VERSION, "actor": actor, "status": "pruned", "reason": why,
+                    "id": b.id, "path": b.source, "name": b.label, "bytes": 0, "backup": b,
+                }));
                 res.pruned.push(b.id.clone());
                 res.freed_bytes += b.bytes;
             }

@@ -648,7 +648,14 @@ pub fn recover_staging() -> Recovered {
             match from.parent().map(std::fs::symlink_metadata) {
                 Some(Ok(md)) if md.is_dir() && rename_new(&staged, from).is_ok() => out.restored += 1,
                 Some(Err(e)) if e.kind() == io::ErrorKind::NotFound
-                    && rename_new(&staged, &graveyard().join(grave_name(from, None))).is_ok() => out.buried += 1,
+                    && rename_new(&staged, &graveyard().join(grave_name(from, None))).is_ok() => {
+                    out.buried += 1;
+                    let _ = crate::clean::append_history(&serde_json::json!({
+                        "at": crate::util::now(), "version": crate::VERSION, "actor": "recovery", "status": "leftover",
+                        "reason": "an earlier clean stopped right after removing the checkout this ignored folder was in",
+                        "path": from, "name": from.file_name().map(|n| n.to_string_lossy()), "bytes": 0,
+                    }));
+                }
                 _ => stuck += 1,
             }
         }

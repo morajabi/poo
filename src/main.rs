@@ -241,8 +241,12 @@ enum Cmd {
         #[command(subcommand)]
         cmd: Option<ConfigCmd>,
     },
-    /// What poo cleaned before.
+    /// What poo cleaned before; with an id or a path, why.
     History {
+        /// An item id or a path, existing or not: shows the full trace of what poo did there,
+        /// inside it, or to a folder above it.
+        #[arg(conflicts_with = "rebuilt")]
+        of: Option<String>,
         #[arg(long, short = 'n', default_value_t = 30)]
         limit: usize,
         /// Only what came back: cleaned in the last 14 days, then used and rebuilt. These
@@ -1041,7 +1045,7 @@ fn print_history(h: &[Value]) {
         let when = poo::util::age(e["at"].as_i64().unwrap_or(0));
         let path = tilde(std::path::Path::new(e["path"].as_str().unwrap_or("")));
         let (what, tail) = match e["status"].as_str() {
-            Some(s @ ("skipped" | "failed")) => (st.dim(&format!("{:>9}", s)), e["reason"].as_str().map(|r| format!("  {}", r)).unwrap_or_default()),
+            Some(s) => (st.dim(&format!("{:>9}", s)), e["reason"].as_str().map(|r| format!("  {}", r)).unwrap_or_default()),
             _ => (st.bold(&format!("{:>9}", bytes(e["bytes"].as_u64().unwrap_or(0)))), String::new()),
         };
         let room = w.saturating_sub(9 + 2 + 9 + 2 + who_w + 2).max(16);
@@ -1865,7 +1869,7 @@ fn real_main(cli: Cli) -> R {
                 print_growth(&g);
             }
         }
-        Cmd::History { limit, rebuilt: true } => {
+        Cmd::History { limit, rebuilt: true, .. } => {
             let r = poo::scan::load_report().ok_or_else(|| CliError::new("not_found", 3, "no report yet").hint("run `poo scan` first"))?;
             let mut back = ops::rebuilt_after_clean(&r, 14);
             back.truncate(limit);
@@ -1887,10 +1891,20 @@ fn real_main(cli: Cli) -> R {
                 }
             }
         }
-        Cmd::History { limit, .. } => {
-            let h = clean::history(limit);
+        Cmd::History { limit, of, .. } => {
+            let h = match &of {
+                Some(of) => clean::history_of(of, limit),
+                None => clean::history(limit),
+            };
             if out.json {
                 emit(&out, &json!({"history": h}));
+            } else if let Some(of) = &of {
+                if h.is_empty() {
+                    println!("poo has no record of cleaning {}.", of);
+                }
+                for e in &h {
+                    render::trace(e, &who(e["actor"].as_str().unwrap_or("")));
+                }
             } else if h.is_empty() {
                 println!("No cleans yet.");
             } else {
@@ -2588,7 +2602,7 @@ fn backups_cmd(ctx: &Ctx, out: &Out, cmd: BackupsCmd) -> R {
                 println!("Cancelled.");
                 return Ok(());
             }
-            let r = backup::prune(&ids, days, false, dry_run);
+            let r = backup::prune(&ids, days, false, dry_run, poo::telemetry::client(), "backup pruned on request");
             if out.json {
                 emit(out, &serde_json::to_value(&r).unwrap_or_default());
             } else {
@@ -2639,7 +2653,7 @@ fn backups_cmd(ctx: &Ctx, out: &Out, cmd: BackupsCmd) -> R {
             Ok(())
         }
         BackupsCmd::Enforce => {
-            let r = backup::enforce(&ctx.cfg.backup);
+            let r = backup::enforce(&ctx.cfg.backup, poo::telemetry::client());
             if out.json {
                 emit(out, &serde_json::to_value(&r).unwrap_or_default());
             } else {

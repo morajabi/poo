@@ -83,6 +83,10 @@ fn an_interrupted_clean_gives_staged_folders_back() {
     clean::empty_graveyard();
     assert_eq!(std::fs::read_to_string(kept.join("pkg/index.js")).unwrap(), "1", "put back");
     assert!(!home.join("dev/removed").exists(), "not recreated");
+    let trace = clean::history_of(&gone.to_string_lossy(), 10);
+    assert_eq!(trace.len(), 1, "the interrupted clean never logged it: {trace:?}");
+    assert_eq!(trace[0]["status"], "leftover");
+    assert!(clean::history_of(&kept.to_string_lossy(), 10).is_empty(), "put back, not deleted");
     assert_eq!(std::fs::read_to_string(conflict.join("new")).unwrap(), "keep both");
     assert_eq!(delete::staging_leftovers(), dirs);
     // A name collision is not proof the old files are disposable. A later

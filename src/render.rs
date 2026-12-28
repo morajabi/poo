@@ -362,6 +362,58 @@ fn kv(st: &Style, k: &str, v: &str) {
     println!("  {}  {}", st.dim(&pad(k, 9)), v);
 }
 
+/// One history line in full: what poo did and what it went by. Older lines carry less.
+pub fn trace(e: &serde_json::Value, who: &str) {
+    let st = Style::new();
+    let s = |k: &str| e[k].as_str().unwrap_or_default();
+    let list = |k: &str| e[k].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect::<Vec<_>>();
+    let at = e["at"].as_i64().unwrap_or(0);
+    let what = match s("status") {
+        "" => format!("cleaned {}", bytes(e["bytes"].as_u64().unwrap_or(0))),
+        other => other.to_string(),
+    };
+    println!("{}  {}", st.bold(&tilde(Path::new(s("path")))), st.dim(s("id")));
+    kv(&st, "did", &format!("{} {}", what, st.dim(&format!("{} · {}", age(at), crate::util::iso8601(at)))));
+    let version = if s("version").is_empty() { String::new() } else { format!(" · poo {}", s("version")) };
+    let picked = if e["unattended"] == true { ", not approved by you" } else { "" };
+    kv(&st, "by", &format!("{}{}{}", who, picked, st.dim(&version)));
+    if !s("rule").is_empty() {
+        let tier = crate::model::Tier::parse(s("tier")).map_or("", |t| t.label());
+        kv(&st, "rule", &format!("{} {}", s("rule"), st.dim(&format!("{} · {} mode", tier, s("mode")))));
+    }
+    let why = list("why");
+    if !why.is_empty() {
+        kv(&st, "why", &why.join("; "));
+    }
+    if let Some(t) = e["last_used"].as_i64() {
+        kv(&st, "used", &format!("{} before", crate::util::span(at - t)));
+    }
+    if !s("reason").is_empty() {
+        kv(&st, "reason", s("reason"));
+    }
+    for a in list("accepted") {
+        kv(&st, "accepted", &a);
+    }
+    let how = match s("action") {
+        "delete" => "deleted".to_string(),
+        "trash" => "moved to the Trash".into(),
+        "command" => format!("ran `{}`", list("command").join(" ")),
+        "worktree-remove" => {
+            let on = if s("branch").is_empty() { String::new() } else { format!("{} ", s("branch")) };
+            format!("git worktree remove, {}at {} in {}", on, if s("head").is_empty() { "an unrecorded commit" } else { s("head") }, tilde(Path::new(s("repo"))))
+        }
+        _ => String::new(),
+    };
+    // On a skip or failure this is what poo meant to do, so only a clean says it happened.
+    if !how.is_empty() && s("status").is_empty() {
+        kv(&st, "how", &how);
+    }
+    for n in list("notes") {
+        kv(&st, "note", &n);
+    }
+    println!();
+}
+
 pub fn item_detail(i: &Item, rule: Option<&crate::catalog::Rule>) {
     let st = Style::new();
     let w = width();

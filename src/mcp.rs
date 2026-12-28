@@ -98,8 +98,8 @@ fn tools() -> Value {
          }, "required": ["action"]}},
         {"name": "growth", "description": "What grew since a point in time (per bucket and group), unusual growth such as a cache that grew many GB today, and a free-space forecast (days until full). Read-only.",
          "inputSchema": {"type": "object", "properties": {"since": {"type": "string", "description": "24h, 7d (default), 2w"}}}},
-        {"name": "history", "description": "What poo cleaned before, newest first.",
-         "inputSchema": {"type": "object", "properties": {"limit": {"type": "integer", "default": 50}}}}
+        {"name": "history", "description": "What poo cleaned before and why, newest first: who asked, the rule, its reasons then, accepted risks and what it ran. Pass `of` to explain a missing or wrongly cleaned path.",
+         "inputSchema": {"type": "object", "properties": {"limit": {"type": "integer", "default": 50}, "of": {"type": "string", "description": "An item id, or a path: also matches what went inside it and a folder above it that went whole"}}}}
     ]);
     annotate(tools)
 }
@@ -489,10 +489,10 @@ fn call_tool(ctx: &mut Ctx, name: &str, a: &Value) -> Result<Value> {
                     let dry = a.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(true);
                     let approved = a.get("approved_by_user").and_then(|v| v.as_bool()).unwrap_or(false);
                     if !dry && !approved {
-                        let preview = serde_json::to_value(crate::backup::prune(&ids, days, false, true))?;
+                        let preview = serde_json::to_value(crate::backup::prune(&ids, days, false, true, "mcp", "backup pruned on request"))?;
                         return Ok(json!({"status": "needs_approval", "message": "Not pruned. Backups are the only copy of what poo saved before cleaning, and pruning is permanent. Show the user this list and call again with approved_by_user: true once they agree.", "would_prune": preview}));
                     }
-                    Ok(serde_json::to_value(crate::backup::prune(&ids, days, false, dry))?)
+                    Ok(serde_json::to_value(crate::backup::prune(&ids, days, false, dry, "mcp", "backup pruned on request"))?)
                 }
                 "restore" => {
                     let id = s(a, "id").ok_or_else(|| anyhow!("id is required"))?;
@@ -518,7 +518,7 @@ fn call_tool(ctx: &mut Ctx, name: &str, a: &Value) -> Result<Value> {
         }
         "history" => {
             let limit = a.get("limit").and_then(|v| v.as_u64()).unwrap_or(50) as usize;
-            Ok(json!({"history": clean::history(limit)}))
+            Ok(json!({"history": match s(a, "of") { Some(of) => clean::history_of(&of, limit), None => clean::history(limit) }}))
         }
         _ => Err(anyhow!("unknown tool `{}`; tools: {}", name, tools().as_array().map(|t| t.iter().filter_map(|x| x["name"].as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default())),
     }

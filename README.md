@@ -184,7 +184,10 @@ Schedules and the low-disk guard stop at `idle` by default. Nothing automatic ev
   outside your home and temp folders, and never touches `.ssh`, Keychains or iCloud Drive.
   The one exception is a root you added on an external drive (`poo roots add
   /Volumes/SSD/dev`): build output and dependencies inside it clean as they do in home.
-- Every clean is logged (`poo history`).
+- Every clean is logged on your Mac (`poo history`). `poo history <path>` explains one, even when
+  the path is gone: who asked, the rule and its reasons at the time, the risks accepted, what
+  ran, and the branch and commit of a removed worktree. Pruned backups are logged too. The log
+  keeps at least the latest 5 MB and stays around 10 MB.
 - No account. Error reports are off unless you turn them on, and never include paths or names.
 
 ## Routine cleanups
