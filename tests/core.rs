@@ -492,3 +492,14 @@ fn freed_total_respects_kept_subtrees() {
     a.meta.remove("inner");
     assert_eq!(poo::plan::freed_total(&[&a, &b]), 10);
 }
+
+#[test]
+fn qmd_models_are_checked_first() {
+    let cat = catalog::load(&Config::default());
+    let qmd = cat.rule("qmd.models").expect("a rule for QMD's models");
+    assert_eq!(qmd.tier, Some(Tier::Review));
+    assert_eq!(qmd.paths, ["~/.cache/qmd/models"]);
+    // The catch-all rule would offer the folder that holds them, with the search index, as an unused cache.
+    let generic = cat.rule("system.xdg-cache").unwrap();
+    assert!(generic.exclude.matches("qmd"), "system.xdg-cache still covers ~/.cache/qmd");
+}

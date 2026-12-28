@@ -151,6 +151,20 @@ stacks = ["ai", "llama-cpp"]
 description = "GGUF files llama.cpp tools fetched with -hf or --model-url."
 
 [[rule]]
+id = "qmd.models"
+name = "QMD models"
+bucket = "ai"
+group = "Model weights"
+kind = "path"
+paths = ["~/.cache/qmd/models"]
+cost = "redownload"
+tier = "review"
+rebuild = "Downloaded again the next time qmd needs them (qmd embed, qmd query)"
+tags = ["ai", "models", "qmd"]
+stacks = ["ai"]
+description = "GGUF models QMD loads for local search: embedding, reranking and query expansion."
+
+[[rule]]
 id = "models.misc"
 name = "Jan, GPT4All and DiffusionBee models"
 bucket = "ai"
