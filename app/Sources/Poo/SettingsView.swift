@@ -792,14 +792,11 @@ extension ScheduleRun {
     /// When it last ran, and what it freed or why it didn't.
     var caption: String { status == "ran" ? freedCaption : ranCaption(status) }
 
-    /// A bound starts with a capital, so it follows a " · " instead of the comma.
     var freedCaption: String {
-        guard Fmt.lower(frees, than: freed_bytes) != nil else {
+        guard let frees = Fmt.lower(frees, than: freed_bytes) else {
             return ranCaption(String(localized: "freed \(Fmt.bytes(freed_bytes))"))
         }
-        // No string says "Last ran %@" alone: format nothing after it and drop the comma.
-        let ran = ranCaption("").trimmingCharacters(in: CharacterSet(charactersIn: ",，、 "))
-        return "\(ran) · \(Fmt.freed(freed_bytes, frees: frees))"
+        return ranCaption(String(localized: "freed at least \(Fmt.bytes(frees)) of \(Fmt.bytes(freed_bytes))"))
     }
 
     private func ranCaption(_ what: String) -> String {

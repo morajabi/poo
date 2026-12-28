@@ -597,6 +597,11 @@ struct OnboardingView: View {
                         .contentTransition(.numericText())
                     Text(safe > 0 ? "you can free right now, nothing in use" : "Nothing needs cleaning. Poo keeps watching.")
                         .textStyle(.title3).foregroundStyle(.secondary)
+                    // On its own line: beside the 44pt size it stops reading as a headline.
+                    if let frees = Fmt.lower(r.plan("stale")?.frees, than: safe) {
+                        Text("frees at least \(Fmt.bytes(frees))")
+                            .textStyle(.title3).foregroundStyle(.secondary)
+                    }
                 }
                 if !areas.isEmpty {
                     VStack(spacing: 0) {

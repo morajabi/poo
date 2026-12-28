@@ -80,7 +80,7 @@ struct OverviewView: View {
                     Button("Clean \(Fmt.bytes(stale?.bytes ?? 0))…") { nav.review(plan: "stale") }
                         .buttonStyle(.borderedProminent)
                         .disabled(store.busy)
-                        .help(stale?.displayDescription ?? "")
+                        .help(cleanHelp(stale))
                 } else {
                     Label("Nothing to clean", systemImage: "checkmark.circle")
                         .foregroundStyle(.secondary)
@@ -104,6 +104,14 @@ struct OverviewView: View {
         }
         .padding(12)
         .card()
+    }
+
+    /// The Clean button keeps the size alone (the bound doesn't fit a narrow window), so the
+    /// bound leads its help.
+    private func cleanHelp(_ plan: PlanSummary?) -> String {
+        guard let plan else { return "" }
+        guard Fmt.lower(plan.frees, than: plan.bytes) != nil else { return plan.displayDescription }
+        return Fmt.planSize(plan.bytes, frees: plan.frees) + "\n" + plan.displayDescription
     }
 
     private func legend(_ s: DiskBreakdown.Segment) -> some View {

@@ -63,12 +63,12 @@ final class ModelTests: XCTestCase {
         XCTAssertEqual(store.freedThisWeekText, "At least \(Fmt.bytes(3_145_728)) of \(Fmt.bytes(9_437_184)) freed this week")
     }
 
-    /// A bound follows a dot, not the caption's comma.
-    func testScheduleCaptionJoinsABoundWithADot() throws {
+    /// A bound is part of the caption's sentence, after its comma.
+    func testScheduleCaptionSaysWhatWasSurelyFreed() throws {
         let run = #"{"at":0,"status":"ran","freed_bytes":1000000,"cleaned":1,"skipped":0"#
         let bound = try JSONDecoder().decode(ScheduleRun.self, from: Data((run + #","frees":0}"#).utf8))
         let ago = Fmt.ago(Date(timeIntervalSince1970: 0))
-        XCTAssertEqual(bound.caption, "Last ran \(ago) · \(Fmt.freed(1_000_000, frees: 0))")
+        XCTAssertEqual(bound.caption, "Last ran \(ago), freed at least \(Fmt.bytes(0)) of \(Fmt.bytes(1_000_000))")
         let full = try JSONDecoder().decode(ScheduleRun.self, from: Data((run + "}").utf8))
         XCTAssertEqual(full.caption, "Last ran \(ago), freed \(Fmt.bytes(1_000_000))")
     }
