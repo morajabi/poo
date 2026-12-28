@@ -28,12 +28,22 @@ pub struct RunRecord {
     pub at: i64,
     pub status: String,
     pub freed_bytes: u64,
+    /// As in `clean::CleanResult::frees`. Older records omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frees: Option<u64>,
     pub cleaned: usize,
     pub skipped: usize,
     pub failed: usize,
     pub free_after: u64,
     #[serde(default)]
     pub message: String,
+}
+
+impl RunRecord {
+    /// "965 MB", or "at least 336 MB of 965 MB" when APFS clones share the rest.
+    pub fn freed(&self) -> String {
+        crate::util::freed(self.freed_bytes, self.frees.unwrap_or(self.freed_bytes))
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -790,6 +800,8 @@ pub(crate) fn selection(ctx: &Ctx, s: &Schedule, report: &crate::model::Report) 
     // rebuilding caches. Then the plan goes on, least regret first, as far as it allows.
     if let (Some(below), true) = (&s.when_free_below, cap.rank() < Tier::Warm.rank()) {
         let threshold = parse_amount(below, disk.total)?;
+        // By size, not by the lower bound `frees`: a guess never takes items in use. If clones
+        // held the space after all, the next tick sees what is left and decides again.
         if disk.free.saturating_add(plan.bytes) < threshold {
             let wider = crate::ops::make_plan(ctx, report, &s.plan, target, &filter, adm(Tier::Warm))?;
             if wider.bytes > plan.bytes {
@@ -809,6 +821,7 @@ pub(crate) fn selection(ctx: &Ctx, s: &Schedule, report: &crate::model::Report) 
             true
         });
         plan.bytes = sum;
+        plan.frees = plan.items.iter().map(|i| i.frees_total()).sum();
         plan.count = plan.items.len();
     }
     let escalated = plan.items.iter().any(|i| i.tier.rank() > ctx.cfg.safety.auto_tier().rank());
@@ -850,6 +863,7 @@ pub fn run(ctx: &Ctx, s: &Schedule, dry_run: bool) -> Result<RunRecord> {
         at: now(),
         status: if dry_run { "dry-run".into() } else { "ran".into() },
         freed_bytes: res.freed_bytes,
+        frees: Some(res.frees),
         cleaned: res.cleaned,
         skipped: res.skipped,
         failed: res.failed,
@@ -888,9 +902,9 @@ pub fn tick() -> Result<Vec<(String, RunRecord)>> {
                 done.push((s.id.clone(), rec));
             }
             Ok(rec) => {
-                log_line(&format!("{}: {} freed {} ({} cleaned, {} skipped, {} failed)", s.id, rec.status, bytes(rec.freed_bytes), rec.cleaned, rec.skipped, rec.failed));
+                log_line(&format!("{}: {} freed {} ({} cleaned, {} skipped, {} failed)", s.id, rec.status, rec.freed(), rec.cleaned, rec.skipped, rec.failed));
                 if s.notify && ctx.cfg.app.notify_cleans && rec.status == "ran" && rec.freed_bytes > 0 {
-                    notify("poo", &format!("{} freed {}. {} free now.", s.id, bytes(rec.freed_bytes), bytes(rec.free_after)));
+                    notify("poo", &format!("{} freed {}. {} free now.", s.id, rec.freed(), bytes(rec.free_after)));
                 }
                 if records(prev.as_ref(), &rec) {
                     state.last_run.insert(s.id.clone(), rec.clone());

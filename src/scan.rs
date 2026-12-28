@@ -1676,6 +1676,11 @@ fn pack_garbage_items(rule: &Rule, found: &[FoundProject], roots: Option<&[PathB
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Sizes a tool reported (no files counted) free what they use.
+fn own_frees(s: &Sized) -> u64 {
+    if s.files == 0 { s.bytes } else { s.frees.min(s.bytes) }
+}
+
 fn build_report(
     cfg: &Config,
     cat: &Catalog,
@@ -1706,6 +1711,14 @@ fn build_report(
         }
     }
     raws.sort_by(|a, b| a.path.cmp(&b.path));
+    // Of a worktree's `nested_bytes`, what APFS clones elsewhere share: removing it frees less.
+    let nested_shared: HashMap<PathBuf, u64> = {
+        let real: Vec<(&Path, u64)> = raws.iter().filter(|r| r.origin != "worktree" && !r.is_virtual)
+            .filter_map(|r| r.sized.as_ref().map(|(s, _)| (r.path.as_path(), s.bytes - own_frees(s)))).collect();
+        let index = PathIndex::new(real.iter().map(|(p, _)| *p));
+        raws.iter().filter(|r| r.nested_bytes > 0)
+            .map(|r| (r.path.clone(), index.within(&r.path).into_iter().map(|i| real[i].1).sum::<u64>().min(r.nested_bytes))).collect()
+    };
     let mut kept: Vec<Raw> = Vec::with_capacity(raws.len());
     let mut orphan: Option<PathBuf> = None;
     for mut r in raws {
@@ -2122,8 +2135,8 @@ fn build_report(
             tags: rule.tags.clone(),
             bytes: sized.bytes,
             total_bytes: sized.bytes + raw.nested_bytes,
-            // Sizes a tool reported (no files counted) free what they use.
-            frees: if sized.files == 0 { sized.bytes } else { sized.frees.min(sized.bytes) },
+            frees: own_frees(&sized),
+            total_frees: Some(own_frees(&sized) + raw.nested_bytes - nested_shared.get(&raw.path).copied().unwrap_or(0)),
             files: sized.files,
             last_used: raw.last_used,
             tier,

@@ -445,6 +445,7 @@ struct MenuCleaningView: View {
                     VStack(alignment: .leading, spacing: 1) {
                         Text(session.dryRun ? "Would free \(Fmt.bytes(r?.freed_bytes ?? 0))" : "Freed \(Fmt.bytes(r?.freed_bytes ?? 0))")
                             .textStyle(.title3, weight: .semibold).monospacedDigit()
+                        if let sure = r?.sharedFrees { SharedSpaceNote(frees: sure).textStyle(.caption) }
                         Text([r.map { String(localized: "\($0.cleaned) cleaned") }, (r?.skipped ?? 0) > 0 ? String(localized: "\(r!.skipped) skipped") : nil].compactMap { $0 }.joined(separator: " · "))
                             .textStyle(.caption).foregroundStyle(.secondary)
                         if session.erasingBytes > 0 {

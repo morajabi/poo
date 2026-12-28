@@ -30,6 +30,7 @@ fn item(path: &str, kind: ActionKind) -> Item {
         children: vec![],
         meta: BTreeMap::new(),
         frees: 0,
+        total_frees: None,
         report_only: false,
         recommend: None,
     }
@@ -491,6 +492,60 @@ fn freed_total_respects_kept_subtrees() {
     assert_eq!(poo::plan::freed_total(&[&a, &b, &c]), 30);
     a.meta.remove("inner");
     assert_eq!(poo::plan::freed_total(&[&a, &b]), 10);
+}
+
+#[test]
+#[cfg_attr(windows, ignore = "cleaning is not supported on Windows yet")]
+fn a_plan_that_needs_space_counts_what_comes_back() {
+    use poo::plan::{evaluate, frees_total, Admission, Filter};
+    let cat = catalog::load(&Config::default());
+    let base = std::env::temp_dir().join(format!("poo-plan-frees-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let base = std::fs::canonicalize(&base).unwrap();
+    const MB: u64 = 1_000_000;
+    // Listed longest unused first, which is the order a plan takes them in.
+    let sized = |name: &str, used: i64, size: u64, frees: Option<u64>| {
+        let path = base.join(name).join("target");
+        std::fs::create_dir_all(&path).unwrap();
+        let mut i = item(&path.to_string_lossy(), ActionKind::Delete);
+        (i.id, i.last_used, i.bytes, i.total_bytes, i.total_frees) = (name.into(), Some(used), size, size, frees);
+        i
+    };
+    let items = vec![
+        sized("clone", 1, 900 * MB, Some(0)),
+        sized("nearly", 2, 900 * MB, Some(MB / 2)),
+        sized("partly", 3, 900 * MB, Some(100 * MB)),
+        sized("own", 4, 300 * MB, Some(300 * MB)),
+        // From a report without `total_frees`: counts in full, as before.
+        sized("older", 5, 200 * MB, None),
+        sized("spare", 6, 700 * MB, Some(700 * MB)),
+    ];
+    let report: Report = serde_json::from_value(serde_json::json!({
+        "schema": 1, "version": "test", "scanned_at": 0, "duration_ms": 0, "disk": {"total": 0, "free": 0, "used": 0},
+        "roots": [], "total_bytes": 0, "buckets": [], "plans": [], "projects": [], "items": [], "warnings": [],
+    }))
+    .unwrap();
+    let report = Report { items, ..report };
+    let run = |plan: &str, target: Option<u64>| evaluate(cat.plan(plan).unwrap(), &report, &Filter::default(), target, &cat, Admission::default());
+    let ids = |r: &poo::plan::PlanResult| r.items.iter().map(|i| i.id.clone()).collect::<Vec<_>>();
+    // By size "clone" alone would do, and give nothing back.
+    let r = run("emergency", Some(600 * MB));
+    assert_eq!(ids(&r), ["partly", "own", "older"]);
+    assert_eq!((r.bytes, r.frees), (1400 * MB, 600 * MB));
+    // The trim keeps what the target needs, by the same count: "partly" and "own" are 400 MB.
+    assert_eq!(ids(&run("emergency", Some(350 * MB))), ["partly", "own"]);
+    // More than there is: everything that gives space, and the total says how far it gets.
+    let r = run("emergency", Some(5000 * MB));
+    assert_eq!((ids(&r).len(), r.frees), (4, 1300 * MB));
+    // Other plans clean what is not in use whatever it frees, and say both numbers.
+    let r = run("stale", None);
+    assert_eq!((r.count, r.bytes, r.frees), (6, 3900 * MB, 1300 * MB + MB / 2));
+    // Nested items count once, on the same basis.
+    let mut wt = item(&base.join("own").to_string_lossy(), ActionKind::WorktreeRemove);
+    (wt.bytes, wt.total_bytes, wt.total_frees) = (10 * MB, 310 * MB, Some(305 * MB));
+    assert_eq!(frees_total(&[&wt, &report.items[3], &report.items[4]]), 505 * MB);
+    std::fs::remove_dir_all(&base).unwrap();
 }
 
 #[test]

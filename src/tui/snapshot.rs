@@ -60,8 +60,8 @@ fn fixture() -> Report {
     r["buckets"] = json!(bs);
     let mut rep: Report = serde_json::from_value(r).unwrap();
     rep.plans = vec![
-        PlanSummary { id: "quick".into(), name: "Quick".into(), description: "Junk and caches, nothing to rebuild".into(), bytes: 2_300_000_000, count: 1, target_bytes: None },
-        PlanSummary { id: "stale".into(), name: "Stale".into(), description: "Builds and deps nobody used for a while".into(), bytes: 45_200_000_000, count: 2, target_bytes: None },
+        PlanSummary { id: "quick".into(), name: "Quick".into(), description: "Junk and caches, nothing to rebuild".into(), bytes: 2_300_000_000, frees: None, count: 1, target_bytes: None },
+        PlanSummary { id: "stale".into(), name: "Stale".into(), description: "Builds and deps nobody used for a while".into(), bytes: 45_200_000_000, frees: None, count: 2, target_bytes: None },
     ];
     rep
 }
@@ -216,6 +216,7 @@ fn screens(app: &mut App) -> Vec<(&'static str, Box<dyn Fn(&mut App)>)> {
                     name: name.into(),
                     status: st.into(),
                     bytes: b,
+                    frees: b,
                     reason: reason.map(String::from),
                     warnings: vec![],
                     notes: notes.into_iter().map(String::from).collect(),
@@ -224,6 +225,7 @@ fn screens(app: &mut App) -> Vec<(&'static str, Box<dyn Fn(&mut App)>)> {
                 res.dry_run = false;
                 res.background_delete = true;
                 res.freed_bytes = 46_900_000_000;
+                res.frees = res.freed_bytes;
                 res.cleaned = 11;
                 res.skipped = 1;
                 res.disk_free_before = 61_000_000_000;

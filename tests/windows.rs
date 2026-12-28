@@ -118,6 +118,7 @@ fn the_floor_refuses_everything() {
             children: vec![],
             meta: Default::default(),
             frees: 0,
+            total_frees: None,
             report_only: false,
             recommend: None,
         };

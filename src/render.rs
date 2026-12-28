@@ -626,7 +626,7 @@ pub fn rule(r: &serde_json::Value, cat: &crate::catalog::Catalog) {
 
 pub fn plan(p: &PlanResult) {
     let st = Style::new();
-    println!("{}  {}  {}", st.bold(&p.name), st.good(&st.bold(&bytes(p.bytes))), st.dim(&plural(p.count as u64, "item")));
+    println!("{}  {}  {}", st.bold(&p.name), st.good(&st.bold(&crate::util::to_free(p.bytes, p.frees))), st.dim(&plural(p.count as u64, "item")));
     for l in wrap(&p.description, width(), 0) {
         println!("{}", st.dim(&l));
     }
@@ -865,12 +865,16 @@ pub fn clean_result_rows(res: &crate::clean::CleanResult) {
 /// "Freed 46.9 GB · free 61.0 GB → 108 GB", or the dry-run equivalent.
 pub fn clean_summary(res: &crate::clean::CleanResult) {
     let st = Style::new();
+    let freed = crate::util::freed(res.freed_bytes, res.frees);
     println!();
+    if crate::util::shares(res.freed_bytes, res.frees) {
+        println!("{}", st.dim("Some of these are APFS clones: space they share with files that stay does not come back."));
+    }
     if res.dry_run {
         println!(
             "{} {}  {}",
             st.dim("Would free"),
-            st.good(&st.bold(&bytes(res.freed_bytes))),
+            st.good(&st.bold(&freed)),
             st.dim(&format!(
                 "· {}{} · nothing removed (dry run)",
                 plural(res.cleaned as u64, "item"),
@@ -894,7 +898,7 @@ pub fn clean_summary(res: &crate::clean::CleanResult) {
     } else {
         format!("{} {} {} {}", st.dim("· free"), bytes(res.disk_free_before), st.dim("→"), st.bold(&bytes(res.disk_free_after)))
     };
-    println!("{} {}  {}{}   {}", st.bold("Freed"), st.good(&st.bold(&bytes(res.freed_bytes))), free, pending, st.dim(&extra.join(" · ")));
+    println!("{} {}  {}{}   {}", st.bold("Freed"), st.good(&st.bold(&freed)), free, pending, st.dim(&extra.join(" · ")));
 }
 
 #[cfg(test)]

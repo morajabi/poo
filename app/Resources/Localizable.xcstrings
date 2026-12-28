@@ -9955,6 +9955,70 @@
         }
       }
     },
+    "At least %@ becomes free space. The rest is shared with files that stay.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mindestens %@ werden frei. Der Rest wird mit Dateien geteilt, die bleiben."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se liberan al menos %@. El resto se comparte con archivos que se quedan."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Au moins %@ sont libérés. Le reste est partagé avec des fichiers conservés."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Si liberano almeno %@. Il resto è condiviso con file che restano."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "少なくとも %@ が空き容量になります。残りは、削除しないファイルと共有されています。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "최소 %@의 공간이 확보됩니다. 나머지는 남아 있는 파일과 공유됩니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pelo menos %@ são liberados. O restante é compartilhado com arquivos que permanecem."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Освободится не менее %@. Остальное занимают общие данные файлов, которые остаются."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "至少会释放 %@。其余空间与保留的文件共享。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "至少會釋放 %@。其餘空間與保留的檔案共用。"
+          }
+        }
+      }
+    },
     "Auto": {
       "localizations": {
         "de": {

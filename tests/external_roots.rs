@@ -41,6 +41,7 @@ fn item(path: &std::path::Path) -> Item {
         children: vec![],
         meta: BTreeMap::new(),
         frees: 1024,
+        total_frees: None,
         report_only: false,
         recommend: None,
     }

@@ -171,6 +171,22 @@ pub fn bytes(n: u64) -> String {
     }
 }
 
+/// Whether APFS clones hold enough of `size` to say so: 10% and 50 MB, as in the app.
+pub fn shares(size: u64, frees: u64) -> bool {
+    let held = size.saturating_sub(frees);
+    held >= 50_000_000 && held >= size / 10
+}
+
+/// A size to clean: "965 MB", or "965 MB · frees at least 336 MB" when clones share it.
+pub fn to_free(size: u64, frees: u64) -> String {
+    if shares(size, frees) { format!("{} · frees at least {}", bytes(size), bytes(frees)) } else { bytes(size) }
+}
+
+/// What a clean freed: "965 MB", or "at least 336 MB of 965 MB" when clones share it.
+pub fn freed(size: u64, frees: u64) -> String {
+    if shares(size, frees) { format!("at least {} of {}", bytes(frees), bytes(size)) } else { bytes(size) }
+}
+
 /// Parses sizes like `20G`, `1.5GB`, `500M`, `2048` (bytes).
 pub fn parse_bytes(s: &str) -> Option<u64> {
     let s = s.trim().to_ascii_uppercase().replace(' ', "");

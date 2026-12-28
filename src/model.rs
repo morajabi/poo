@@ -424,6 +424,10 @@ pub struct Item {
     /// stores, cloned checkouts). Older reports omit it.
     #[serde(default)]
     pub frees: u64,
+    /// `frees` on the basis of `total_bytes`: with the nested items a worktree takes along.
+    /// Older reports omit it; read it through `frees_total`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_frees: Option<u64>,
     pub files: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_used: Option<i64>,
@@ -459,6 +463,11 @@ pub struct Item {
 }
 
 impl Item {
+    /// What cleaning it frees at least, nested items included. In full for a report from
+    /// before `total_frees`, until the next scan.
+    pub fn frees_total(&self) -> u64 {
+        self.total_frees.map_or(self.total_bytes, |f| f.min(self.total_bytes))
+    }
     /// Cleaning it takes the items inside it too: a worktree, or a folder whose total
     /// includes them (an orphaned worktree).
     pub fn takes_nested(&self) -> bool {
@@ -529,6 +538,10 @@ pub struct PlanSummary {
     pub name: String,
     pub description: String,
     pub bytes: u64,
+    /// At least this much of `bytes` becomes free space: the rest is shared with APFS clones,
+    /// and comes back only when no clone of the same files stays. Older reports omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frees: Option<u64>,
     pub count: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target_bytes: Option<u64>,
