@@ -85,8 +85,12 @@ fn free_skips_clones_but_explicit_cleans_report_both_sizes() {
     assert_eq!(ids.len(), 3);
     let text = home.poo(&["clean", ids[0], ids[1], ids[2], "--dry-run", "--text"]);
     assert!(text.contains("Would free at least 0 B of 9.44 MB"), "{text}");
-    let cleaned = home.json(&["clean", ids[0], ids[1], ids[2], "--yes", "--json"]);
-    assert_eq!(cleaned["freed_bytes"], 9 << 20);
+    // Shared blocks never come back as free space, so none is promised while they erase.
+    let text = home.poo(&["clean", ids[0], "--yes", "--text"]);
+    assert!(text.contains("Freed at least 0 B of 3.15 MB"), "{text}");
+    assert!(!text.contains(" erasing)") && !text.contains("catches up"), "{text}");
+    let cleaned = home.json(&["clean", ids[1], ids[2], "--yes", "--json"]);
+    assert_eq!(cleaned["freed_bytes"], 6 << 20);
     assert_eq!(cleaned["frees"], 0);
 }
 

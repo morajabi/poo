@@ -371,26 +371,6 @@ fn bound(size: u64, frees: u64) -> Option<String> {
     (bytes(size) != bytes(frees)).then(|| format!("frees at least {}", bytes(frees)))
 }
 
-/// Cells of a plan row before its bound: name, size, item count.
-const PLAN_ROW: usize = 14 + 9 + 12;
-
-/// A plan's name, size and count, then its bound if all of it fits in `w` cells. A bound
-/// that doesn't fit is handed back: a clipped number would mislead.
-fn plan_row(name: &str, size: u64, frees: u64, count: usize, w: usize, th: &Theme) -> (Vec<Span<'static>>, Option<String>) {
-    let mut row = vec![
-        Span::styled(pad(name, 14), th.bold()),
-        Span::styled(rpad(&bytes(size), 9), if size > 0 { th.good() } else { th.dim() }),
-        Span::styled(format!("  {:>4} items", count), th.dim()),
-    ];
-    match bound(size, frees) {
-        Some(b) if PLAN_ROW + 3 + cells(&b) <= w => {
-            row.push(Span::styled(format!(" · {}", b), th.dim()));
-            (row, None)
-        }
-        left_out => (row, left_out),
-    }
-}
-
 fn plans_panel(f: &mut Frame, area: Rect, r: &Report, th: &Theme) {
     let block = panel("Plans", th, false);
     let inner = block.inner(area);
@@ -399,13 +379,22 @@ fn plans_panel(f: &mut Frame, area: Rect, r: &Report, th: &Theme) {
     let mut lines = vec![];
     let room = inner.height as usize >= r.plans.len() * 2;
     for p in &r.plans {
-        let (row, left_out) = plan_row(&p.name, p.bytes, p.frees, p.count, w, th);
+        let mut row = vec![
+            Span::styled(pad(&p.name, 14), th.bold()),
+            Span::styled(rpad(&bytes(p.bytes), 9), if p.bytes > 0 { th.good() } else { th.dim() }),
+            Span::styled(format!("  {:>4} items", p.count), th.dim()),
+        ];
+        let mut description = p.description.clone();
+        if let Some(b) = bound(p.bytes, p.frees) {
+            // A bound that doesn't fit whole starts the description: a clipped number misleads.
+            if row.iter().map(Span::width).sum::<usize>() + 3 + cells(&b) <= w {
+                row.push(Span::styled(format!(" · {}", b), th.dim()));
+            } else {
+                description = format!("{} · {}", b, description);
+            }
+        }
         lines.push(Line::from(row));
         if room && w > 20 {
-            let description = match left_out {
-                Some(b) => format!("{} · {}", b, p.description),
-                None => p.description.clone(),
-            };
             lines.push(Line::from(Span::styled(fit(&description, w), th.dim())));
         }
     }
@@ -883,10 +872,7 @@ fn plans(f: &mut Frame, area: Rect, app: &mut App, th: &Theme) {
     f.render_widget(Paragraph::new(Line::from(vec![Span::styled("Plans", th.bold()), Span::styled("   ready-made cleanups; each one is reviewed before anything is removed", th.dim())])), top);
     let wide = body.width >= 80;
     let (lst, detail) = if wide {
-        // The list widens for a bound, as far as the details keep their room.
-        let longest = app.plans.iter().filter_map(|p| bound(p.bytes, p.frees)).map(|b| 2 + PLAN_ROW + 3 + cells(&b)).max().unwrap_or(0);
-        let list_w = if longest <= body.width as usize - 31 { longest.max(40) as u16 } else { 40 };
-        let [a, _, b] = Layout::horizontal([Constraint::Length(list_w), Constraint::Length(1), Constraint::Min(30)]).areas(body);
+        let [a, _, b] = Layout::horizontal([Constraint::Length(40), Constraint::Length(1), Constraint::Min(30)]).areas(body);
         (a, Some(b))
     } else {
         (body, None)
@@ -894,9 +880,12 @@ fn plans(f: &mut Frame, area: Rect, app: &mut App, th: &Theme) {
     let mut lines = vec![];
     for p in &app.plans {
         let sel = !p.items.is_empty() && p.items.iter().all(|i| app.selected.contains(&i.id));
-        let mut row = vec![mark(sel, false, th)];
-        row.extend(plan_row(&p.name, p.bytes, p.frees, p.count, (lst.width as usize).saturating_sub(2), th).0);
-        lines.push(Line::from(row));
+        lines.push(Line::from(vec![
+            mark(sel, false, th),
+            Span::styled(pad(&p.name, 14), th.bold()),
+            Span::styled(rpad(&bytes(p.bytes), 9), if p.bytes > 0 { th.good() } else { th.dim() }),
+            Span::styled(format!("  {:>4} items", p.count), th.dim()),
+        ]));
     }
     let cur = app.plans_cursor.0;
     list(f, lst, None, lines, app, th);
@@ -1181,7 +1170,7 @@ fn summary(f: &mut Frame, area: Rect, app: &mut App, th: &Theme) {
     }
     if res.background_delete {
         body.push(Line::raw(""));
-        body.push(Line::from(Span::styled(format!("Erasing {} in the background; free space catches up as it finishes.", bytes(res.erasing_bytes)), th.dim())));
+        body.push(Line::from(Span::styled(format!("Erasing {} in the background.", bytes(res.erasing_bytes)), th.dim())));
     }
     if let Some(n) = &res.snapshot_note {
         body.push(Line::from(Span::styled(n.clone(), th.dim())));

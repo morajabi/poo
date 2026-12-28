@@ -839,8 +839,9 @@ pub fn clean_summary(res: &crate::clean::CleanResult) {
     if res.failed > 0 {
         extra.push(format!("{} failed", res.failed));
     }
-    // Free space only counts what the background erase has finished.
-    let pending = if res.erasing_bytes > 0 { st.dim(&format!(" (+{} erasing)", bytes(res.erasing_bytes))) } else { String::new() };
+    // Free space only counts what the background erase has finished, and never gets shared blocks.
+    let erasing = res.erasing_bytes.min(res.frees);
+    let pending = if erasing > 0 { st.dim(&format!(" (+{} erasing)", bytes(erasing))) } else { String::new() };
     // "free 74.2 GB → 74.2 GB" says nothing: one number when they round the same.
     let free = if bytes(res.disk_free_before) == bytes(res.disk_free_after) {
         format!("{} {}", st.dim("· free"), st.bold(&bytes(res.disk_free_after)))
