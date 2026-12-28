@@ -121,6 +121,44 @@ fn assert_private_exact(dir: &Path) {
 }
 
 #[test]
+fn hard_links_free_space_only_when_all_links_are_in_one_item() {
+    use poo::fsutil::SizeCtx;
+    use std::os::unix::fs::MetadataExt;
+
+    let root = std::env::temp_dir().join(format!("poo-bulk-links-{}", std::process::id()));
+    let item = root.join("item");
+    let sub = item.join("sub");
+    fs::create_dir_all(&sub).unwrap();
+    let a = item.join("a");
+    fs::write(&a, vec![7; 1 << 20]).unwrap();
+    fs::hard_link(&a, sub.join("b")).unwrap();
+    let alloc = |p: &Path| fs::metadata(p).unwrap().blocks() * 512;
+    let dirs = alloc(&item) + alloc(&sub);
+    let bytes = alloc(&a);
+    assert!(bytes > 0);
+    let exclude = Default::default();
+    let measure = || {
+        let full = SizeCtx::default().size_path(&item, &exclude).unwrap().0;
+        let delta = SizeCtx::default().size_path_delta(&item, &exclude, &[&sub]).unwrap().0;
+        (full.frees - dirs, delta.frees - dirs)
+    };
+    assert_eq!(measure(), (bytes, bytes));
+    let single = SizeCtx::default().size_path(&a, &exclude).unwrap().0;
+    assert_eq!(single.bytes, bytes);
+    let ctx = SizeCtx::default();
+    let first = ctx.size_path(&item, &[sub.clone()].into()).unwrap().0;
+    let second = ctx.size_path(&sub, &exclude).unwrap().0;
+    assert_eq!(first.bytes + second.bytes, dirs + bytes);
+    fs::hard_link(&a, root.join("outside")).unwrap();
+    let split = (first.frees - alloc(&item), second.frees - alloc(&sub));
+    let outside = measure();
+    fs::remove_dir_all(&root).unwrap();
+    assert_eq!(outside, (0, 0));
+    assert_eq!(split, (0, 0));
+    assert_eq!(single.frees, 0);
+}
+
+#[test]
 fn clones_report_shared_blocks() {
     if !cfg!(target_os = "macos") {
         return;
@@ -157,6 +195,8 @@ fn clones_report_shared_blocks() {
     for n in ["orig", "clone"] {
         let e = get(n);
         assert!(e.alloc >= 1 << 20, "{n}: alloc {}", e.alloc);
+        let (file, _) = poo::fsutil::SizeCtx::default().size_path(&e.path, &Default::default()).unwrap();
+        assert_eq!((file.bytes, file.frees), (e.alloc, e.private));
         assert!(e.private < e.alloc, "{n}: private {} of {}", e.private, e.alloc);
     }
     assert!(one.iter().filter(|e| e.name.starts_with("plain")).all(|e| e.private == e.alloc));

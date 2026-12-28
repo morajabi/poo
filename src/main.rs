@@ -1032,6 +1032,11 @@ fn who(actor: &str) -> String {
     }
 }
 
+fn history_size(e: &Value) -> String {
+    let size = e["bytes"].as_u64().unwrap_or(0);
+    freed_size(size, e["frees"].as_u64().unwrap_or(size))
+}
+
 /// `poo history` for people: newest first, when, how much, who, where.
 fn print_history(h: &[Value]) {
     let st = render::Style::new();
@@ -1039,13 +1044,13 @@ fn print_history(h: &[Value]) {
     let who_w = h.iter().map(|e| who(e["actor"].as_str().unwrap_or("")).chars().count()).max().unwrap_or(3).min(16);
     for e in h {
         let when = poo::util::age(e["at"].as_i64().unwrap_or(0));
-        let path = tilde(std::path::Path::new(e["path"].as_str().unwrap_or("")));
+        let amount = history_size(e);
         let (what, tail) = match e["status"].as_str() {
             Some(s @ ("skipped" | "failed")) => (st.dim(&format!("{:>9}", s)), e["reason"].as_str().map(|r| format!("  {}", r)).unwrap_or_default()),
-            _ => (st.bold(&format!("{:>9}", bytes(e["bytes"].as_u64().unwrap_or(0)))), String::new()),
+            _ => (st.bold(&format!("{amount:>9}")), String::new()),
         };
-        let room = w.saturating_sub(9 + 2 + 9 + 2 + who_w + 2).max(16);
-        let path = poo::tui::fmt::fit_mid(&path, room);
+        let room = w.saturating_sub(9 + 2 + amount.len().max(9) + 2 + who_w + 2).max(16);
+        let path = poo::tui::fmt::fit_mid(&tilde(std::path::Path::new(e["path"].as_str().unwrap_or(""))), room);
         let tail = poo::tui::fmt::fit(&tail, room.saturating_sub(path.chars().count()));
         println!("{}  {}  {}  {}{}", st.dim(&format!("{:>9}", when)), what, poo::tui::fmt::pad(&who(e["actor"].as_str().unwrap_or("")), who_w), path, st.dim(&tail));
     }
@@ -2514,7 +2519,7 @@ fn schedule_cmd(ctx: &mut Ctx, out: &Out, cmd: ScheduleCmd) -> R {
             if out.json {
                 emit(out, &serde_json::to_value(&rec).unwrap_or_default());
             } else {
-                println!("{}: {} {} ({} cleaned, {} skipped, {} failed). {} free.", id, rec.status, freed_size(rec.freed_bytes, rec.frees), rec.cleaned, rec.skipped, rec.failed, bytes(rec.free_after));
+                println!("{}: {} {} ({} cleaned, {} skipped, {} failed). {} free.", id, rec.status, rec.freed_size(), rec.cleaned, rec.skipped, rec.failed, bytes(rec.free_after));
                 if !rec.message.is_empty() {
                     println!("{}", rec.message);
                 }

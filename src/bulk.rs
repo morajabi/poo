@@ -48,6 +48,14 @@ pub fn read_entries_bulk_exact(_dir: &Path) -> Option<Vec<Entry>> {
     None
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) use imp::private_size;
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn private_size(_path: &Path) -> Option<u64> {
+    None
+}
+
 /// Entries with exact private sizes. The bulk read asks only for extended flags, which are
 /// nearly free; asking it for `ATTR_CMNEXT_PRIVATESIZE` made APFS look up every file's
 /// extents and cost 5-13x the rest of the read (a 78k-file Chrome cache: 5.2s vs 0.6s).

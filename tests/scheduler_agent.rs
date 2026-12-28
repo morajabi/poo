@@ -31,6 +31,7 @@ esac
             .env("POO_NO_UPDATE_CHECK", "1")
             .env("POO_NO_TELEMETRY", "1")
             .env("POO_ISOLATED", "1")
+            .env("RAYON_NUM_THREADS", "2")
             .output()
             .unwrap()
     };
@@ -43,6 +44,16 @@ esac
     let config = state.join("config/config.toml");
     let contents = "# keep this comment\n[[schedule]]\nid = \"nightly\"\nplan = \"stale\"\nevery = \"1d\"\n";
     fs::write(&config, contents).unwrap();
+    fs::create_dir_all(state.join("state")).unwrap();
+    let old = serde_json::json!({"last_run": {"nightly": {
+        "at": 1, "status": "ran", "freed_bytes": 4_000_000_000u64,
+        "cleaned": 1, "skipped": 0, "failed": 0, "free_after": 0
+    }}});
+    fs::write(state.join("state/schedules.json"), old.to_string()).unwrap();
+    let text = run(&["schedule", "ls", "--text"]);
+    let list: serde_json::Value = serde_json::from_str(&run(&["schedule", "ls", "--json"])).unwrap();
+    assert!(text.contains("freed 4.00 GB"), "{text}");
+    assert!(list["schedules"][0]["last_run"].get("frees").is_none());
     run(&["schedule", "install"]);
     let plist = home.join("Library/LaunchAgents/com.morajabi.poo.scheduler.plist");
     let original = fs::read_to_string(&plist).unwrap();

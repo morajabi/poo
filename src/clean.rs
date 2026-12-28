@@ -2056,7 +2056,7 @@ pub fn clean_with(items: &[Item], cat: &Catalog, opts: &CleanOptions, progress: 
                     erasing_bytes += res.bytes;
                     erasing_frees += res.frees;
                 }
-                log_history(item, &opts.actor, opts.mode, &notes, res.bytes);
+                log_history(item, &opts.actor, opts.mode, &notes, res.bytes, res.frees);
             }
             Err(e) if e == GONE => {
                 res.bytes = 0;
@@ -2269,7 +2269,7 @@ fn append_history(line: serde_json::Value) {
     }
 }
 
-fn log_history(item: &Item, actor: &str, mode: RiskLevel, notes: &[String], bytes: u64) {
+fn log_history(item: &Item, actor: &str, mode: RiskLevel, notes: &[String], bytes: u64, frees: u64) {
     append_history(serde_json::json!({
         "at": now(),
         "actor": actor,
@@ -2280,7 +2280,7 @@ fn log_history(item: &Item, actor: &str, mode: RiskLevel, notes: &[String], byte
         "rule": item.rule,
         "bucket": item.bucket,
         "tier": item.tier,
-        "bytes": bytes,
+        "bytes": bytes, "frees": frees,
         "notes": notes,
     }));
 }

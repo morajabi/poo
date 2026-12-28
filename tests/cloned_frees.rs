@@ -96,6 +96,12 @@ fn free_skips_clones_but_explicit_cleans_report_both_sizes() {
     let text = home.poo(&["clean", ids[0], "--yes", "--text"]);
     assert!(text.contains("Freed at least 0 B of 3.15 MB"), "{text}");
     assert!(!text.contains(" erasing)") && !text.contains("catches up"), "{text}");
+    let history = home.json(&["history", "--json"]);
+    let entry = &history["history"][0];
+    let text = home.poo(&["history", "--text"]);
+    assert_eq!(entry["bytes"], 3 << 20);
+    assert_eq!(entry["frees"], 0, "{text}");
+    assert!(text.contains("at least 0 B of 3.15 MB"), "{text}");
     // A plain file is gone immediately. Only the cloned folder is still erasing.
     fs::create_dir_all(home.0.join(".poo/config/mods")).unwrap();
     fs::write(home.0.join(".poo/config/mods/plain.toml"), r#"

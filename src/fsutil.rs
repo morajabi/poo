@@ -309,6 +309,21 @@ pub const MEMO_MIN_BYTES: u64 = 32_000_000;
 
 const SEEN_SHARDS: usize = 32;
 
+// Unlike the scan-wide byte dedupe, all links must be seen within one item to free space.
+type Links = [Mutex<HashMap<(u64, u64), u64>>; SEEN_SHARDS];
+
+fn freed(e: &Entry, links: &Links) -> u64 {
+    if e.nlink > 1 {
+        let mut shard = links[(e.ino as usize) % SEEN_SHARDS].lock().unwrap();
+        let count = shard.entry((e.dev, e.ino)).or_default();
+        *count += 1;
+        if *count != e.nlink {
+            return 0;
+        }
+    }
+    e.private.min(e.alloc)
+}
+
 /// Shared state for one scan: hardlink dedupe, progress counters and cancellation.
 #[derive(Default)]
 pub struct SizeCtx {
@@ -374,15 +389,23 @@ impl SizeCtx {
 
     /// Sizes a directory tree without following symlinks or crossing devices.
     pub fn size_dir(&self, path: &Path, dev: u64, exclude: &HashSet<PathBuf>) -> Sized {
+        self.size_dir_in(path, dev, exclude, &Links::default())
+    }
+
+    fn size_dir_in(&self, path: &Path, dev: u64, exclude: &HashSet<PathBuf>, links: &Links) -> Sized {
         if self.cancel.load(Ordering::Relaxed) {
             return Sized::default();
         }
         let entries = read_entries(path);
-        self.size_entries(&entries, dev, exclude).0
+        self.size_entries_in(&entries, dev, exclude, links).0
     }
 
     /// Sizes already-read entries and returns per-child sizes for breakdowns.
     pub fn size_entries(&self, entries: &[Entry], dev: u64, exclude: &HashSet<PathBuf>) -> (Sized, Vec<Child>) {
+        self.size_entries_in(entries, dev, exclude, &Links::default())
+    }
+
+    fn size_entries_in(&self, entries: &[Entry], dev: u64, exclude: &HashSet<PathBuf>, links: &Links) -> (Sized, Vec<Child>) {
         let mut total = Sized::default();
         let mut children = Vec::with_capacity(entries.len());
         let mut dirs = vec![];
@@ -399,7 +422,7 @@ impl SizeCtx {
             }
             let b = self.file_bytes(e);
             total.bytes += b;
-            total.frees += if b == 0 { 0 } else { e.private.min(b) };
+            total.frees += freed(e, links);
             total.files += 1;
             total.newest = total.newest.max(e.mtime);
             children.push(Child { name: e.name.clone(), bytes: b });
@@ -409,7 +432,7 @@ impl SizeCtx {
         let sub: Vec<(String, Sized)> = dirs
             .par_iter()
             .map(|d| {
-                let mut s = self.size_dir(&d.path, dev, exclude);
+                let mut s = self.size_dir_in(&d.path, dev, exclude, links);
                 s.bytes += d.alloc;
                 s.frees += d.alloc;
                 self.remember(&d.path, s);
@@ -432,7 +455,7 @@ impl SizeCtx {
 
     /// Like `size_entries`, but subfolders with no change below them reuse their size from
     /// `memo`. `changed` lists folders whose contents changed, all inside the folder.
-    fn size_entries_delta(&self, entries: &[Entry], dev: u64, exclude: &HashSet<PathBuf>, changed: &[&Path]) -> (Sized, Vec<Child>) {
+    fn size_entries_delta(&self, entries: &[Entry], dev: u64, exclude: &HashSet<PathBuf>, changed: &[&Path], links: &Links) -> (Sized, Vec<Child>) {
         let mut total = Sized::default();
         let mut children = Vec::with_capacity(entries.len());
         let mut dirs = vec![];
@@ -448,7 +471,7 @@ impl SizeCtx {
             }
             let b = self.file_bytes(e);
             total.bytes += b;
-            total.frees += if b == 0 { 0 } else { e.private.min(b) };
+            total.frees += freed(e, links);
             total.files += 1;
             total.newest = total.newest.max(e.mtime);
             children.push(Child { name: e.name.clone(), bytes: b });
@@ -461,9 +484,9 @@ impl SizeCtx {
                     Some(m) if below.is_empty() => *m,
                     _ => {
                         let mut s = if below.is_empty() {
-                            self.size_dir(&d.path, dev, exclude)
+                            self.size_dir_in(&d.path, dev, exclude, links)
                         } else {
-                            self.size_entries_delta(&read_entries(&d.path), dev, exclude, &below).0
+                            self.size_entries_delta(&read_entries(&d.path), dev, exclude, &below, links).0
                         };
                         s.bytes += d.alloc;
                         s.frees += d.alloc;
@@ -490,7 +513,7 @@ impl SizeCtx {
             return self.size_path(path, exclude);
         }
         let entries = read_entries(path);
-        let (mut s, children) = self.size_entries_delta(&entries, md.dev(), exclude, changed);
+        let (mut s, children) = self.size_entries_delta(&entries, md.dev(), exclude, changed, &Links::default());
         s.bytes += md.blocks() * 512;
         s.frees += md.blocks() * 512;
         Some((s, children))
@@ -509,7 +532,7 @@ impl SizeCtx {
             s.frees += md.blocks() * 512;
             Some((s, children))
         } else {
-            let e = Entry {
+            let b = self.file_bytes(&Entry {
                 name: String::new(),
                 path: path.to_path_buf(),
                 is_dir: false,
@@ -520,10 +543,10 @@ impl SizeCtx {
                 ino: md.ino(),
                 nlink: md.nlink(),
                 private: md.blocks() * 512,
-            };
-            let b = self.file_bytes(&e);
+            });
+            let frees = if md.nlink() > 1 { 0 } else { crate::bulk::private_size(path).unwrap_or(b).min(b) };
             self.bytes.fetch_add(b, Ordering::Relaxed);
-            Some((Sized::of(b, 1, md.mtime()), vec![]))
+            Some((Sized { bytes: b, files: 1, newest: md.mtime(), frees }, vec![]))
         }
     }
 }

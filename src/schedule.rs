@@ -28,14 +28,20 @@ pub struct RunRecord {
     pub at: i64,
     pub status: String,
     pub freed_bytes: u64,
-    #[serde(default)]
-    pub frees: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frees: Option<u64>,
     pub cleaned: usize,
     pub skipped: usize,
     pub failed: usize,
     pub free_after: u64,
     #[serde(default)]
     pub message: String,
+}
+
+impl RunRecord {
+    pub fn freed_size(&self) -> String {
+        crate::util::freed_size(self.freed_bytes, self.frees.unwrap_or(self.freed_bytes))
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -853,7 +859,7 @@ pub fn run(ctx: &Ctx, s: &Schedule, dry_run: bool) -> Result<RunRecord> {
         at: now(),
         status: if dry_run { "dry-run".into() } else { "ran".into() },
         freed_bytes: res.freed_bytes,
-        frees: res.frees,
+        frees: Some(res.frees),
         cleaned: res.cleaned,
         skipped: res.skipped,
         failed: res.failed,
@@ -892,9 +898,9 @@ pub fn tick() -> Result<Vec<(String, RunRecord)>> {
                 done.push((s.id.clone(), rec));
             }
             Ok(rec) => {
-                log_line(&format!("{}: {} freed {} ({} cleaned, {} skipped, {} failed)", s.id, rec.status, crate::util::freed_size(rec.freed_bytes, rec.frees), rec.cleaned, rec.skipped, rec.failed));
+                log_line(&format!("{}: {} freed {} ({} cleaned, {} skipped, {} failed)", s.id, rec.status, rec.freed_size(), rec.cleaned, rec.skipped, rec.failed));
                 if s.notify && ctx.cfg.app.notify_cleans && rec.status == "ran" && rec.freed_bytes > 0 {
-                    notify("poo", &format!("{} freed {}. {} free now.", s.id, crate::util::freed_size(rec.freed_bytes, rec.frees), bytes(rec.free_after)));
+                    notify("poo", &format!("{} freed {}. {} free now.", s.id, rec.freed_size(), bytes(rec.free_after)));
                 }
                 if records(prev.as_ref(), &rec) {
                     state.last_run.insert(s.id.clone(), rec.clone());
