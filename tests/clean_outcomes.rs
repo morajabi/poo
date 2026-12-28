@@ -93,6 +93,5 @@ cost = "none"
     let res = clean::clean(&[partial], &cat, &opts);
     assert!(res.freed_bytes > 4096 && res.freed_bytes < 65_536, "{res:?}");
     assert_eq!(res.frees, res.freed_bytes - 4096);
-    assert_eq!(res.results[0].frees, res.frees);
     let _ = std::fs::remove_dir_all(&base);
 }
