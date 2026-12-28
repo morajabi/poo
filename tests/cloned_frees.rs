@@ -80,6 +80,16 @@ fn free_skips_clones_but_explicit_cleans_report_both_sizes() {
         item.as_object_mut().unwrap().remove("total_frees");
     }
     fs::write(report, serde_json::to_vec(&old).unwrap()).unwrap();
+    // A version 3 index can still count shared files as fully reclaimable.
+    let index = home.0.join(".poo/state/index.json");
+    let mut idx: Value = serde_json::from_slice(&fs::read(&index).unwrap()).unwrap();
+    idx["version"] = 3.into();
+    for raw in idx["raws"].as_array_mut().unwrap() {
+        if let Some(sized) = raw["sized"].get_mut(0) {
+            sized["frees"] = sized["bytes"].clone();
+        }
+    }
+    fs::write(index, idx.to_string()).unwrap();
     let dry = home.json(&["free", "4M", "--dry-run", "--json"]);
     let mut names: Vec<_> = dry["results"].as_array().unwrap().iter().map(|r| r["name"].as_str().unwrap()).collect();
     names.sort();
@@ -153,6 +163,9 @@ fn worktree_counts_nested_private_bytes_once() {
     home.poo(&["scan", "--json"]);
     assert_eq!(item(&wt)["total_frees"], folder["total_frees"]);
     let id = child["id"].as_str().unwrap();
+    let dry = home.json(&["clean", id, id, child["path"].as_str().unwrap(), "--force", "--dry-run", "--json"]);
+    assert_eq!(dry["frees"], child["total_frees"]);
+    assert_eq!(dry["cleaned"], 1);
     let dry = home.json(&["clean", folder["id"].as_str().unwrap(), id, "--force", "--max-tier", "review", "--dry-run", "--json"]);
     assert_eq!(dry["cleaned"], 2, "{dry}");
     assert_eq!(dry["frees"], folder["total_frees"]);

@@ -152,7 +152,8 @@ While a scan is still running, a tool answers from the last report and the first
 each item again (used since the scan, a running build...) and skips what no longer holds.
 `clean` by plan, or with an id that report lacks, answers `busy` and cleans nothing.
 A clean returns as soon as folders are moved aside; `erasing_bytes` in its result is
-the full size still being erased and `erasing_frees` the part sure to come back, so `disk_free_after` catches up seconds later.
+the full size still being erased and `erasing_frees` the part sure to come back, so
+`disk_free_after` catches up seconds later.
 
 ## Routine cleanups
 
@@ -173,8 +174,9 @@ Before adding or enabling one, show `poo schedule presets` for it and `poo plan 
 - Plans list only what `poo clean` would take with the same flags: `poo plan stale` is
   exactly `poo clean --plan stale`, and `poo plan stale --include-in-use` previews that
   mode (worktrees with uncommitted work, stashed first; items used in the last hour).
-- In JSON totals, `frees` is the space sure to come back, while `bytes` and `freed_bytes` are the full size; when `frees`
-  is lower (files share blocks with APFS clones), tell the user "at least" that much.
+- In JSON totals, `frees` is the space sure to come back, while `bytes` and
+  `freed_bytes` are the full size; when `frees` is lower (files share blocks with APFS
+  clones), tell the user "at least" that much.
 - What takes space: `poo`, then `poo ls <bucket>` and `poo show <id>`.
 - After a feature lands: `poo worktrees`; propose removing merged worktrees (squash and
   rebase merges and merged PRs count; `landed_by` on the item says how). Their
