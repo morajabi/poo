@@ -171,9 +171,16 @@ pub fn bytes(n: u64) -> String {
     }
 }
 
+/// "frees at least X", when the space sure to come back reads differently from the size.
+pub fn bound(size: u64, frees: u64) -> Option<String> {
+    (bytes(size) != bytes(frees)).then(|| format!("frees at least {}", bytes(frees)))
+}
+
 pub fn plan_size(size: u64, frees: u64) -> String {
-    let (size, frees) = (bytes(size), bytes(frees));
-    if size == frees { size } else { format!("{size} · frees at least {frees}") }
+    match bound(size, frees) {
+        Some(text) => format!("{} · {text}", bytes(size)),
+        None => bytes(size),
+    }
 }
 
 pub fn freed_size(size: u64, frees: u64) -> String {
@@ -860,6 +867,8 @@ mod tests {
 
     #[test]
     fn formats_sizes() {
+        assert_eq!(plan_size(1_500_000, 1_499_999), "1.50 MB");
+        assert_eq!(plan_size(1_500_000, 0), "1.50 MB · frees at least 0 B");
         assert_eq!(bytes(999), "999 B");
         assert_eq!(bytes(1_500_000), "1.50 MB");
         assert_eq!(bytes(25_300_000_000), "25.3 GB");

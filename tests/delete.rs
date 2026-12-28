@@ -17,7 +17,7 @@ use std::process::Command;
 fn item(path: &Path, rule: &str, kind: ActionKind, bytes: u64) -> Item {
     serde_json::from_value(serde_json::json!({
         "id": poo::util::short_hash(&path.to_string_lossy()), "path": path, "name": path.file_name().unwrap().to_string_lossy(),
-        "rule": rule, "bucket": "caches", "group": "G", "bytes": bytes, "total_bytes": bytes, "files": 1, "tier": "cold",
+        "rule": rule, "bucket": "caches", "group": "G", "bytes": bytes, "total_bytes": bytes, "total_frees": bytes, "files": 1, "tier": "cold",
         "cost": "rebuild", "reasons": [], "action": {"kind": kind},
     }))
     .unwrap()

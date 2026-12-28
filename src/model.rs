@@ -425,7 +425,6 @@ pub struct Item {
     #[serde(default)]
     pub frees: u64,
     /// Unshared bytes including nested items, on the same basis as total_bytes.
-    #[serde(default)]
     pub total_frees: u64,
     pub files: u64,
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -11,7 +11,7 @@ use std::process::Command;
 fn item(path: &Path) -> Item {
     serde_json::from_value(serde_json::json!({
         "id": "x", "path": path, "name": "x", "rule": "rust.target",
-        "bucket": "build", "group": "G", "bytes": 1, "total_bytes": 1, "files": 0, "tier": "cold",
+        "bucket": "build", "group": "G", "bytes": 1, "total_bytes": 1, "total_frees": 1, "files": 0, "tier": "cold",
         "cost": "rebuild", "reasons": [], "action": {"kind": "delete"},
     }))
     .unwrap()

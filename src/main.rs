@@ -2835,7 +2835,7 @@ mod tests {
     fn item(name: &str, cost: &str, rebuild: Option<&str>) -> poo::model::Item {
         serde_json::from_value(json!({
             "id": name, "path": format!("/x/{}", name), "name": name, "rule": "r", "bucket": "build", "group": "g",
-            "bytes": 1_000_000, "total_bytes": 1_000_000, "files": 1, "tier": "cold", "cost": cost, "reasons": [],
+            "bytes": 1_000_000, "total_bytes": 1_000_000, "total_frees": 1_000_000, "files": 1, "tier": "cold", "cost": cost, "reasons": [],
             "rebuild": rebuild, "action": {"kind": "delete"},
         }))
         .unwrap()

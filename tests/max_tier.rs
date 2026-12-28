@@ -11,7 +11,7 @@ use poo::model::*;
 fn item(path: &std::path::Path, tier: Tier) -> Item {
     serde_json::from_value(serde_json::json!({
         "id": "x", "path": path, "name": "x", "rule": "missing.rule", "bucket": "caches", "group": "G",
-        "bytes": 1, "total_bytes": 1, "files": 1, "tier": tier, "cost": "rebuild", "reasons": [],
+        "bytes": 1, "total_bytes": 1, "total_frees": 1, "files": 1, "tier": tier, "cost": "rebuild", "reasons": [],
         "action": {"kind": "delete"},
     }))
     .unwrap()

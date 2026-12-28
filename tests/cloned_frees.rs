@@ -73,6 +73,13 @@ fn free_skips_clones_but_explicit_cleans_report_both_sizes() {
     }
     assert!(Command::new("find").arg(home.0.join("dev")).args(["-exec", "touch", "-t", "202001010000", "{}", "+"]).status().unwrap().success());
     home.poo(&["scan", "--full", "--json"]);
+    // A same-version report from an older build needs a rescan before picking.
+    let report = home.0.join(".poo/state/report.json");
+    let mut old: Value = serde_json::from_slice(&fs::read(&report).unwrap()).unwrap();
+    for item in old["items"].as_array_mut().unwrap() {
+        item.as_object_mut().unwrap().remove("total_frees");
+    }
+    fs::write(report, serde_json::to_vec(&old).unwrap()).unwrap();
     let dry = home.json(&["free", "4M", "--dry-run", "--json"]);
     let mut names: Vec<_> = dry["results"].as_array().unwrap().iter().map(|r| r["name"].as_str().unwrap()).collect();
     names.sort();
@@ -89,9 +96,29 @@ fn free_skips_clones_but_explicit_cleans_report_both_sizes() {
     let text = home.poo(&["clean", ids[0], "--yes", "--text"]);
     assert!(text.contains("Freed at least 0 B of 3.15 MB"), "{text}");
     assert!(!text.contains(" erasing)") && !text.contains("catches up"), "{text}");
-    let cleaned = home.json(&["clean", ids[1], ids[2], "--yes", "--json"]);
-    assert_eq!(cleaned["freed_bytes"], 6 << 20);
+    // A plain file is gone immediately. Only the cloned folder is still erasing.
+    fs::create_dir_all(home.0.join(".poo/config/mods")).unwrap();
+    fs::write(home.0.join(".poo/config/mods/plain.toml"), r#"
+[[rule]]
+id = "fake.plain"
+name = "Plain file"
+bucket = "caches"
+kind = "path"
+paths = ["~/tools/plain"]
+cost = "none"
+"#).unwrap();
+    fs::create_dir(home.0.join("tools")).unwrap();
+    fs::write(home.0.join("tools/plain"), vec![3; 2 << 20]).unwrap();
+    home.poo(&["scan", "--full", "--json"]);
+    let ls = home.json(&["ls", "--json"]);
+    let file = ls["items"].as_array().unwrap().iter().find(|i| i["rule"] == "fake.plain").unwrap();
+    let text = home.poo(&["clean", ids[1], file["id"].as_str().unwrap(), "--force", "--yes", "--text"]);
+    assert!(text.contains("Freed at least 2.10 MB of 5.24 MB"), "{text}");
+    assert!(!text.contains(" erasing)"), "{text}");
+    let cleaned = home.json(&["clean", ids[2], "--yes", "--json"]);
+    assert_eq!(cleaned["freed_bytes"], 3 << 20);
     assert_eq!(cleaned["frees"], 0);
+    assert_eq!(cleaned["erasing_frees"], 0);
 }
 
 #[test]

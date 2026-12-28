@@ -5,7 +5,7 @@
 use crate::catalog::{Catalog, Launcher};
 use crate::config::{state_dir, Config};
 use crate::model::{Item, Report};
-use crate::util::{bytes, home, tilde};
+use crate::util::{bytes, home, plan_size, tilde};
 use anyhow::{anyhow, bail, Result};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -127,7 +127,7 @@ pub fn for_bucket(r: &Report, bucket: &str) -> Option<Brief> {
 }
 
 pub fn for_overview(r: &Report) -> Brief {
-    let mut facts = format!("Disk: {} free of {}. poo found {} of dev-related data.\nPlans: {}\n\nBiggest items:\n", bytes(r.disk.free), bytes(r.disk.total), bytes(r.total_bytes), r.plans.iter().map(|p| format!("{} {}", p.id, bytes(p.bytes))).collect::<Vec<_>>().join(", "));
+    let mut facts = format!("Disk: {} free of {}. poo found {} of dev-related data.\nPlans: {}\n\nBiggest items:\n", bytes(r.disk.free), bytes(r.disk.total), bytes(r.total_bytes), r.plans.iter().map(|p| format!("{} {}", p.id, plan_size(p.bytes, p.frees))).collect::<Vec<_>>().join(", "));
     for i in r.items.iter().take(25) {
         facts.push_str(&format!("- {} {} [{}] {} (poo id {})\n", bytes(i.total_bytes), i.name, i.tier.label(), i.reasons.join("; "), i.id));
     }

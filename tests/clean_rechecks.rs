@@ -26,7 +26,7 @@ fn git(dir: &Path, args: &[&str]) {
 fn item(path: &Path, rule: &str, kind: &str) -> Item {
     serde_json::from_value(serde_json::json!({
         "id": poo::util::short_hash(&path.to_string_lossy()), "path": path, "name": path.file_name().unwrap().to_string_lossy(),
-        "rule": rule, "bucket": "caches", "group": "G", "bytes": 1, "total_bytes": 1, "files": 1, "tier": "cold",
+        "rule": rule, "bucket": "caches", "group": "G", "bytes": 1, "total_bytes": 1, "total_frees": 1, "files": 1, "tier": "cold",
         "cost": "rebuild", "reasons": [], "action": {"kind": kind},
     }))
     .unwrap()

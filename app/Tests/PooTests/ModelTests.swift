@@ -57,13 +57,13 @@ final class ModelTests: XCTestCase {
         XCTAssertEqual(s.erasingBytes, 400)
         XCTAssertEqual(s.freeAfter, 5000)
 
-        // Clones: the wait ends at what is sure to come back.
+        // Only the clone is still erasing. The plain file already freed 100 bytes.
         XCTAssertNil(new.frees)
-        let cloned = try JSONDecoder().decode(CleanResult.self, from: Data((base + #","erasing_bytes":400,"frees":100}"#).utf8))
+        let cloned = try JSONDecoder().decode(CleanResult.self, from: Data((base + #","erasing_bytes":400,"erasing_frees":0,"frees":100}"#).utf8))
         XCTAssertEqual(cloned.frees, 100)
         let c = CleanSession(items: [], freeBefore: 4000)
         c.finish(cloned)
-        XCTAssertEqual(c.erasingBytes, 100)
+        XCTAssertEqual(c.erasingBytes, 0)
 
         var dry = new
         dry.dry_run = true

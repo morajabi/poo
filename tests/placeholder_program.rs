@@ -48,7 +48,7 @@ cost = "rebuild"
 
     let item: Item = serde_json::from_value(serde_json::json!({
         "id": "abc123abc123", "path": item_dir, "name": "tool-x", "rule": "team.tool-x",
-        "bucket": "caches", "group": "G", "bytes": 1, "total_bytes": 1, "files": 1,
+        "bucket": "caches", "group": "G", "bytes": 1, "total_bytes": 1, "total_frees": 1, "files": 1,
         "tier": "cold", "cost": "rebuild", "reasons": [],
         "action": {"kind": "command", "command": ["{path}/bin/evict", "--all"]},
     }))

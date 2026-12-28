@@ -4,7 +4,7 @@ use super::app::*;
 use super::fmt::{self, cells, fit, fit_mid, pad, rpad};
 use super::theme::Theme;
 use crate::model::*;
-use crate::util::{age, bytes, freed_size, plan_size, tilde};
+use crate::util::{age, bound, bytes, freed_size, plan_size, tilde};
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -364,11 +364,6 @@ fn largest_panel(f: &mut Frame, area: Rect, r: &Report, th: &Theme) {
         lines.push(Line::from(Span::styled("Nothing idle right now. Nice and tidy.", th.dim())));
     }
     f.render_widget(Paragraph::new(lines), inner);
-}
-
-/// "frees at least X", when the space sure to come back reads differently from the size.
-fn bound(size: u64, frees: u64) -> Option<String> {
-    (bytes(size) != bytes(frees)).then(|| format!("frees at least {}", bytes(frees)))
 }
 
 fn plans_panel(f: &mut Frame, area: Rect, r: &Report, th: &Theme) {
@@ -1240,7 +1235,7 @@ mod tests {
         r.buckets[0].tiers.insert("cold".into(), 140);
         r.items.push(serde_json::from_value(serde_json::json!({
             "id": "ignored", "path": "/repo/output", "name": "output", "rule": "git.ignored",
-            "bucket": "build", "group": "Git", "bytes": 40, "total_bytes": 40, "files": 1,
+            "bucket": "build", "group": "Git", "bytes": 40, "total_bytes": 40, "total_frees": 40, "files": 1,
             "tier": "cold", "cost": "data", "reasons": [], "action": {"kind": "none"},
             "report_only": true, "recommend": "Keep these files."
         })).unwrap());

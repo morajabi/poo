@@ -4,7 +4,7 @@
 use crate::catalog::Catalog;
 use crate::config::Config;
 use crate::model::{Report, RuleKind, Tier};
-use crate::util::{bytes, home, tilde, tool_command, which};
+use crate::util::{bytes, home, plan_size, tilde, tool_command, which};
 use anyhow::{Context, Result};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -545,7 +545,7 @@ pub fn setup_brief(cfg: &Config, cat: &Catalog, r: &Report) -> String {
     push(&mut s, String::new());
     push(&mut s, "Plans right now:".into());
     for p in &r.plans {
-        push(&mut s, format!("- `{}` {}: {} in {}. {}", p.id, p.name, bytes(p.bytes), crate::util::plural(p.count as u64, "item"), p.description));
+        push(&mut s, format!("- `{}` {}: {} in {}. {}", p.id, p.name, plan_size(p.bytes, p.frees), crate::util::plural(p.count as u64, "item"), p.description));
     }
     push(&mut s, String::new());
 

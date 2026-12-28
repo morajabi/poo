@@ -101,7 +101,7 @@ fn a_folder_used_after_the_scan_is_refused_below_include_in_use() {
 
 fn item(path: &Path, tier: &str, last_used: i64) -> poo::model::Item {
     serde_json::from_value(serde_json::json!({
-        "id": "x", "path": path, "name": "x", "rule": "rust.target", "bucket": "build", "group": "G", "bytes": 1, "total_bytes": 1,
+        "id": "x", "path": path, "name": "x", "rule": "rust.target", "bucket": "build", "group": "G", "bytes": 1, "total_bytes": 1, "total_frees": 1,
         "files": 1, "tier": tier, "cost": "rebuild", "reasons": [], "action": {"kind": "delete"}, "last_used": last_used,
     }))
     .unwrap()

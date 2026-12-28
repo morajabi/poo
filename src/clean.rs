@@ -135,6 +135,8 @@ pub struct CleanResult {
     /// Of `freed_bytes`, what the background erase is still working through: free space
     /// catches up when it finishes (seconds for most cleans).
     pub erasing_bytes: u64,
+    /// Unshared bytes still being erased in the background.
+    pub erasing_frees: u64,
     pub dry_run: bool,
     pub mode: RiskLevel,
     pub freed_bytes: u64,
@@ -1876,6 +1878,7 @@ pub fn not_started(opts: &CleanOptions) -> CleanResult {
         cancelled: true,
         background_delete: false,
         erasing_bytes: 0,
+        erasing_frees: 0,
         dry_run: opts.dry_run,
         mode: opts.mode,
         freed_bytes: 0,
@@ -2094,6 +2097,7 @@ pub fn clean_with(items: &[Item], cat: &Catalog, opts: &CleanOptions, progress: 
         cancelled,
         background_delete: graveyard_busy,
         erasing_bytes,
+        erasing_frees,
         dry_run: opts.dry_run,
         mode: opts.mode,
         freed_bytes: freed,

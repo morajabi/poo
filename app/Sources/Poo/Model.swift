@@ -478,6 +478,7 @@ struct CleanResult: Codable {
     /// Of `freed_bytes`, what poo's background reaper is still erasing; `disk_free_after`
     /// doesn't include it yet. Absent from older CLIs.
     var erasing_bytes: UInt64?
+    var erasing_frees: UInt64?
 }
 
 struct HistoryEntry: Codable {

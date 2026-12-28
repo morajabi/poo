@@ -16,7 +16,7 @@ use std::path::Path;
 fn item(path: &str, kind: ActionKind, command: Option<Vec<String>>) -> Item {
     let mut i: Item = serde_json::from_value(serde_json::json!({
         "id": "x", "path": path, "name": "x", "rule": "missing.rule", "bucket": "caches", "group": "G",
-        "bytes": 1, "total_bytes": 1, "files": 1, "tier": "cold", "cost": "rebuild", "reasons": [],
+        "bytes": 1, "total_bytes": 1, "total_frees": 1, "files": 1, "tier": "cold", "cost": "rebuild", "reasons": [],
         "action": {"kind": "delete"},
     }))
     .unwrap();

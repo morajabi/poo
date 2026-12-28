@@ -709,7 +709,7 @@ mod tests {
         let h = home().to_string_lossy().to_string();
         let item: Item = serde_json::from_value(json!({
             "id": "i", "path": format!("{}/dev/Acme Secret App/node_modules", h), "name": "Acme Secret App/node_modules",
-            "rule": "acme.secret-cache", "bucket": "build", "group": "g", "bytes": 1, "total_bytes": 1, "files": 1,
+            "rule": "acme.secret-cache", "bucket": "build", "group": "g", "bytes": 1, "total_bytes": 1, "total_frees": 1, "files": 1,
             "tier": "cold", "cost": "rebuild", "reasons": [], "action": {"kind": "delete"}, "risks": [],
             "project": format!("{}/dev/Acme Secret App", h), "repo": "acme-billing",
         }))

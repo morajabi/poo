@@ -5,7 +5,7 @@
 use crate::model::*;
 use crate::plan::PlanResult;
 use crate::tui::fmt::{self as tf, cells, fit, fit_mid, pad, rpad};
-use crate::util::{age, bytes, color_enabled, freed_size, is_tty, plan_size, plural, tilde};
+use crate::util::{age, bound, bytes, color_enabled, freed_size, is_tty, plan_size, plural, tilde};
 use std::path::Path;
 
 pub struct Style {
@@ -217,10 +217,9 @@ pub fn overview(r: &Report) {
         let size = if p.bytes > 0 { st.good(&rpad(&bytes(p.bytes), 9)) } else { st.dim(&rpad("–", 9)) };
         // The description wraps to two lines under itself; narrow terminals give it its own lines.
         let (first, rest_indent, room) = if desc_w >= 30 { (true, lead, desc_w) } else { (false, 4, w.saturating_sub(4)) };
-        let description = if bytes(p.bytes) == bytes(p.frees) {
-            p.description.clone()
-        } else {
-            format!("frees at least {} · {}", bytes(p.frees), p.description)
+        let description = match bound(p.bytes, p.frees) {
+            Some(text) => format!("{text} · {}", p.description),
+            None => p.description.clone(),
         };
         let mut lines = wrap(&description, room, 0);
         if lines.len() > 2 {
@@ -727,7 +726,7 @@ pub fn schedules(list: &[crate::config::Schedule], state: &crate::schedule::Sche
             when.push_str(&format!(", to {} free", a));
         }
         let last = last
-            .map(|l| format!("{} {} {}", age(l.at), l.status, if l.freed_bytes > 0 { format!("· freed {}", bytes(l.freed_bytes)) } else { String::new() }))
+            .map(|l| format!("{} {} {}", age(l.at), l.status, if l.freed_bytes > 0 { format!("· freed {}", freed_size(l.freed_bytes, l.frees)) } else { String::new() }))
             .unwrap_or_else(|| "never ran".into());
         println!(
             "{}  {}  {}  {}  {}",
@@ -840,7 +839,7 @@ pub fn clean_summary(res: &crate::clean::CleanResult) {
         extra.push(format!("{} failed", res.failed));
     }
     // Free space only counts what the background erase has finished, and never gets shared blocks.
-    let erasing = res.erasing_bytes.min(res.frees);
+    let erasing = res.erasing_frees;
     let pending = if erasing > 0 { st.dim(&format!(" (+{} erasing)", bytes(erasing))) } else { String::new() };
     // "free 74.2 GB → 74.2 GB" says nothing: one number when they round the same.
     let free = if bytes(res.disk_free_before) == bytes(res.disk_free_after) {
@@ -870,7 +869,7 @@ mod tests {
         let item = |tier: &str, reasons: &[&str], risks: serde_json::Value| -> Item {
             serde_json::from_value(serde_json::json!({
                 "id": "i", "path": "/x/target", "name": "x/target", "rule": "r", "bucket": "build", "group": "g",
-                "bytes": 1, "total_bytes": 1, "files": 1, "tier": tier, "cost": "rebuild", "reasons": reasons,
+                "bytes": 1, "total_bytes": 1, "total_frees": 1, "files": 1, "tier": tier, "cost": "rebuild", "reasons": reasons,
                 "action": {"kind": "delete"}, "risks": risks,
             }))
             .unwrap()

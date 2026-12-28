@@ -52,7 +52,7 @@ pub struct Raw {
     /// Bytes counted elsewhere but freed together with this item.
     #[serde(skip_serializing_if = "is_zero")]
     pub nested_bytes: u64,
-    #[serde(skip_serializing_if = "is_zero", default)]
+    #[serde(skip_serializing_if = "is_zero")]
     pub nested_frees: u64,
     #[serde(skip)]
     pub exclude: HashSet<PathBuf>,
@@ -915,7 +915,7 @@ mod docker_tests {
     fn docker_items_without_a_recorded_target_are_refused() {
         let mut item: crate::model::Item = serde_json::from_value(serde_json::json!({
             "id": "x", "path": "docker://images", "name": "Unused Docker images", "rule": "docker.engine",
-            "bucket": "containers", "group": "G", "bytes": 1, "total_bytes": 1, "files": 0, "tier": "warm",
+            "bucket": "containers", "group": "G", "bytes": 1, "total_bytes": 1, "total_frees": 1, "files": 0, "tier": "warm",
             "cost": "redownload", "reasons": [], "action": {"kind": "command", "command": ["docker", "image", "prune", "-a", "-f"]},
         }))
         .unwrap();

@@ -27,7 +27,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
 fn item(wt: &Path, repo: &Path) -> Item {
     serde_json::from_value(serde_json::json!({
         "id": poo::util::short_hash(&wt.to_string_lossy()), "path": wt, "name": wt.file_name().unwrap().to_string_lossy(),
-        "rule": "git.worktrees", "bucket": "worktrees", "group": "G", "bytes": 1, "total_bytes": 1, "files": 1,
+        "rule": "git.worktrees", "bucket": "worktrees", "group": "G", "bytes": 1, "total_bytes": 1, "total_frees": 1, "files": 1,
         "tier": "cold", "cost": "rebuild", "reasons": [], "action": {"kind": "worktree-remove"}, "repo": repo,
     }))
     .unwrap()
