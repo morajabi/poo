@@ -14,7 +14,7 @@ use std::process::Command;
 fn item(path: &Path, rule: &str, action: serde_json::Value, bytes: u64) -> Item {
     serde_json::from_value(serde_json::json!({
         "id": poo::util::short_hash(&path.to_string_lossy()), "path": path, "name": path.file_name().unwrap().to_string_lossy(),
-        "rule": rule, "bucket": "caches", "group": "G", "bytes": bytes, "total_bytes": bytes, "files": 1, "tier": "cold",
+        "rule": rule, "bucket": "caches", "group": "G", "bytes": bytes, "total_bytes": bytes, "total_frees": bytes, "files": 1, "tier": "cold",
         "cost": "rebuild", "reasons": [], "action": action,
     }))
     .unwrap()
@@ -73,16 +73,26 @@ cost = "none"
     let c = by(&cache);
     assert_eq!(c.status, "skipped", "{:?}", c);
     assert!(c.reason.as_deref().unwrap_or("").contains("removed nothing"), "{:?}", c);
-    assert_eq!(c.bytes, 0);
+    assert_eq!((c.bytes, c.frees), (0, 0));
     let g = by(&home.join("tools/gone"));
     assert_eq!(g.status, "skipped", "gone is not a failure: {:?}", g);
     let f = by(&stuck);
     assert_eq!(f.status, "failed", "{:?}", f);
     assert_eq!(res.failed, 1);
-    assert_eq!(res.freed_bytes, 0, "nothing was freed");
+    assert_eq!((res.freed_bytes, res.frees), (0, 0), "nothing was freed");
 
     let history = clean::history(20);
     assert!(history.iter().any(|h| h["status"] == "failed" && h["path"] == stuck.to_string_lossy().as_ref() && h["reason"].is_string()), "{:?}", history);
     assert!(history.iter().all(|h| h["bytes"].as_u64() == Some(0)), "no history line claims freed space: {:?}", history);
+    // A command shrinks the cache, but we cannot tell which shared blocks it removed.
+    let part = cache.join("partial");
+    std::fs::write(&part, vec![1; 32_768]).unwrap();
+    let mut partial = item(&cache, "fake.cache", serde_json::json!({"kind": "command", "command": ["/bin/rm", part]}), 65_536);
+    partial.meta.insert("measure".into(), "path".into());
+    partial.total_frees = partial.total_bytes - 4096;
+    let res = clean::clean(&[partial], &cat, &opts);
+    assert!(res.freed_bytes > 4096 && res.freed_bytes < 65_536, "{res:?}");
+    assert_eq!(res.frees, res.freed_bytes - 4096);
+    assert_eq!(res.results[0].frees, res.frees);
     let _ = std::fs::remove_dir_all(&base);
 }

@@ -52,6 +52,8 @@ pub struct Raw {
     /// Bytes counted elsewhere but freed together with this item.
     #[serde(skip_serializing_if = "is_zero")]
     pub nested_bytes: u64,
+    #[serde(skip_serializing_if = "is_zero", default)]
+    pub nested_frees: u64,
     #[serde(skip)]
     pub exclude: HashSet<PathBuf>,
     /// Where it came from: walk, ignored, global, provider, slow, worktree.

@@ -171,6 +171,16 @@ pub fn bytes(n: u64) -> String {
     }
 }
 
+pub fn plan_size(size: u64, frees: u64) -> String {
+    let (size, frees) = (bytes(size), bytes(frees));
+    if size == frees { size } else { format!("{size} · frees at least {frees}") }
+}
+
+pub fn freed_size(size: u64, frees: u64) -> String {
+    let (size, frees) = (bytes(size), bytes(frees));
+    if size == frees { size } else { format!("at least {frees} of {size}") }
+}
+
 /// Parses sizes like `20G`, `1.5GB`, `500M`, `2048` (bytes).
 pub fn parse_bytes(s: &str) -> Option<u64> {
     let s = s.trim().to_ascii_uppercase().replace(' ', "");

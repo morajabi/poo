@@ -74,6 +74,8 @@ cost = "rebuild"
         let selected = &preview["would_clean_now"];
         assert_eq!(selected["count"], rec.cleaned, "{preview}");
         assert_eq!(selected["bytes"], rec.freed_bytes, "{preview}");
+        assert_eq!(selected["frees"], rec.frees, "{preview}");
+        assert_eq!(rec.frees, rec.freed_bytes);
         assert_eq!(selected["items"].as_array().unwrap().len(), rec.cleaned, "{preview}");
         assert_eq!(selected["reason"].is_string(), rec.status == "not-needed", "{preview}");
         rec

@@ -5,7 +5,7 @@
 use crate::model::*;
 use crate::plan::PlanResult;
 use crate::tui::fmt::{self as tf, cells, fit, fit_mid, pad, rpad};
-use crate::util::{age, bytes, color_enabled, is_tty, plural, tilde};
+use crate::util::{age, bytes, color_enabled, freed_size, is_tty, plan_size, plural, tilde};
 use std::path::Path;
 
 pub struct Style {
@@ -217,7 +217,12 @@ pub fn overview(r: &Report) {
         let size = if p.bytes > 0 { st.good(&rpad(&bytes(p.bytes), 9)) } else { st.dim(&rpad("–", 9)) };
         // The description wraps to two lines under itself; narrow terminals give it its own lines.
         let (first, rest_indent, room) = if desc_w >= 30 { (true, lead, desc_w) } else { (false, 4, w.saturating_sub(4)) };
-        let mut lines = wrap(&p.description, room, 0);
+        let description = if bytes(p.bytes) == bytes(p.frees) {
+            p.description.clone()
+        } else {
+            format!("frees at least {} · {}", bytes(p.frees), p.description)
+        };
+        let mut lines = wrap(&description, room, 0);
         if lines.len() > 2 {
             let tail = lines[1..].join(" ");
             lines.truncate(1);
@@ -574,7 +579,7 @@ pub fn rule(r: &serde_json::Value, cat: &crate::catalog::Catalog) {
 
 pub fn plan(p: &PlanResult) {
     let st = Style::new();
-    println!("{}  {}  {}", st.bold(&p.name), st.good(&st.bold(&bytes(p.bytes))), st.dim(&plural(p.count as u64, "item")));
+    println!("{}  {}  {}", st.bold(&p.name), st.good(&st.bold(&plan_size(p.bytes, p.frees))), st.dim(&plural(p.count as u64, "item")));
     for l in wrap(&p.description, width(), 0) {
         println!("{}", st.dim(&l));
     }
@@ -818,7 +823,7 @@ pub fn clean_summary(res: &crate::clean::CleanResult) {
         println!(
             "{} {}  {}",
             st.dim("Would free"),
-            st.good(&st.bold(&bytes(res.freed_bytes))),
+            st.good(&st.bold(&freed_size(res.freed_bytes, res.frees))),
             st.dim(&format!(
                 "· {}{} · nothing removed (dry run)",
                 plural(res.cleaned as u64, "item"),
@@ -842,7 +847,7 @@ pub fn clean_summary(res: &crate::clean::CleanResult) {
     } else {
         format!("{} {} {} {}", st.dim("· free"), bytes(res.disk_free_before), st.dim("→"), st.bold(&bytes(res.disk_free_after)))
     };
-    println!("{} {}  {}{}   {}", st.bold("Freed"), st.good(&st.bold(&bytes(res.freed_bytes))), free, pending, st.dim(&extra.join(" · ")));
+    println!("{} {}  {}{}   {}", st.bold("Freed"), st.good(&st.bold(&freed_size(res.freed_bytes, res.frees))), free, pending, st.dim(&extra.join(" · ")));
 }
 
 #[cfg(test)]

@@ -90,6 +90,7 @@ pub struct ItemResult {
     /// cleaned | skipped | failed | would-clean
     pub status: String,
     pub bytes: u64,
+    pub frees: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     /// Risks accepted for this item (force or danger mode).
@@ -137,6 +138,7 @@ pub struct CleanResult {
     pub dry_run: bool,
     pub mode: RiskLevel,
     pub freed_bytes: u64,
+    pub frees: u64,
     pub cleaned: usize,
     pub skipped: usize,
     pub failed: usize,
@@ -1877,6 +1879,7 @@ pub fn not_started(opts: &CleanOptions) -> CleanResult {
         dry_run: opts.dry_run,
         mode: opts.mode,
         freed_bytes: 0,
+        frees: 0,
         cleaned: 0,
         skipped: 0,
         failed: 0,
@@ -1904,6 +1907,7 @@ pub fn clean_with(items: &[Item], cat: &Catalog, opts: &CleanOptions, progress: 
                 name: i.name.clone(),
                 status: "skipped".into(),
                 bytes: i.total_bytes,
+                frees: i.total_frees,
                 reason: Some(NOT_ON_WINDOWS.into()),
                 warnings: vec![],
                 notes: vec![],
@@ -1943,6 +1947,7 @@ pub fn clean_with(items: &[Item], cat: &Catalog, opts: &CleanOptions, progress: 
     let mut results: Vec<ItemResult> = vec![];
     let mut freed = 0u64;
     let mut erasing_bytes = 0u64;
+    let mut erasing_frees = 0u64;
     // Always see the result for a selected child before considering an
     // enclosing worktree, including an orphan removed as a plain folder.
     let mut ordered: Vec<&Item> = items.iter().collect();
@@ -1961,6 +1966,7 @@ pub fn clean_with(items: &[Item], cat: &Catalog, opts: &CleanOptions, progress: 
             name: item.name.clone(),
             status: "skipped".into(),
             bytes: item.total_bytes,
+            frees: item.total_frees,
             reason: None,
             warnings: vec![],
             notes: vec![],
@@ -1970,6 +1976,7 @@ pub fn clean_with(items: &[Item], cat: &Catalog, opts: &CleanOptions, progress: 
             for child in results.iter().filter(|r| r.path.starts_with(&prefix)) {
                 if matches!(child.status.as_str(), "cleaned" | "would-clean") {
                     res.bytes = res.bytes.saturating_sub(child.bytes);
+                    res.frees = res.frees.saturating_sub(child.frees);
                 } else {
                     res.reason = Some(format!("kept because the selected item inside it was not cleaned: {}", child.name));
                     break;
@@ -2031,10 +2038,12 @@ pub fn clean_with(items: &[Item], cat: &Catalog, opts: &CleanOptions, progress: 
                 // Until the folder grows, scans stop offering what the tool will not let go.
                 remember_kept(&item.path, item.total_bytes, &cmd);
                 res.bytes = 0;
+                res.frees = 0;
                 res.reason = Some(why);
             }
             Ok(measured) => {
                 if let Some(m) = measured {
+                    res.frees = m.saturating_sub(res.bytes.saturating_sub(res.frees));
                     res.bytes = m;
                 }
                 res.status = "cleaned".into();
@@ -2042,11 +2051,13 @@ pub fn clean_with(items: &[Item], cat: &Catalog, opts: &CleanOptions, progress: 
                 freed += res.bytes;
                 if erasing {
                     erasing_bytes += res.bytes;
+                    erasing_frees += res.frees;
                 }
                 log_history(item, &opts.actor, opts.mode, &notes, res.bytes);
             }
             Err(e) if e == GONE => {
                 res.bytes = 0;
+                res.frees = 0;
                 res.reason = Some(e);
             }
             Err(e) => {
@@ -2073,9 +2084,9 @@ pub fn clean_with(items: &[Item], cat: &Catalog, opts: &CleanOptions, progress: 
         crate::delete::spawn_reaper();
     }
     let after = crate::fsutil::disk_info(&home()).free;
-    let cleaned_bytes: u64 = results.iter().filter(|r| r.status == "cleaned").map(|r| r.bytes).sum();
+    let frees: u64 = results.iter().filter(|r| matches!(r.status.as_str(), "cleaned" | "would-clean")).map(|r| r.frees).sum();
     // Bytes the reaper is still erasing cannot show up as free space yet.
-    let erased_bytes = cleaned_bytes.saturating_sub(erasing_bytes);
+    let erased_bytes = frees.saturating_sub(erasing_frees);
     let snapshot_note = (!opts.dry_run && erased_bytes > 2_000_000_000 && after < before + erased_bytes / 4)
         .then(snapshot_hint)
         .flatten();
@@ -2086,6 +2097,7 @@ pub fn clean_with(items: &[Item], cat: &Catalog, opts: &CleanOptions, progress: 
         dry_run: opts.dry_run,
         mode: opts.mode,
         freed_bytes: freed,
+        frees,
         cleaned: results.iter().filter(|r| r.status == "cleaned" || r.status == "would-clean").count(),
         skipped: results.iter().filter(|r| r.status == "skipped").count(),
         failed: results.iter().filter(|r| r.status == "failed").count(),

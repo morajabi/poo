@@ -20,7 +20,7 @@ fn fixture() -> Report {
     let item = |id: &str, name: &str, bucket: &str, group: &str, b: u64, tier: &str, days: i64, project: &str| {
         json!({
             "id": id, "path": format!("/Users/me/dev/{}/{}", project, name), "name": name, "rule": "rust.target",
-            "bucket": bucket, "group": group, "bytes": b, "total_bytes": b, "files": b / 40000,
+            "bucket": bucket, "group": group, "bytes": b, "total_bytes": b, "frees": b, "total_frees": b, "files": b / 40000,
             "last_used": now - days * 86400, "tier": tier, "cost": "rebuild",
             "reasons": [format!("untouched for {} days", days)], "rebuild": "cargo build",
             "project": format!("/Users/me/dev/{}", project), "action": {"kind": "delete"},
@@ -60,8 +60,8 @@ fn fixture() -> Report {
     r["buckets"] = json!(bs);
     let mut rep: Report = serde_json::from_value(r).unwrap();
     rep.plans = vec![
-        PlanSummary { id: "quick".into(), name: "Quick".into(), description: "Junk and caches, nothing to rebuild".into(), bytes: 2_300_000_000, count: 1, target_bytes: None },
-        PlanSummary { id: "stale".into(), name: "Stale".into(), description: "Builds and deps nobody used for a while".into(), bytes: 45_200_000_000, count: 2, target_bytes: None },
+        PlanSummary { id: "quick".into(), name: "Quick".into(), description: "Junk and caches, nothing to rebuild".into(), bytes: 2_300_000_000, frees: 2_300_000_000, count: 1, target_bytes: None },
+        PlanSummary { id: "stale".into(), name: "Stale".into(), description: "Builds and deps nobody used for a while".into(), bytes: 45_200_000_000, frees: 45_200_000_000, count: 2, target_bytes: None },
     ];
     rep
 }
@@ -216,6 +216,7 @@ fn screens(app: &mut App) -> Vec<(&'static str, Box<dyn Fn(&mut App)>)> {
                     name: name.into(),
                     status: st.into(),
                     bytes: b,
+                    frees: b,
                     reason: reason.map(String::from),
                     warnings: vec![],
                     notes: notes.into_iter().map(String::from).collect(),
@@ -224,6 +225,7 @@ fn screens(app: &mut App) -> Vec<(&'static str, Box<dyn Fn(&mut App)>)> {
                 res.dry_run = false;
                 res.background_delete = true;
                 res.freed_bytes = 46_900_000_000;
+                res.frees = res.freed_bytes;
                 res.cleaned = 11;
                 res.skipped = 1;
                 res.disk_free_before = 61_000_000_000;

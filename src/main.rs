@@ -5,7 +5,7 @@ use poo::ops::{self, BucketEdit, Ctx};
 use poo::plan::{Admission, Filter};
 use poo::render;
 use poo::scan::{Progress, ScanOptions};
-use poo::util::{bytes, is_tty, plural, tilde};
+use poo::util::{bytes, freed_size, is_tty, plan_size, plural, tilde};
 use serde_json::{json, Value};
 use std::io::Write;
 use std::process::ExitCode;
@@ -1166,23 +1166,24 @@ fn run_clean_p(ctx: &Ctx, out: &Out, report: &mut poo::model::Report, items: Vec
     }
     if items.is_empty() {
         if out.json {
-            emit(out, &json!({"freed_bytes": 0, "results": []}));
+            emit(out, &json!({"freed_bytes": 0, "frees": 0, "results": []}));
         } else {
             println!("Nothing to clean.");
         }
         return Ok(());
     }
-    let total = poo::plan::freed_total(&items.iter().collect::<Vec<_>>());
+    let refs: Vec<_> = items.iter().collect();
+    let total_bytes = poo::plan::freed_total(&refs);
     let mut opts = CleanOptions::from_config(&ctx.cfg, mode, dry, poo::telemetry::client());
     opts.trash = trash || ctx.cfg.backup.use_trash;
     opts.max_tier = Some(max_tier.unwrap_or(Tier::Warm));
     opts.unattended = unattended;
     if !dry && !yes {
+        let total = plan_size(total_bytes, poo::plan::frees_total(&refs));
         if !is_tty(0) || out.json {
-            return Err(CliError::new("needs_approval", 5, format!("cleaning {} ({}) needs confirmation", plural(items.len() as u64, "item"), bytes(total)))
+            return Err(CliError::new("needs_approval", 5, format!("cleaning {} ({}) needs confirmation", plural(items.len() as u64, "item"), total))
                 .hint("show the items to the user, then pass --yes (or use --dry-run to preview)"));
         }
-        let refs: Vec<&poo::model::Item> = items.iter().collect();
         render::items(&refs, true);
         // Show every risk this mode accepts before asking.
         let procs_list = poo::procs::list();
@@ -1202,7 +1203,7 @@ fn run_clean_p(ctx: &Ctx, out: &Out, report: &mut poo::model::Report, items: Vec
             }
         }
         if mode == RiskLevel::Danger {
-            eprint!("Including protected items: {} {} warnings above. Type \"dangerous\" to clean {}: ", plural(risky as u64, "item"), if risky == 1 { "carries" } else { "carry" }, bytes(total));
+            eprint!("Including protected items: {} {} warnings above. Type \"dangerous\" to clean {}: ", plural(risky as u64, "item"), if risky == 1 { "carries" } else { "carry" }, total);
             let _ = std::io::stderr().flush();
             let mut s = String::new();
             let _ = std::io::stdin().read_line(&mut s);
@@ -1210,7 +1211,7 @@ fn run_clean_p(ctx: &Ctx, out: &Out, report: &mut poo::model::Report, items: Vec
                 println!("Cancelled.");
                 return Ok(());
             }
-        } else if !confirm(&clean_question(&items, total, opts.trash, risky)) {
+        } else if !confirm(&clean_question(&items, &total, opts.trash, risky)) {
             println!("Cancelled.");
             return Ok(());
         }
@@ -1229,7 +1230,6 @@ fn run_clean_p(ctx: &Ctx, out: &Out, report: &mut poo::model::Report, items: Vec
     };
     // One clean at a time. Another one running (the low-disk guard, an agent, the app) is
     // waited for, with a progress line saying what, instead of failing at once.
-    let total_bytes = total;
     let mut not_started = false;
     let _lock = if dry {
         None
@@ -1299,16 +1299,16 @@ fn run_clean_p(ctx: &Ctx, out: &Out, report: &mut poo::model::Report, items: Vec
 
 /// The question before a clean: permanent or the Trash, and how things come back.
 /// "Delete 2 items permanently, 68.2 MB? They come back with cargo build / npm install."
-fn clean_question(items: &[poo::model::Item], total: u64, trash: bool, risky: usize) -> String {
+fn clean_question(items: &[poo::model::Item], total: &str, trash: bool, risky: usize) -> String {
     use poo::model::{ActionKind, Cost};
     let n = plural(items.len() as u64, "item");
     let deletes = items.iter().any(|i| matches!(i.action.kind, ActionKind::Delete | ActionKind::Trash));
     let mut q = if trash && deletes {
-        format!("Move {}, {}, to the Trash?", n, bytes(total))
+        format!("Move {}, {}, to the Trash?", n, total)
     } else if deletes {
-        format!("Delete {} permanently, {}?", n, bytes(total))
+        format!("Delete {} permanently, {}?", n, total)
     } else {
-        format!("Clean {}, {}?", n, bytes(total))
+        format!("Clean {}, {}?", n, total)
     };
     let mut ways: Vec<&str> = vec![];
     for i in items {
@@ -1524,11 +1524,11 @@ fn real_main(cli: Cli) -> R {
             clear_progress(&out);
             let mode = if force { RiskLevel::Force } else { RiskLevel::Standard };
             let p = ops::make_plan(&ctx, &r, "emergency", Some(target), &Filter::default(), Admission::mode(mode)).map_err(|e| CliError::new("not_found", 3, e.to_string()))?;
-            if p.bytes < target && !out.json {
+            if p.frees < target && !out.json {
                 if force {
-                    eprintln!("Only {} can be freed without touching items that are active now, check first or kept.", bytes(p.bytes));
+                    eprintln!("Only {} is sure to be freed without touching items that are active now, check first or kept.", bytes(p.frees));
                 } else {
-                    eprintln!("Only {} can be freed without touching items in use, active now, check first or kept. Add --include-in-use to take items in use too.", bytes(p.bytes));
+                    eprintln!("Only {} is sure to be freed without touching items in use, active now, check first or kept. Add --include-in-use to take items in use too.", bytes(p.frees));
                 }
             }
             run_clean(&ctx, &out, r, p.items, dry_run, yes, false, mode, None)?;
@@ -2380,7 +2380,7 @@ fn schedule_summary(ctx: &mut Ctx, s: &poo::config::Schedule) -> String {
             }
             let names: Vec<&str> = w["items"].as_array().map(|a| a.iter().take(8).filter_map(|i| i["name"].as_str()).collect()).unwrap_or_default();
             let listed = if names.is_empty() { String::new() } else { format!(" ({})", names.join(", ")) };
-            format!("schedule `{}` runs plan `{}` {}. Right now it would clean {} in {}{}. Scheduled runs skip items with risks", s.id, s.plan, when, bytes(w["bytes"].as_u64().unwrap_or(0)), plural(w["count"].as_u64().unwrap_or(0), "item"), listed)
+            format!("schedule `{}` runs plan `{}` {}. Right now it would clean {} in {}{}. Scheduled runs skip items with risks", s.id, s.plan, when, plan_size(w["bytes"].as_u64().unwrap_or(0), w["frees"].as_u64().unwrap_or(0)), plural(w["count"].as_u64().unwrap_or(0), "item"), listed)
         }
         Err(_) => format!("schedule `{}` runs plan `{}` {}", s.id, s.plan, when),
     }
@@ -2514,7 +2514,7 @@ fn schedule_cmd(ctx: &mut Ctx, out: &Out, cmd: ScheduleCmd) -> R {
             if out.json {
                 emit(out, &serde_json::to_value(&rec).unwrap_or_default());
             } else {
-                println!("{}: {} {} ({} cleaned, {} skipped, {} failed). {} free.", id, rec.status, bytes(rec.freed_bytes), rec.cleaned, rec.skipped, rec.failed, bytes(rec.free_after));
+                println!("{}: {} {} ({} cleaned, {} skipped, {} failed). {} free.", id, rec.status, freed_size(rec.freed_bytes, rec.frees), rec.cleaned, rec.skipped, rec.failed, bytes(rec.free_after));
                 if !rec.message.is_empty() {
                     println!("{}", rec.message);
                 }
@@ -2844,10 +2844,10 @@ mod tests {
     #[test]
     fn clean_question_says_permanent_and_how_it_comes_back() {
         let items = vec![item("a", "rebuild", Some("cargo build")), item("b", "redownload", Some("npm install")), item("c", "rebuild", Some("cargo build"))];
-        assert_eq!(clean_question(&items, 68_200_000, false, 0), "Delete 3 items permanently, 68.2 MB? They come back with cargo build / npm install.");
-        assert_eq!(clean_question(&items[..1], 1_000_000, true, 0), "Move 1 item, 1.00 MB, to the Trash? It comes back with cargo build.");
+        assert_eq!(clean_question(&items, "68.2 MB", false, 0), "Delete 3 items permanently, 68.2 MB? They come back with cargo build / npm install.");
+        assert_eq!(clean_question(&items[..1], "1.00 MB", true, 0), "Move 1 item, 1.00 MB, to the Trash? It comes back with cargo build.");
         let data = vec![item("backup", "data", None)];
-        assert_eq!(clean_question(&data, 1_000_000, false, 1), "Delete 1 item permanently, 1.00 MB? 1 is your data: poo cannot bring it back. 1 with warnings above.");
+        assert_eq!(clean_question(&data, "1.00 MB", false, 1), "Delete 1 item permanently, 1.00 MB? 1 is your data: poo cannot bring it back. 1 with warnings above.");
     }
 
     #[test]

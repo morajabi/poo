@@ -76,6 +76,7 @@ pub struct PlanResult {
     pub name: String,
     pub description: String,
     pub bytes: u64,
+    pub frees: u64,
     pub count: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target_bytes: Option<u64>,
@@ -133,6 +134,7 @@ pub fn evaluate(plan: &Plan, report: &Report, filter: &Filter, target: Option<u6
         .collect();
     let mut target_bytes = None;
     if plan.greedy {
+        items.retain(|i| i.total_frees > 0);
         let t = target.or_else(|| default_target(plan, report)).unwrap_or(0);
         target_bytes = Some(t);
         // Least regret first: safest tier, cheapest to recreate, longest unused.
@@ -147,7 +149,7 @@ pub fn evaluate(plan: &Plan, report: &Report, filter: &Filter, target: Option<u6
             if sum >= t {
                 break;
             }
-            sum += i.total_bytes;
+            sum += i.total_frees;
             picked.push(i);
         }
         // Trim overshoot: drop the most regrettable picks that are not needed to reach the target.
@@ -157,8 +159,8 @@ pub fn evaluate(plan: &Plan, report: &Report, filter: &Filter, target: Option<u6
             let mut drop = std::collections::HashSet::new();
             for k in idx {
                 // Junk costs nothing to lose, so it always stays in.
-                if picked[k].tier != Tier::Junk && sum - picked[k].total_bytes >= t {
-                    sum -= picked[k].total_bytes;
+                if picked[k].tier != Tier::Junk && sum - picked[k].total_frees >= t {
+                    sum -= picked[k].total_frees;
                     drop.insert(k);
                 }
             }
@@ -174,15 +176,23 @@ pub fn evaluate(plan: &Plan, report: &Report, filter: &Filter, target: Option<u6
         name: plan.name.clone(),
         description: plan.description.clone(),
         bytes: items.iter().map(|i| i.total_bytes).sum(),
+        frees: items.iter().map(|i| i.total_frees).sum(),
         count: items.len(),
         target_bytes,
         items,
     }
 }
 
-/// What cleaning all of these frees, counting nested items once: an item inside another
-/// listed item (a build folder in a listed worktree) is already in that item's total_bytes.
 pub fn freed_total(items: &[&Item]) -> u64 {
+    total(items, |i| i.total_bytes)
+}
+
+pub fn frees_total(items: &[&Item]) -> u64 {
+    total(items, |i| i.total_frees)
+}
+
+/// A worktree already includes the build folders inside it. Count them once.
+fn total(items: &[&Item], size: impl Fn(&Item) -> u64) -> u64 {
     let by_path: std::collections::HashMap<&std::path::Path, &Item> = items
         .iter()
         .map(|i| (std::path::Path::new(&i.path), *i))
@@ -208,7 +218,7 @@ pub fn freed_total(items: &[&Item]) -> u64 {
                         })
                 })
         })
-        .map(|item| item.total_bytes)
+        .map(|item| size(item))
         .sum()
 }
 
@@ -241,6 +251,7 @@ pub fn summaries(cat: &Catalog, report: &Report, allowed_roots: &[std::path::Pat
                 name: p.name.clone(),
                 description: p.description.clone(),
                 bytes: r.bytes,
+                frees: r.frees,
                 count: r.count,
                 target_bytes: r.target_bytes,
             }

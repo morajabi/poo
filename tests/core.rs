@@ -30,6 +30,7 @@ fn item(path: &str, kind: ActionKind) -> Item {
         children: vec![],
         meta: BTreeMap::new(),
         frees: 0,
+        total_frees: 0,
         report_only: false,
         recommend: None,
     }
@@ -437,14 +438,17 @@ fn plans_keep_only_what_clean_admits() {
     let mut app = item(&p("app/target"), ActionKind::Delete);
     app.bytes = 5;
     app.total_bytes = 5;
+    app.total_frees = 2;
     let mut wt_target = item(&p("wt/target"), ActionKind::Delete);
     wt_target.bytes = 100;
     wt_target.total_bytes = 100;
+    wt_target.total_frees = 6;
     let mut wt = item(&p("wt"), ActionKind::WorktreeRemove);
     wt.bucket = "worktrees".into();
     wt.rule = "git.worktrees".into();
     wt.bytes = 10;
     wt.total_bytes = 110;
+    wt.total_frees = 16;
     wt.risks.push(Risk::new("dirty", RiskLevel::Force, "uncommitted work"));
     // Gone since the scan: clean would refuse it, so the plan must too.
     let mut gone = item(&p("gone/target"), ActionKind::Delete);
@@ -463,18 +467,31 @@ fn plans_keep_only_what_clean_admits() {
     let mut paths: Vec<&str> = r.items.iter().map(|i| i.path.as_str()).collect();
     paths.sort();
     assert_eq!(paths, vec![p("app/target"), p("wt/target")]);
-    assert_eq!(r.bytes, 105);
+    assert_eq!((r.bytes, r.frees), (105, 8));
 
     // In-use: the whole worktree goes, and its build folder is counted once inside it.
     let r = evaluate(stale, &report, &Filter::default(), None, &cat, Admission::mode(RiskLevel::Force));
     let mut paths: Vec<&str> = r.items.iter().map(|i| i.path.as_str()).collect();
     paths.sort();
     assert_eq!(paths, vec![p("app/target"), p("wt")]);
-    assert_eq!(r.bytes, 115);
+    assert_eq!((r.bytes, r.frees), (115, 18));
 
     // Totals of a list count nested items once.
     let all: Vec<&Item> = report.items.iter().take(3).collect();
     assert_eq!(freed_total(&all), 115);
+    assert_eq!(poo::plan::frees_total(&all), 18);
+
+    // A clone contributes nothing. The other two together free 8, despite their size.
+    let mut report = report;
+    std::fs::create_dir_all(base.join("clone/target")).unwrap();
+    report.items.insert(0, item(&p("clone/target"), ActionKind::Delete));
+    let pick = |target| evaluate(cat.plan("emergency").unwrap(), &report, &Filter::default(), Some(target), &cat, Admission::default());
+    let trimmed = pick(5);
+    assert_eq!((trimmed.count, trimmed.bytes, trimmed.frees), (1, 100, 6));
+    let both = pick(7);
+    assert_eq!((both.count, both.frees), (2, 8));
+    let short = pick(9);
+    assert_eq!((short.count, short.frees, short.target_bytes), (2, 8, Some(9)));
     std::fs::remove_dir_all(&base).unwrap();
 }
 
@@ -483,12 +500,15 @@ fn freed_total_respects_kept_subtrees() {
     let mut a = item("/a", ActionKind::Delete);
     let mut b = item("/a/b", ActionKind::Delete);
     let mut c = item("/a/b/c", ActionKind::Delete);
+    a.total_frees = 1; b.total_frees = 2; c.total_frees = 3;
     a.total_bytes = 10; b.total_bytes = 20; c.total_bytes = 30;
     a.meta.insert("inner".into(), serde_json::json!(["/a/b"]));
     b.meta.insert("inner".into(), serde_json::json!(["/a/b/c"]));
     assert_eq!(poo::plan::freed_total(&[&a, &b, &c]), 60);
+    assert_eq!(poo::plan::frees_total(&[&a, &b, &c]), 6);
     b.meta.remove("inner");
     assert_eq!(poo::plan::freed_total(&[&a, &b, &c]), 30);
+    assert_eq!(poo::plan::frees_total(&[&a, &b, &c]), 3);
     a.meta.remove("inner");
     assert_eq!(poo::plan::freed_total(&[&a, &b]), 10);
 }

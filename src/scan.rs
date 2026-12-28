@@ -1026,7 +1026,7 @@ fn worktree_items_with(rule: &Rule, cat: &Catalog, projects: &[FoundProject], ra
         .filter_map(|p| {
             let nested: Vec<&Raw> = real_index.within(&p.path).into_iter().map(|i| real[i]).collect();
             let exclude: HashSet<PathBuf> = nested.iter().map(|r| r.path.clone()).collect();
-            let nested_bytes: u64 = nested.iter().map(|r| r.sized.as_ref().map_or(0, |s| s.0.bytes)).sum();
+            let sizes = nested.iter().filter_map(|r| r.sized.as_ref().map(|s| &s.0));
             // Never skip an unexplained ignored folder. Even with ignored-data backups
             // off, an independent checkout inside it needs its own protection.
             let artifacts: Vec<PathBuf> = nested.iter()
@@ -1058,7 +1058,8 @@ fn worktree_items_with(rule: &Rule, cat: &Catalog, projects: &[FoundProject], ra
                 project: Some(p.path.clone()),
                 repo: p.repo.clone(),
                 agent: p.agent.clone(),
-                nested_bytes,
+                nested_bytes: sizes.clone().map(|s| s.bytes).sum(),
+                nested_frees: sizes.map(|s| s.frees()).sum(),
                 action: Some(ActionKind::WorktreeRemove),
                 ..Default::default()
             };
@@ -2122,8 +2123,8 @@ fn build_report(
             tags: rule.tags.clone(),
             bytes: sized.bytes,
             total_bytes: sized.bytes + raw.nested_bytes,
-            // Sizes a tool reported (no files counted) free what they use.
-            frees: if sized.files == 0 { sized.bytes } else { sized.frees.min(sized.bytes) },
+            frees: sized.frees(),
+            total_frees: sized.frees() + raw.nested_frees,
             files: sized.files,
             last_used: raw.last_used,
             tier,
@@ -3242,18 +3243,23 @@ fn scan_incremental_in(cfg: &Config, cat: &Catalog, opts: &ScanOptions) -> Optio
         let (fresh, next) = worktree_items(rule, cat, &need, &non_wt, &ctx, cfg);
         next_pr_check = next_pr_check.into_iter().chain(next).min();
         raws.extend(fresh);
-        let nested_sizes: HashMap<PathBuf, u64> = raws.iter().filter(|r| r.origin != "worktree" && !r.is_virtual).fold(HashMap::new(), |mut m, r| {
-            *m.entry(r.path.clone()).or_default() += r.sized.as_ref().map_or(0, |s| s.0.bytes);
+        let nested_sizes: HashMap<PathBuf, (u64, u64)> = raws.iter().filter(|r| r.origin != "worktree" && !r.is_virtual).fold(HashMap::new(), |mut m, r| {
+            if let Some((s, _)) = &r.sized {
+                let totals = m.entry(r.path.clone()).or_default();
+                totals.0 += s.bytes;
+                totals.1 += s.frees();
+            }
             m
         });
         let nested_index = PathIndex::new(nested_sizes.keys().map(|p| p.as_path()));
-        let nested_bytes: Vec<u64> = raws
-            .iter()
-            .filter(|r| r.origin == "worktree")
-            .map(|r| nested_index.below(&r.path).map(|p| nested_sizes[p]).sum())
-            .collect();
-        for (r, b) in raws.iter_mut().filter(|r| r.origin == "worktree").zip(nested_bytes) {
-            r.nested_bytes = b;
+        for r in raws.iter_mut().filter(|r| r.origin == "worktree") {
+            r.nested_bytes = 0;
+            r.nested_frees = 0;
+            for p in nested_index.below(&r.path) {
+                let (bytes, frees) = nested_sizes[p];
+                r.nested_bytes += bytes;
+                r.nested_frees += frees;
+            }
         }
     }
     // Worktrees that are gone.

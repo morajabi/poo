@@ -28,6 +28,8 @@ pub struct RunRecord {
     pub at: i64,
     pub status: String,
     pub freed_bytes: u64,
+    #[serde(default)]
+    pub frees: u64,
     pub cleaned: usize,
     pub skipped: usize,
     pub failed: usize,
@@ -790,9 +792,9 @@ pub(crate) fn selection(ctx: &Ctx, s: &Schedule, report: &crate::model::Report) 
     // rebuilding caches. Then the plan goes on, least regret first, as far as it allows.
     if let (Some(below), true) = (&s.when_free_below, cap.rank() < Tier::Warm.rank()) {
         let threshold = parse_amount(below, disk.total)?;
-        if disk.free.saturating_add(plan.bytes) < threshold {
+        if disk.free.saturating_add(plan.frees) < threshold {
             let wider = crate::ops::make_plan(ctx, report, &s.plan, target, &filter, adm(Tier::Warm))?;
-            if wider.bytes > plan.bytes {
+            if wider.frees > plan.frees {
                 plan = wider;
                 cap = Tier::Warm;
             }
@@ -809,6 +811,7 @@ pub(crate) fn selection(ctx: &Ctx, s: &Schedule, report: &crate::model::Report) 
             true
         });
         plan.bytes = sum;
+        plan.frees = plan.items.iter().map(|i| i.total_frees).sum();
         plan.count = plan.items.len();
     }
     let escalated = plan.items.iter().any(|i| i.tier.rank() > ctx.cfg.safety.auto_tier().rank());
@@ -850,6 +853,7 @@ pub fn run(ctx: &Ctx, s: &Schedule, dry_run: bool) -> Result<RunRecord> {
         at: now(),
         status: if dry_run { "dry-run".into() } else { "ran".into() },
         freed_bytes: res.freed_bytes,
+        frees: res.frees,
         cleaned: res.cleaned,
         skipped: res.skipped,
         failed: res.failed,
@@ -888,9 +892,9 @@ pub fn tick() -> Result<Vec<(String, RunRecord)>> {
                 done.push((s.id.clone(), rec));
             }
             Ok(rec) => {
-                log_line(&format!("{}: {} freed {} ({} cleaned, {} skipped, {} failed)", s.id, rec.status, bytes(rec.freed_bytes), rec.cleaned, rec.skipped, rec.failed));
+                log_line(&format!("{}: {} freed {} ({} cleaned, {} skipped, {} failed)", s.id, rec.status, crate::util::freed_size(rec.freed_bytes, rec.frees), rec.cleaned, rec.skipped, rec.failed));
                 if s.notify && ctx.cfg.app.notify_cleans && rec.status == "ran" && rec.freed_bytes > 0 {
-                    notify("poo", &format!("{} freed {}. {} free now.", s.id, bytes(rec.freed_bytes), bytes(rec.free_after)));
+                    notify("poo", &format!("{} freed {}. {} free now.", s.id, crate::util::freed_size(rec.freed_bytes, rec.frees), bytes(rec.free_after)));
                 }
                 if records(prev.as_ref(), &rec) {
                     state.last_run.insert(s.id.clone(), rec.clone());

@@ -418,12 +418,15 @@ pub struct Item {
     pub tags: Vec<String>,
     /// Bytes counted in totals. Disjoint from every other item.
     pub bytes: u64,
-    /// Bytes freed when this item is cleaned, including nested items (worktrees).
+    /// Full size when this item is cleaned, including nested items (worktrees).
     pub total_bytes: u64,
     /// What cleaning it frees: below `bytes` when APFS clones share its blocks (pnpm
     /// stores, cloned checkouts). Older reports omit it.
     #[serde(default)]
     pub frees: u64,
+    /// Unshared bytes including nested items, on the same basis as total_bytes.
+    #[serde(default)]
+    pub total_frees: u64,
     pub files: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_used: Option<i64>,
@@ -529,6 +532,8 @@ pub struct PlanSummary {
     pub name: String,
     pub description: String,
     pub bytes: u64,
+    #[serde(default)]
+    pub frees: u64,
     pub count: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target_bytes: Option<u64>,

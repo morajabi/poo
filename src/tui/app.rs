@@ -127,8 +127,13 @@ pub struct Review {
 
 impl Review {
     pub fn cleanable(&self) -> (usize, u64) {
+        let (count, bytes, _) = self.cleanable_totals();
+        (count, bytes)
+    }
+
+    pub fn cleanable_totals(&self) -> (usize, u64, u64) {
         let ok: Vec<&Item> = self.items.iter().zip(&self.admits).filter(|(_, a)| a.is_ok()).map(|(i, _)| i).collect();
-        (ok.len(), crate::plan::freed_total(&ok))
+        (ok.len(), crate::plan::freed_total(&ok), crate::plan::frees_total(&ok))
     }
 }
 

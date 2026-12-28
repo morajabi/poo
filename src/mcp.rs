@@ -218,7 +218,7 @@ fn mcp_wording(mut v: Value) -> Value {
     v
 }
 
-/// `needs_approval: {count, bytes, ids}` for items above the agent's autonomy tier: the run
+/// `needs_approval: {count, bytes, frees, ids}` for items above the agent's autonomy tier: the run
 /// takes them only with approved_by_user, after the user agreed to those exact items.
 fn approval_summary(ctx: &Ctx, v: &mut Value, items: &[crate::model::Item]) {
     let limit = ctx.cfg.agents.auto_clean_max_tier;
@@ -229,6 +229,7 @@ fn approval_summary(ctx: &Ctx, v: &mut Value, items: &[crate::model::Item]) {
     v["needs_approval"] = json!({
         "count": needs.len(),
         "bytes": crate::plan::freed_total(&needs),
+        "frees": crate::plan::frees_total(&needs),
         "ids": needs.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
         "why": format!("above the autonomy tier `{}`; show them to the user and pass approved_by_user: true only after they agree", limit.as_str()),
     });
@@ -313,17 +314,17 @@ fn call_tool(ctx: &mut Ctx, name: &str, a: &Value) -> Result<Value> {
             let filter = filter_from(ctx, a)?;
             let mode = mode_from(a);
             let p = ops::make_plan(ctx, &r, &id, target, &filter, Admission::mode(mode))?;
-            let mut v = json!({"plan": p.plan, "name": p.name, "bytes": p.bytes, "count": p.count, "target_bytes": p.target_bytes,
+            let mut v = json!({"plan": p.plan, "name": p.name, "bytes": p.bytes, "frees": p.frees, "count": p.count, "target_bytes": p.target_bytes,
                       "items": lean(&p.items)});
             approval_summary(ctx, &mut v, &p.items);
-            if let Some(t) = target.filter(|t| p.bytes < *t) {
+            if let Some(t) = target.filter(|t| p.frees < *t) {
                 v["reached"] = json!(false);
-                v["short_by_bytes"] = json!(t - p.bytes);
-                let mut next = format!("Only {} of {} can be freed in this mode.", crate::util::bytes(p.bytes), crate::util::bytes(t));
+                v["short_by_bytes"] = json!(t - p.frees);
+                let mut next = format!("Only {} of {} is sure to be freed in this mode.", crate::util::bytes(p.frees), crate::util::bytes(t));
                 if mode == RiskLevel::Standard {
                     if let Ok(more) = ops::make_plan(ctx, &r, &id, target, &filter, Admission::mode(RiskLevel::Force)) {
-                        if more.bytes > p.bytes {
-                            next.push_str(&format!(" mode \"in-use\" would free {}; ask the user before using it.", crate::util::bytes(more.bytes)));
+                        if more.frees > p.frees {
+                            next.push_str(&format!(" mode \"in-use\" would free {}; ask the user before using it.", crate::util::freed_size(more.bytes, more.frees)));
                         }
                     }
                 }
@@ -650,14 +651,14 @@ fn schedules_tool(ctx: &mut Ctx, a: &Value) -> Result<Value> {
 pub fn schedule_preview(ctx: &mut Ctx, x: &crate::config::Schedule) -> Result<Value> {
     let disk = crate::fsutil::disk_info(&crate::util::home());
     let (preview, summary) = if let Some(reason) = crate::schedule::not_needed(x, &disk)? {
-        (json!({"plan": x.plan, "bytes": 0, "count": 0, "items": [], "reason": reason}), reason)
+        (json!({"plan": x.plan, "bytes": 0, "frees": 0, "count": 0, "items": [], "reason": reason}), reason)
     } else {
         let mut r = ops::report(ctx, false, ScanOptions::default())?;
         // The cached report can predate a change in free space.
         r.disk = disk;
         let (p, _, _) = crate::schedule::selection(ctx, x, &r)?;
-        let summary = format!("{} in {}", crate::util::bytes(p.bytes), crate::util::plural(p.count as u64, "item"));
-        (json!({"plan": p.plan, "bytes": p.bytes, "count": p.count, "items": lean(p.items.iter().take(15))}), summary)
+        let summary = format!("{} in {}", crate::util::plan_size(p.bytes, p.frees), crate::util::plural(p.count as u64, "item"));
+        (json!({"plan": p.plan, "bytes": p.bytes, "frees": p.frees, "count": p.count, "items": lean(p.items.iter().take(15))}), summary)
     };
     Ok(json!({
         "status": "needs_approval",

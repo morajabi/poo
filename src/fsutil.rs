@@ -337,6 +337,11 @@ pub struct Sized {
 }
 
 impl Sized {
+    /// Tool-reported sizes have no file count or private block measurements.
+    pub fn frees(&self) -> u64 {
+        if self.files == 0 { self.bytes } else { self.frees.min(self.bytes) }
+    }
+
     /// A size measured some other way (a tool's report): it frees what it uses.
     pub fn of(bytes: u64, files: u64, newest: i64) -> Sized {
         Sized { bytes, files, newest, frees: bytes }
