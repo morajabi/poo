@@ -453,7 +453,7 @@ struct AutomationSettings: View {
         if let c = e.schedule.when_free_below { parts.append(String(localized: "when free < \(c)")) }
         if let t = e.schedule.target_free { parts.append(String(localized: "free up to \(t)")) }
         if let l = e.last_run {
-            let what = l.status == "ran" ? String(localized: "freed \(Fmt.bytes(l.freed_bytes))") : l.status
+            let what = l.status == "ran" ? l.freedText : l.status
             parts.append(String(localized: "Last ran \(Fmt.ago(Date(timeIntervalSince1970: TimeInterval(l.at)))), \(what)"))
         } else {
             parts.append(String(localized: "Hasn't run yet"))
@@ -705,7 +705,7 @@ struct GuardSection: View {
             }
             .disabled(entry?.schedule.enabled != true)
             if let l = entry?.last_run {
-                Text("Last ran \(Fmt.ago(Date(timeIntervalSince1970: TimeInterval(l.at)))), \(l.status == "ran" ? String(localized: "freed \(Fmt.bytes(l.freed_bytes))") : l.status)")
+                Text("Last ran \(Fmt.ago(Date(timeIntervalSince1970: TimeInterval(l.at)))), \(l.status == "ran" ? l.freedText : l.status)")
                     .textStyle(.caption).foregroundStyle(.secondary)
             }
         } header: {
@@ -786,5 +786,15 @@ struct HooksSection: View {
             Text("When an agent finishes in a worktree, Poo cleans that worktree's build output. Never code.")
                 .textStyle(.caption).foregroundStyle(.secondary)
         }
+    }
+}
+
+extension ScheduleRun {
+    /// Clones make what is sure to come back less than the run's full size.
+    var freesLess: Bool { frees.map { Fmt.bytes($0) != Fmt.bytes(freed_bytes) } ?? false }
+
+    /// What a last-run caption says the run freed.
+    var freedText: String {
+        freesLess ? Fmt.freed(freed_bytes, frees: frees) : String(localized: "freed \(Fmt.bytes(freed_bytes))")
     }
 }

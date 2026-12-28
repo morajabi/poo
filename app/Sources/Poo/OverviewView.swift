@@ -247,6 +247,15 @@ struct OverviewView: View {
         }
     }
 
+    private var lastCleanHelp: Text {
+        guard let c = store.lastClean else { return Text(verbatim: "") }
+        guard let frees = c.frees, Fmt.bytes(frees) != Fmt.bytes(c.freed_bytes) else {
+            return Text("Last clean freed \(Fmt.bytes(c.freed_bytes)): \(c.cleaned) cleaned, \(c.skipped) skipped")
+        }
+        return Text(verbatim: [Fmt.freed(c.freed_bytes, frees: frees), String(localized: "\(c.cleaned) cleaned"),
+                               String(localized: "\(c.skipped) skipped")].joined(separator: " · "))
+    }
+
     @ViewBuilder
     private func footnotes(_ r: Report) -> some View {
         // Full Disk Access notes live in Elsewhere on This Mac.
@@ -255,7 +264,7 @@ struct OverviewView: View {
             VStack(alignment: .leading, spacing: 3) {
                 if store.freedThisWeek > 0 {
                     Text("\(Fmt.bytes(store.freedThisWeek)) freed this week")
-                        .help(store.lastClean.map { "Last clean freed \(Fmt.bytes($0.freed_bytes)): \($0.cleaned) cleaned, \($0.skipped) skipped" } ?? "")
+                        .help(lastCleanHelp)
                 }
                 ForEach(lines, id: \.self) { Text($0) }
             }

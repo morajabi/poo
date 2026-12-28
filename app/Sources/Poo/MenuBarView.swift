@@ -213,9 +213,16 @@ struct MenuBarView: View {
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 7)
-                    .help(next.0.last_run.map { Text("Next run of “\(next.0.id)”. Last run freed \(Fmt.bytes($0.freed_bytes)).") } ?? Text("Next run of “\(next.0.id)”"))
+                    .help(nextRunHelp(next.0))
             }
         }
+    }
+
+    private func nextRunHelp(_ e: ScheduleEntry) -> Text {
+        guard let l = e.last_run else { return Text("Next run of “\(e.id)”") }
+        guard l.freesLess else { return Text("Next run of “\(e.id)”. Last run freed \(Fmt.bytes(l.freed_bytes)).") }
+        let last = String(localized: "Last ran \(Fmt.ago(Date(timeIntervalSince1970: TimeInterval(l.at)))), \(l.freedText)")
+        return Text(verbatim: String(localized: "Next run of “\(e.id)”") + "\n" + last)
     }
 
     private func buckets(_ r: Report) -> some View {
@@ -424,9 +431,9 @@ struct MenuCleaningView: View {
                         } else {
                             ProgressView().progressViewStyle(.linear).scaledControlSize(.small)
                         }
-                        Text(session.preparing
-                             ? (session.current.flatMap { $0.isEmpty ? nil : "\($0)…" } ?? "Checking what changed…")
-                             : "Freed \(Fmt.bytes(session.freedBytes))\(session.current.flatMap { $0.isEmpty ? nil : " · \($0)" } ?? "")")
+                        (session.preparing
+                             ? Text(session.current.flatMap { $0.isEmpty ? nil : "\($0)…" } ?? "Checking what changed…")
+                             : Text(verbatim: Fmt.bytes(session.freedBytes) + (session.current.flatMap { $0.isEmpty ? nil : " · \($0)" } ?? "")))
                             .textStyle(.caption).foregroundStyle(.secondary).monospacedDigit()
                             .lineLimit(1).truncationMode(.middle)
                     }

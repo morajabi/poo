@@ -44,7 +44,7 @@ struct CleaningView: View {
                     ProgressView().progressViewStyle(.linear)
                 }
                 HStack {
-                    Text("Freed \(Fmt.bytes(session.freedBytes))")
+                    Text(Fmt.bytes(session.freedBytes))
                         .monospacedDigit()
                         .contentTransition(.numericText())
                         .animation(.default, value: session.freedBytes)
