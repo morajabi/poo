@@ -136,6 +136,38 @@ fn enabling_a_schedule_previews_the_proposed_state_without_saving_it() {
     std::fs::remove_dir_all(&home).unwrap();
 }
 
+#[test]
+fn an_agent_tunes_one_setting_of_a_schedule_with_the_users_yes() {
+    let home = sandbox("set-schedule");
+    let config = home.join(".poo/config/config.toml");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    // Not due and turned off, so saving it installs no scheduler.
+    let before = "[[schedule]]\nid='low'\nplan='emergency'\nevery='15m'\nwhen_free_below='1%'\ntarget_free='2%'\nexclude_buckets=['ai']\nenabled=false\n";
+    std::fs::write(&config, before).unwrap();
+    let mut s = Session::start(&home);
+    let listed = s.call("schedules", json!({"action": "list"}))["structuredContent"]["schedules"][0].clone();
+    assert!(listed["does"].as_str().unwrap().contains("also cleans things in use"), "{listed}");
+    assert_eq!(listed["effective"]["clean_in_use_when_free_below"], "1%", "the trigger is lower than 5G");
+    assert!(s.call("schedules", json!({"action": "presets"}))["structuredContent"]["settings"]["clean_in_use_when_free_below"].is_string());
+
+    let mut change = json!({"action": "set", "id": "low", "clean_in_use_when_free_below": "never", "notify": false});
+    let asked = s.call("schedules", change.clone())["structuredContent"].clone();
+    assert_eq!(asked["status"], "needs_approval", "{asked}");
+    assert!(asked["does"].as_str().unwrap().contains("Never cleans things in use"), "{asked}");
+    let tried = s.call("schedules", json!({"action": "preview", "id": "low", "if_free": "0%", "clean_in_use_when_free_below": "never"}))["structuredContent"].clone();
+    assert_eq!((tried["free"].as_u64(), tried["in_use_count"].as_u64()), (Some(0), Some(0)), "{tried}");
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), before, "asking and previewing save nothing");
+
+    change["approved_by_user"] = json!(true);
+    let saved = s.call("schedules", change)["structuredContent"]["schedules"][0].clone();
+    assert_eq!((&saved["clean_in_use_when_free_below"], &saved["notify"], &saved["target_free"], &saved["exclude_buckets"], &saved["enabled"]), (&json!("never"), &json!(false), &json!("2%"), &json!(["ai"]), &json!(false)), "{saved}");
+    for bad in [json!({"action": "set", "id": "low"}), json!({"action": "set", "id": "nope", "every": "1h"}), json!({"action": "set", "id": "low", "target_free": "0.5%", "approved_by_user": true})] {
+        assert_eq!(s.call("schedules", bad.clone())["isError"], true, "{bad}");
+    }
+    drop(s);
+    std::fs::remove_dir_all(&home).unwrap();
+}
+
 #[cfg(unix)]
 #[test]
 fn orphan_advice_and_approval_cover_the_whole_folder() {

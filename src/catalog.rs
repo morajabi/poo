@@ -958,7 +958,7 @@ fn compile_rule(s: &RuleSpec, src: &str, dir: Option<PathBuf>, buckets: &[Bucket
         provider: s.provider.clone(),
         params: s.params.clone().unwrap_or_default(),
         cost,
-        tier: s.tier,
+        tier: s.tier.and_then(|t| t.fixed()),
         rebuild: s.rebuild.clone(),
         warm_days: s.warm_days.unwrap_or(0),
         idle_days: s.idle_days.unwrap_or(0),

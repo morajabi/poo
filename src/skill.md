@@ -75,8 +75,8 @@ When things count as active, in use, idle or unused is the user's call, set in
 - `safety.disposable`: unused as soon as nothing is using it right now. Never overrides
   data, kept items, protected projects or check-first rules.
 - `safety.auto_max_tier`: how far schedules and the guard go (junk, cold, idle, warm;
-  default idle). A guard still below its trigger after that also cleans items in use,
-  least regret first, so the disk never fills.
+  default idle). On an almost full disk the guard goes on to items in use, as its own
+  `clean_in_use_when_free_below` and `clean_in_use_until_free` say (default: below 5 GB, until 10 GB; `never` to not).
 
 Entries are folders (everything inside, and any parent that would remove them, is
 covered), globs (`~/dev/**/fixtures`), `bucket:<id>`, `rule:<id>` (globs allowed) or
@@ -128,6 +128,9 @@ poo config add|rm KEY V...  list settings: safety.keep, safety.check_first, safe
 poo setup --agent           setup brief for configuring poo for this user
 poo schedule add nightly    routine cleanups (presets: nightly, quick, guard, weekly)
 poo schedule ls | run <id> --dry-run | rm <id>
+poo schedule show guard     what a schedule does in plain words, every setting and its value
+poo schedule set guard clean_in_use_when_free_below=never    change settings and keep the rest (`default` unsets)
+poo schedule preview guard --if-free 4G [key=value]   what it would clean on a fuller disk
 poo rules ls --hits         rules that matched on this machine
 poo rules disable --tag <t> turn a whole pack off (also --group, --bucket, --stack)
 ```
@@ -162,6 +165,13 @@ the disk runs low. Scheduled runs rescan first and only clean items without risk
 Before adding or enabling one, show `poo schedule presets` for it and `poo plan <plan>`
 (what it would clean today), and ask. Tune with `--bucket`, `--exclude-bucket`, `--tag`,
 `--exclude-tag`, `--max`, `--when-free-below`, `--target-free`.
+
+Fit the low-disk guard to the user instead of leaving the defaults: how big their builds are
+(a build must fit in `clean_in_use_until_free`), how much a rebuild costs them, and `poo history
+--rebuilt`. If it keeps cleaning things they still use, lower `clean_in_use_when_free_below` or set it to
+`never`; if the disk fills between checks, raise `when_free_below`. Use `schedule set`, which
+keeps their other settings; `schedule add` replaces the schedule. Show them
+`poo schedule preview guard --if-free 4G` with the new values before asking.
 
 ## Typical flows
 

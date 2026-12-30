@@ -601,7 +601,8 @@ pub fn setup_brief(cfg: &Config, cat: &Catalog, r: &Report) -> String {
     push(&mut s, format!("- Schedules and the low-disk guard clean up to `{}`; agents without asking up to `{}`.", cfg.safety.auto_tier().as_str(), cfg.agents.auto_clean_max_tier.as_str()));
     let list = |l: &[String]| if l.is_empty() { "none".to_string() } else { l.join(", ") };
     push(&mut s, format!("- safety.keep: {}. safety.check_first: {}. safety.disposable: {}.", list(&cfg.safety.keep), list(&cfg.safety.check_first), list(&cfg.safety.disposable)));
-    let sched: Vec<String> = cfg.schedule.iter().filter(|x| x.enabled).map(|x| format!("{} ({} every {})", x.id, x.plan, x.every)).collect();
+    let total = crate::fsutil::disk_info(&crate::util::home()).total;
+    let sched: Vec<String> = cfg.schedule.iter().filter(|x| x.enabled).map(|x| format!("{} ({})", x.id, crate::schedule::describe(x, cfg.safety.auto_tier(), total).trim_end_matches('.'))).collect();
     push(&mut s, format!("- Schedules: {}. Mods of the user's own: {}.", if sched.is_empty() { "none".into() } else { sched.join(", ") }, {
         let own: Vec<&str> = cat.mods.iter().filter(|m| !m.builtin).map(|m| m.id.as_str()).collect();
         if own.is_empty() { "none".to_string() } else { own.join(", ") }
@@ -638,7 +639,8 @@ pub fn setup_brief(cfg: &Config, cat: &Catalog, r: &Report) -> String {
         "Precious folders: anything poo must never touch (generated data they cannot recreate, fixtures, large datasets, a model they fine-tuned)? `poo config add safety.keep <folder|glob|bucket:id|rule:id>`, or mark the whole project `protected`.",
         "Ask first: things that are reproducible but slow or annoying to get back (a big Docker image, a toolchain, a dataset download)? `poo config add safety.check_first ...`: only cleaned when the user picks them.",
         "Disposable: things they never mind losing (scratch folders, experiments, a monorepo's node_modules that installs in seconds)? `poo config add safety.disposable ...`: unused as soon as nothing is using them.",
-        "How far routine cleanups go: `safety.auto_max_tier` (junk, cold, idle or warm; default idle, what nothing is using). The low-disk guard goes past it only when the disk is still below its trigger afterwards. Lower it if schedules cleaned things the user still wanted; raise it to warm only if they want routine cleanups to take in-use caches too.",
+        "How far routine cleanups go: `safety.auto_max_tier` (junk, cold, idle or warm; default idle, what nothing is using). The low-disk guard goes past it only on an almost full disk, as its own settings say (next question). Lower it if schedules cleaned things the user still wanted; raise it to warm only if they want routine cleanups to take in-use caches too.",
+        "Low-disk guard, if they want one: how much room do their biggest builds need, and would they rather lose a build they still use or run out of space? `when_free_below` and `target_free` say when and how far it cleans what nothing uses; `clean_in_use_when_free_below` (default 5G, `never` to not) and `clean_in_use_until_free` (default 10G) when and how far it goes on to things in use; `notify_min_freed` how small a clean it tells them about. Show `poo schedule preview guard --if-free 4G` with your values.",
         "Worktree habits: do agents create worktrees per task? How soon after merging are those disposable? Tune `scan.worktree_idle_hours` (default 4, builds of agent worktrees nobody has open go idle) and `scan.landed_idle_hours` (default 1, after a merge). Squash and rebase merges count; `scan.pr_lookup` also asks GitHub through `gh`.",
         "Pace: one knob for all windows: `scan.pace = relaxed` (keep builds twice as long) or `eager` (half as long).",
         "Rebuild tolerance: how painful is a cold rebuild for their main stacks (Xcode, Rust, Node)? Raise warm_days for expensive stacks, lower it for cheap ones.",
@@ -676,6 +678,8 @@ pub fn setup_brief(cfg: &Config, cat: &Catalog, r: &Report) -> String {
         "poo config set scan.pace eager     poo config set scan.worktree_idle_hours 8",
         "poo rules disable --tag games     poo rules enable --tag <pack>",
         "poo schedule add nightly          poo schedule add guard --when-free-below 15% --target-free 25%",
+        "poo schedule show guard           poo schedule set guard clean_in_use_when_free_below=never notify_min_freed=1G     (keeps the rest)",
+        "poo rules set junk.installers tier=by-use warm_days=14     (undo a built-in rule's fixed tier: go by use)",
         "poo mods new myteam     (then edit ~/.config/poo/mods/myteam/rules.toml; poo mods validate)",
         "poo scan                (rescan to see the effect)",
         "poo setup --done --by <agent name> --notes \"what you configured and why\"",

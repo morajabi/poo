@@ -154,8 +154,11 @@ checking. Only names are read, never contents. Example `.env` files and download
 inside the folder (node_modules, SwiftPM checkouts, Pods) are skipped: reinstalling brings
 those back.
 
-Schedules and the low-disk guard stop at `idle` by default. Nothing automatic ever touches
-`review` or `protected`. Change what counts as safe in Settings or with `poo config`.
+Schedules and the low-disk guard stop at `idle` by default. There is one exception: with less
+than 5 GB free even after that, the guard also cleans `warm` items, least regret first, and only
+until 10 GB are free. Both numbers are yours to change, and `never` turns it off (see
+[Routine cleanups](#routine-cleanups)). Nothing automatic ever touches `review` or `protected`.
+Change what counts as safe in Settings or with `poo config`.
 
 ## Safety
 
@@ -193,6 +196,15 @@ Schedules and the low-disk guard stop at `idle` by default. Nothing automatic ev
 poo schedule add nightly    # every night: clean what nothing is using
 poo schedule add guard      # below 5 GB free, clean until 20 GB are free
 poo hooks install all       # agents clean a worktree once its work landed
+```
+
+Every number is a setting. Change them in the app (Settings > Automation), ask your agent, or:
+
+```sh
+poo schedule show guard                                    # what it does in plain words, and every setting
+poo schedule preview guard --if-free 4G                    # what it would clean on a fuller disk
+poo schedule set guard clean_in_use_when_free_below=never  # leave things in use alone, whatever happens
+poo schedule set guard when_free_below=20G target_free=60G
 ```
 
 ## CLI

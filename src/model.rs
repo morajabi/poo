@@ -5,6 +5,43 @@ use std::collections::BTreeMap;
 
 pub const SCHEMA: u32 = 2;
 
+/// What a rule or an override says about its tier: a fixed one, or `by-use` to go by when it was
+/// last used, like the rules that set none. `by-use` lets a person undo a built-in rule's fixed
+/// tier. (Not `auto`: elsewhere that says what poo may clean on its own.)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuleTier {
+    ByUse,
+    Fixed(Tier),
+}
+
+impl RuleTier {
+    pub fn fixed(self) -> Option<Tier> {
+        match self {
+            RuleTier::ByUse => None,
+            RuleTier::Fixed(t) => Some(t),
+        }
+    }
+}
+
+impl Serialize for RuleTier {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.fixed().map_or("by-use", |t| t.as_str()))
+    }
+}
+
+impl<'de> Deserialize<'de> for RuleTier {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        if s == "by-use" {
+            return Ok(RuleTier::ByUse);
+        }
+        Tier::parse(&s).map(RuleTier::Fixed).ok_or_else(|| {
+            let all: Vec<&str> = Tier::all().iter().map(|t| t.as_str()).collect();
+            serde::de::Error::custom(format!("unknown tier `{}`; use by-use, {}", s, all.join(", ")))
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Tier {
@@ -248,7 +285,7 @@ pub struct RuleSpec {
     pub params: Option<toml::Table>,
     // classification and action
     pub cost: Option<Cost>,
-    pub tier: Option<Tier>,
+    pub tier: Option<RuleTier>,
     pub rebuild: Option<String>,
     pub warm_days: Option<u32>,
     /// Untouched this many days with nobody working there counts as idle.

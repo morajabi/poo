@@ -367,10 +367,10 @@ paths = [
   "~/Desktop/*.{dmg,DMG,pkg,PKG,mpkg,iso,ISO,xip,ipsw}",
 ]
 cost = "redownload"
-warm_days = 14
+tier = "review"
 tags = ["installers", "downloads"]
 stacks = ["macos"]
-description = "Disk images, installer packages and firmware files at the top of Downloads and Desktop; once installed, they are dead weight."
+description = "Disk images, installer packages and firmware files at the top of Downloads and Desktop. You saved these yourself, so nothing automatic removes them; once installed, they are dead weight."
 
 [[rule]]
 id = "junk.macos-installers"

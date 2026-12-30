@@ -38,7 +38,7 @@ struct CleaningSettings: View {
             } header: {
                 Text("On its own")
             } footer: {
-                Text("If the disk is still nearly full after cleaning what nothing uses, the low-disk guard also cleans items in use, least regret first. Active, check-first and kept items are only cleaned when you pick them.")
+                Text("The low-disk guard can also clean items in use when the disk is almost full; choose when, or never, in Automation. Active, check-first and kept items are only cleaned when you pick them.")
                     .textStyle(.caption).foregroundStyle(.secondary)
             }
 

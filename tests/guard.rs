@@ -1,5 +1,5 @@
 //! The low-disk guard and `safety.auto_max_tier`: what nothing is using goes first, items in
-//! use stay, unless the disk is still below the guard's trigger after that. Dry runs only,
+//! use stay (`guard_in_use.rs` covers a disk about to fill). Dry runs only,
 //! in a throwaway HOME with POO_READ_ONLY and POO_CLEAN_ONLY_UNDER set: nothing real is
 //! cleaned. One test: env vars are process-wide.
 #![cfg(unix)]
@@ -19,7 +19,7 @@ fn cache(dir: &Path, days: u32) {
 }
 
 #[test]
-fn guard_stops_at_the_cap_unless_the_disk_is_still_low() {
+fn guard_stops_at_the_cap() {
     let base = std::env::temp_dir().join(format!("poo-guard-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).unwrap();
@@ -86,10 +86,12 @@ cost = "rebuild"
     let rec = run(&guard(None));
     assert_eq!(rec.cleaned, 1, "{:?}", rec);
 
-    // Still below the trigger after that pass (100% of the disk is never free): the guard goes
-    // on to items in use, least regret first, rather than letting the disk fill.
+    // Still below the trigger after that pass (100% of the disk is never free), but nowhere
+    // near full: what is in use stays, and the run says why the disk is still low.
     let rec = run(&guard(Some("100%")));
-    assert_eq!(rec.cleaned, 2, "{:?}", rec);
+    assert_eq!(rec.cleaned, 1, "{:?}", rec);
+    assert!(rec.message.contains("still below 100%"), "{:?}", rec);
+    assert!(!rec.message.contains("items in use"), "{:?}", rec);
 
     // Both the approval and the run honor the trigger, target and maximum.
     assert_eq!(run(&guard(Some("0%"))).status, "not-needed");
@@ -97,17 +99,17 @@ cost = "rebuild"
     for (max, expected) in [("1M", 0), ("3M", 1)] {
         let rec = run(&Schedule { max_bytes: Some(max.into()), ..guard(Some("100%")) });
         assert_eq!(rec.cleaned, expected, "{rec:?}");
-        assert!(!rec.message.contains("also cleaned items in use"), "{rec:?}");
+        assert!(!rec.message.contains("items in use"), "{rec:?}");
     }
 
-    // Junk only: nothing here is junk, and the emergency pass is still there when needed.
+    // Junk only: nothing here is junk.
     config("[safety]\nauto_max_tier = \"junk\"\n");
     assert_eq!(run(&guard(None)).cleaned, 0);
-    assert_eq!(run(&guard(Some("100%"))).cleaned, 2);
+    assert_eq!(run(&guard(Some("100%"))).cleaned, 0);
 
-    // Your own lists hold even in an emergency.
-    config("[safety]\ncheck_first = [\"~/tools/usedcache\"]\n");
-    assert_eq!(run(&guard(Some("100%"))).cleaned, 1);
+    // Cleaning items in use early is still there for whoever asks for it.
+    config("[safety]\nauto_max_tier = \"warm\"\n");
+    assert_eq!(run(&guard(Some("100%"))).cleaned, 2);
 
     let _ = std::fs::remove_dir_all(&base);
 }

@@ -2,8 +2,8 @@ import Foundation
 import UserNotifications
 
 /// Watches free space while the app runs. When the "guard" schedule is on and free space
-/// drops below its threshold, it asks the CLI to run that schedule (at most every 15 minutes)
-/// and posts a friendly notification about what it freed.
+/// drops below its threshold, it asks the CLI to run that schedule (as often as its `every` and
+/// `wait_if_nothing_to_clean` allow, counted with the scheduler's runs) and posts a friendly notification about what it freed.
 @MainActor
 final class LowDiskGuard {
     private unowned let store: Store
@@ -65,11 +65,23 @@ final class LowDiskGuard {
         store.lowDisk = free < threshold
         guard free < threshold, !store.busy, !store.scanning else { return }
         if let lastRun, Date().timeIntervalSince(lastRun) < Self.minInterval { return }
-        lastRun = Date()
+        // The scheduler may have run it a moment ago. What it deleted can still be erasing in
+        // the background, so free space does not show it yet.
+        await store.loadSchedules()
+        let entry = store.schedules.first { $0.id == "guard" }
+        let before = entry?.last_run
+        let next = entry?.not_before.map { TimeInterval($0) } ?? before.map { TimeInterval($0.at) + Self.minInterval }
+        if let next, next > Date().timeIntervalSince1970 { return }
         store.autoCleaning = true
-        defer { store.autoCleaning = false }
+        // The schedule keeps the time of a real run; one that was busy or failed waits here.
+        var ran = false
+        defer { store.autoCleaning = false; lastRun = ran ? nil : Date() }
+        // This run's own numbers: the schedule's last run is an older one when this one was
+        // busy or not needed.
+        let run: ScheduleRun
         do {
-            _ = try await PooCLI.run(["schedule", "run", "guard"])
+            run = try await PooCLI.json(ScheduleRun.self, ["schedule", "run", "guard"])
+            ran = run.status == "ran"
         } catch {
             store.error = String(localized: "The low-disk guard couldn't clean: \(error.localizedDescription)")
             return
@@ -78,23 +90,31 @@ final class LowDiskGuard {
         await store.reloadCachedReport()
         await store.loadHistory()
         await store.scan()
-        let run = store.schedules.first { $0.id == "guard" }?.last_run
-        let freedBytes = run?.freed_bytes ?? 0
         let after = await Self.freeSpace()?.free ?? free
         store.lowDisk = after < threshold
-        if freedBytes > 0, store.notifyCleans, g.schedule.notify != false {
-            Self.notify(title: String(localized: "Freed \(Fmt.bytes(freedBytes))"), body: Self.freedBody(free: after, message: run?.message))
+        let least = GuardSettings.value(.notify_min_freed, entry)
+        if store.notifyCleans, g.schedule.notify != false, let n = Self.notice(run, before: before, free: after, from: Self.parseThreshold(least, total: total)) {
+            Self.notify(title: n.title, body: n.body)
         }
     }
 
-    /// "Y free now.", and when the guard had to go past what nothing uses, says so.
-    nonisolated static func freedBody(free: UInt64, message: String?) -> String {
-        var body = String(localized: "\(Fmt.bytes(free)) free now.")
+    /// The notification after a run, if it is worth one: it freed `notify_min_freed` or more, had to go
+    /// past what nothing uses, or for the first time could not get back above the threshold.
+    /// The scheduler decides the same way (`schedule::notice`).
+    nonisolated static func notice(_ run: ScheduleRun, before: ScheduleRun?, free: UInt64, from: UInt64? = nil) -> (title: String, body: String)? {
         // The CLI notes in the run's message when it also cleaned items in use.
-        if let m = message, m.contains("items in use") {
-            body += " " + String(localized: "Space was still low, so it also cleaned builds you use. They come back when you rebuild.")
+        let tookInUse = run.message?.contains("items in use") == true
+        let freed = run.freed_bytes >= (tookInUse ? 1 : max(1, from ?? 100_000_000))
+        let saidLow = before.map { $0.still_low == true && run.at - $0.at < 86_400 } ?? false
+        let newlyLow = run.still_low == true && !saidLow
+        guard run.status == "ran", freed || newlyLow else { return nil }
+        var body = String(localized: "\(Fmt.bytes(free)) free now.")
+        if tookInUse {
+            body += " " + String(localized: "Space was still very low, so it also cleaned builds and caches you use. They come back with the next build or download.")
+        } else if newlyLow {
+            body += " " + String(localized: "The rest is in use or needs your OK, so Poo leaves it.")
         }
-        return body
+        return (freed ? String(localized: "Freed \(Fmt.bytes(run.freed_bytes))") : String(localized: "Space is still low"), body)
     }
 
     /// `[menubar] notify`: one calm note per crossing below the threshold, no alarms.

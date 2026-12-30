@@ -56,7 +56,7 @@ enum Tier: String, Codable, CaseIterable, Identifiable {
         case .junk: return String(localized: "Leftovers nothing needs. Nothing to rebuild.")
         case .cold: return String(localized: "Unused for days, orphaned, or its work already landed. Safe to clean.")
         case .idle: return String(localized: "Nothing is using it right now. Costs a rebuild if you come back.")
-        case .warm: return String(localized: "You are working with this. Poo leaves it alone unless you include items in use.")
+        case .warm: return String(localized: "You are working with this. Poo leaves it alone unless you include items in use or the disk is about to fill.")
         case .hot: return String(localized: "A build or app is using this right now. Poo leaves it alone.")
         case .review: return String(localized: "Poo isn't sure about this one. Take a look before cleaning.")
         case .protected: return String(localized: "Kept on purpose. Poo never cleans it on its own.")
@@ -580,6 +580,10 @@ struct ScheduleSpec: Codable, Hashable {
     var at: String?
     var when_free_below: String?
     var target_free: String?
+    var clean_in_use_when_free_below: String?
+    var clean_in_use_until_free: String?
+    var wait_if_nothing_to_clean: String?
+    var notify_min_freed: String?
     var max_bytes: String?
     var enabled: Bool
     var notify: Bool?
@@ -592,12 +596,18 @@ struct ScheduleRun: Codable, Hashable {
     var cleaned: Int
     var skipped: Int
     var message: String?
+    /// The guard cleaned all it may and free space is still below its threshold.
+    var still_low: Bool?
 }
 
 struct ScheduleEntry: Codable, Identifiable, Hashable {
     var schedule: ScheduleSpec
     var last_run: ScheduleRun?
     var next_run: Int64?
+    /// The earliest a guard may run again, by its own `every` and `wait_if_nothing_to_clean`.
+    var not_before: Int64?
+    /// What a guard goes by for each setting, set or not.
+    var effective: [String: String]?
     var id: String { schedule.id }
 }
 

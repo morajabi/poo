@@ -706,7 +706,7 @@ pub fn worktrees(v: &serde_json::Value) {
 }
 
 /// `poo schedule ls`.
-pub fn schedules(list: &[crate::config::Schedule], state: &crate::schedule::ScheduleState, agent: &str) {
+pub fn schedules(list: &[crate::config::Schedule], state: &crate::schedule::ScheduleState, agent: &str, does: impl Fn(&crate::config::Schedule) -> String) {
     let st = Style::new();
     println!("{}", st.dim(&format!("{}  {}  {}  {}  {}", pad("id", 10), pad("", 3), pad("plan", 10), pad("when", 30), "last run")));
     for s in list {
@@ -732,8 +732,65 @@ pub fn schedules(list: &[crate::config::Schedule], state: &crate::schedule::Sche
             pad(&when, 30),
             st.dim(last.trim_end())
         );
+        // A guard has more to it than fits a row.
+        if s.enabled && s.when_free_below.is_some() {
+            for l in wrap(&does(s), width().saturating_sub(12).clamp(40, 96), 0) {
+                println!("            {}", st.dim(&l));
+            }
+        }
     }
-    println!("\n{}", st.dim(&format!("scheduler {}", agent)));
+    println!("\n{}", st.dim(&format!("scheduler {}. Every setting: `poo schedule show <id>`; change one: `poo schedule set <id> key=value`", agent)));
+}
+
+/// `poo schedule show`: what it does, then every setting, its value and what it means.
+pub fn schedule(s: &crate::config::Schedule, does: &str, effective: &std::collections::BTreeMap<&'static str, String>) {
+    let st = Style::new();
+    let w = width().clamp(60, 110);
+    println!("{}{}", st.bold(&s.id), if s.enabled { "" } else { " (off)" });
+    for l in wrap(does, w - 2, 0) {
+        println!("  {}", l);
+    }
+    println!();
+    let set = serde_json::to_value(s).unwrap_or_default();
+    for (k, about) in crate::schedule::KEYS {
+        let own = set.get(*k).map(|v| match v {
+            serde_json::Value::String(x) => x.clone(),
+            serde_json::Value::Array(l) => l.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(","),
+            x => x.to_string(),
+        });
+        let value = own.unwrap_or_else(|| effective.get(k).map_or_else(|| "-".into(), |v| format!("{} (default)", v)));
+        let mut lines = wrap(about, w.saturating_sub(48).max(30), 0).into_iter();
+        println!("  {}  {}  {}", pad(k, 28), st.bold(&pad(&value, 14)), st.dim(&lines.next().unwrap_or_default()));
+        for l in lines {
+            println!("  {}  {}", pad("", 44), st.dim(&l));
+        }
+    }
+    println!("\n{}", st.dim(&format!("Change: poo schedule set {} key=value   Try first: poo schedule preview {} key=value --if-free 4G", s.id, s.id)));
+}
+
+/// `poo schedule preview`.
+pub fn schedule_preview(v: &serde_json::Value) {
+    let st = Style::new();
+    let n = |k: &str| v[k].as_u64().unwrap_or(0);
+    for l in wrap(v["does"].as_str().unwrap_or(""), width().clamp(60, 110), 0) {
+        println!("{}", st.dim(&l));
+    }
+    println!();
+    if let Some(r) = v["reason"].as_str() {
+        println!("Nothing to clean: {}. See a fuller disk with --if-free 4G.", r);
+        return;
+    }
+    for i in v["items"].as_array().into_iter().flatten() {
+        let size = i["total_bytes"].as_u64().or(i["bytes"].as_u64()).unwrap_or(0);
+        let tier = i["tier"].as_str().and_then(crate::model::Tier::parse).map_or("", |t| t.label());
+        println!("  {:>9}  {}  {}", bytes(size), pad(tier, 8), tilde(std::path::Path::new(i["path"].as_str().unwrap_or(""))));
+    }
+    let more = n("count").saturating_sub(v["items"].as_array().map_or(0, |a| a.len()) as u64);
+    if more > 0 {
+        println!("  {}", st.dim(&format!("and {} more", more)));
+    }
+    let used = if n("in_use_count") > 0 { format!(", {} of it in use", bytes(n("in_use_bytes"))) } else { String::new() };
+    println!("\nWith {} free it would clean {} in {}{}. Nothing was removed.", bytes(n("free")), bytes(n("bytes")), crate::util::plural(n("count"), "item"), used);
 }
 
 /// `poo backups ls`.
