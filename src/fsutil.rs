@@ -1,7 +1,7 @@
 use crate::model::{Child, DiskInfo};
 use crate::util::system_time_secs;
 use rayon::prelude::*;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 #[cfg(windows)]
@@ -50,6 +50,7 @@ fn guarded_parents() -> &'static Vec<PathBuf> {
 
 static BLOCKED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 static HELD_BACK: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+static DENIED: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
 
 /// Whether a first read inside `point` (a child of a guarded parent) can show a macOS
 /// privacy prompt: Files & Folders, other apps' data, Contacts, Calendars, iCloud Drive,
@@ -128,6 +129,11 @@ pub fn blocked_folders() -> Vec<PathBuf> {
     v.sort();
     v.dedup();
     v
+}
+
+/// Folders this process was not allowed to list (another user's home, system databases).
+pub fn denied_folders() -> Vec<PathBuf> {
+    DENIED.lock().unwrap().iter().cloned().collect()
 }
 
 /// The folder whose answer decides whether reading `path` might block, if any: the child
@@ -275,7 +281,15 @@ pub fn read_entries_lite(dir: &Path) -> Vec<Entry> {
 
 /// Portable reader: `read_dir` plus an `lstat` per entry. Fallback for `read_entries`.
 pub fn read_entries_std(dir: &Path) -> Vec<Entry> {
-    let Ok(rd) = std::fs::read_dir(dir) else { return vec![] };
+    let rd = match std::fs::read_dir(dir) {
+        Ok(rd) => rd,
+        Err(e) => {
+            if e.kind() == std::io::ErrorKind::PermissionDenied {
+                DENIED.lock().unwrap().insert(dir.to_path_buf());
+            }
+            return vec![];
+        }
+    };
     let mut out = Vec::new();
     for e in rd.flatten() {
         let Ok(md) = e.metadata() else { continue };
@@ -610,6 +624,25 @@ pub fn disk_info(path: &Path) -> DiskInfo {
     let total = s.f_blocks as u64 * bsize;
     let free = s.f_bavail as u64 * bsize;
     DiskInfo { total, free, used: total.saturating_sub(free) }
+}
+
+/// The device a path's volume is mounted from, without `/dev/` (`disk3s5`).
+#[cfg(target_os = "macos")]
+pub fn device_of(path: &Path) -> Option<String> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut s: libc::statfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statfs(c.as_ptr(), &mut s) } != 0 {
+        return None;
+    }
+    // SAFETY: statfs fills f_mntfromname with a NUL-terminated string.
+    let from = unsafe { std::ffi::CStr::from_ptr(s.f_mntfromname.as_ptr()) }.to_str().ok()?;
+    from.strip_prefix("/dev/").map(String::from)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn device_of(_: &Path) -> Option<String> {
+    None
 }
 
 pub fn mtime(path: &Path) -> Option<i64> {

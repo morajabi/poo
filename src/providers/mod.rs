@@ -611,6 +611,9 @@ pub fn simulator_runtimes(rule: &Rule, devices: Option<&Value>) -> Vec<Raw> {
             ..Default::default()
         };
         raw.meta.insert("runtime".into(), Value::String(rid.to_string()));
+        if let Some(p) = r.get("path").and_then(|v| v.as_str()) {
+            raw.meta.insert("image".into(), Value::String(p.to_string()));
+        }
         if !deletable {
             raw.tier = Some(Tier::Protected);
             raw.reasons.push("macOS reports this runtime as not deletable".into());

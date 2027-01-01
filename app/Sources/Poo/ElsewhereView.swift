@@ -12,6 +12,7 @@ struct ElsewhereView: View {
         let snaps = r?.snapshots.flatMap { $0.count > 0 ? $0 : nil }
         let purgeable = store.purgeable >= 1_000_000_000 ? store.purgeable : 0
         let access = r?.warnings.filter { $0.contains("Full Disk Access") } ?? []
+        let other = r.map { DiskBreakdown(report: $0).other } ?? 0
         List {
             if purgeable > 0 || snaps != nil {
                 Section("macOS") {
@@ -27,6 +28,8 @@ struct ElsewhereView: View {
                     }
                 }
             }
+            // Near the top: "Other files" in the disk bar leads here.
+            if other > 0 { UntrackedSection(bytes: other) }
             if !items.isEmpty {
                 Section("Apps and tools") {
                     ForEach(items) { i in
@@ -69,7 +72,7 @@ struct ElsewhereView: View {
         }
         .listStyle(.inset)
         .overlay {
-            if r != nil, items.isEmpty, snaps == nil, purgeable == 0, access.isEmpty {
+            if r != nil, items.isEmpty, snaps == nil, purgeable == 0, other == 0, access.isEmpty {
                 ContentUnavailableView("Nothing elsewhere", systemImage: "checkmark.circle",
                                        description: Text("Everything Poo found is in your dev folders and caches."))
             }
@@ -102,6 +105,7 @@ struct ElsewhereRow: View {
     var settings: String? = nil
     var path: String? = nil
     var tip: String? = nil
+    var tipLabel = String(localized: "Tip")
     @State private var showingTip = false
 
     var body: some View {
@@ -114,7 +118,7 @@ struct ElsewhereRow: View {
             Spacer(minLength: 8)
             if let bytes { Text(Fmt.bytes(bytes)).monospacedDigit().foregroundStyle(.secondary) }
             if let tip, !tip.isEmpty {
-                Button("Tip") { showingTip = true }
+                Button(tipLabel) { showingTip = true }
                     .scaledControlSize(.small)
                     .popover(isPresented: $showingTip) {
                         Text(tip).textSelection(.enabled).frame(width: 300, alignment: .leading)

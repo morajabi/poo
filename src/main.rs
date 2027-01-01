@@ -235,6 +235,11 @@ enum Cmd {
         /// Id prefix for drafts (default: the --write mod id, or `local`).
         #[arg(long)]
         prefix: Option<String>,
+        /// Show the biggest folders in the space poo doesn't track, anywhere on this disk, and
+        /// what it could not read. Only looks: nothing in the list becomes cleanable. The
+        /// default --min is 1G here.
+        #[arg(long, conflicts_with_all = ["write", "prefix"])]
+        untracked: bool,
     },
     /// Read or change config.toml.
     Config {
@@ -1794,7 +1799,8 @@ fn real_main(cli: Cli) -> R {
                 contrib_cmd::submit(&ctx, &out, &ids, yes, dry_run, !no_evidence, tools, note, no_gh)?
             }
         },
-        Cmd::Suggest { min, write, prefix } => contrib_cmd::suggest(&ctx, &out, min, write, prefix)?,
+        Cmd::Suggest { min, untracked: true, .. } => contrib_cmd::untracked(&out, min)?,
+        Cmd::Suggest { min, write, prefix, .. } => contrib_cmd::suggest(&ctx, &out, min, write, prefix)?,
         Cmd::Catalog => {
             let v = ops::catalog_json(&ctx.cat);
             if out.json {

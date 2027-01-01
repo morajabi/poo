@@ -30,6 +30,7 @@ pub mod scan;
 pub mod schedule;
 pub mod telemetry;
 pub mod tui;
+pub mod untracked;
 pub mod update;
 pub mod util;
 pub mod watch;

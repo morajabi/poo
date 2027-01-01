@@ -158,12 +158,33 @@ pub fn submit(
     }
 }
 
+fn min_size(min: Option<String>, default: u64) -> Result<u64, CliError> {
+    min.map_or(Ok(default), |m| poo::util::parse_size(&m).map_err(|e| CliError::new("usage", 2, e).hint(poo::util::SIZE_HINT)))
+}
+
+fn last_report() -> Result<poo::model::Report, CliError> {
+    poo::scan::load_report().ok_or_else(|| CliError::new("no_report", 3, "no scan yet: run `poo scan` first"))
+}
+
+/// `poo suggest --untracked`: what the space outside poo's rules is made of.
+pub fn untracked(out: &Out, min: Option<String>) -> Result<(), CliError> {
+    let min = min_size(min, 1_000_000_000)?;
+    let report = last_report()?;
+    if !out.json && is_tty(2) {
+        eprintln!("Reading every folder poo doesn't track. This can take a few minutes.");
+    }
+    let u = poo::untracked::find(&report, min);
+    if out.json {
+        emit(out, &json!({"untracked": u}));
+    } else {
+        print!("{}", poo::untracked::text(&u, 25, poo::render::width(), &poo::render::Style::new()));
+    }
+    Ok(())
+}
+
 pub fn suggest(ctx: &Ctx, out: &Out, min: Option<String>, write: Option<String>, prefix: Option<String>) -> Result<(), CliError> {
-    let min = match min {
-        Some(m) => poo::util::parse_size(&m).map_err(|e| CliError::new("usage", 2, e).hint(poo::util::SIZE_HINT))?,
-        None => 200_000_000,
-    };
-    let report = poo::scan::load_report().ok_or_else(|| CliError::new("no_report", 3, "no scan yet: run `poo scan` first"))?;
+    let min = min_size(min, 200_000_000)?;
+    let report = last_report()?;
     let prefix = prefix.or_else(|| write.clone()).unwrap_or_else(|| "local".into());
     let cands = contrib::suggest(&ctx.cat, &report, min, &prefix);
     let written = match &write {
@@ -175,7 +196,8 @@ pub fn suggest(ctx: &Ctx, out: &Out, min: Option<String>, write: Option<String>,
         return Ok(());
     }
     if cands.is_empty() {
-        println!("Every folder over {} is explained by a rule.", bytes(min));
+        println!("No cache, app data, dot folder or git-ignored folder over {} needs a new rule.", bytes(min));
+        print_untracked_hint(&report);
         return Ok(());
     }
     let st = poo::render::Style::new();
@@ -201,5 +223,19 @@ pub fn suggest(ctx: &Ctx, out: &Out, min: Option<String>, write: Option<String>,
             }
         }
     }
+    print_untracked_hint(&report);
     Ok(())
+}
+
+/// Drafts cover the folders a rule could clean. Say how much of the disk is outside that, so
+/// a short list never reads as "everything is explained".
+fn print_untracked_hint(report: &poo::model::Report) {
+    let untracked = report.disk.used.saturating_sub(report.total_bytes);
+    if untracked > 0 {
+        println!();
+        let text = format!("poo doesn't track {} of what this disk holds. `poo suggest --untracked` shows the biggest folders in it.", bytes(untracked));
+        for l in poo::render::wrap(&text, poo::render::width(), 0) {
+            println!("{}", l);
+        }
+    }
 }
