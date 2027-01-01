@@ -19,6 +19,8 @@ struct DiskBreakdown {
     var used: UInt64
     var free: UInt64
     var tracked: UInt64
+    /// Used space Poo doesn't track.
+    var other: UInt64
     var segments: [Segment]
     /// Poo tracks more than the volume reports as used (data on other volumes).
     var trackedExceedsUsed: Bool
@@ -35,6 +37,7 @@ struct DiskBreakdown {
         self.used = used
         self.free = r.disk.free
         self.tracked = tracked
+        self.other = other
         self.trackedExceedsUsed = tracked > used
 
         // Bar widths: Poo's parts, then other, then whatever is left is free.
@@ -95,6 +98,8 @@ struct DiskBreakdownBar: View {
     var height: CGFloat = 11
     /// Shown as a link in the "Not in use" hover card.
     var onReview: (() -> Void)? = nil
+    /// Shown as a link in the "Other files" hover card.
+    var onFindOther: (() -> Void)? = nil
 
     @State private var hovered: DiskBreakdown.Segment.Kind?
     @State private var cardHovered = false
@@ -157,7 +162,7 @@ struct DiskBreakdownBar: View {
                     // Hover is tracked on the card's own frame, then the card is moved with padding:
                     // `.offset` would leave its hover area on top of the bar and freeze the card.
                     SegmentCard(segment: sp.segment, total: breakdown.total, note: k == .other && breakdown.trackedExceedsUsed ? sp.segment.help : nil,
-                                onReview: k == .notInUse ? onReview : nil)
+                                onReview: k == .notInUse ? onReview : nil, onFindOther: k == .other ? onFindOther : nil)
                         .frame(width: cardWidth)
                         .onHover { inside in
                             cardHovered = inside
@@ -200,6 +205,7 @@ struct SegmentCard: View {
     var total: UInt64
     var note: String?
     var onReview: (() -> Void)?
+    var onFindOther: (() -> Void)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -215,6 +221,12 @@ struct SegmentCard: View {
                 .fixedSize(horizontal: false, vertical: true)
             if let onReview {
                 Button("Clean…", action: onReview)
+                    .buttonStyle(.link)
+                    .textStyle(.caption)
+                    .padding(.top, 2)
+            }
+            if let onFindOther {
+                Button("Find Biggest Folders", action: onFindOther)
                     .buttonStyle(.link)
                     .textStyle(.caption)
                     .padding(.top, 2)

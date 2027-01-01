@@ -87,7 +87,7 @@ struct OverviewView: View {
                         .help("Everything Poo found is in use or needs your call.")
                 }
             }
-            DiskBreakdownBar(breakdown: d, onReview: { nav.review(plan: "stale") })
+            DiskBreakdownBar(breakdown: d, onReview: { nav.review(plan: "stale") }, onFindOther: findOther)
             // One row when it fits, otherwise two; labels never wrap mid-word. Empty segments
             // are left out, like in the bar, except Free.
             let shown = d.segments.filter { $0.bytes > 0 || $0.kind == .free }
@@ -104,6 +104,11 @@ struct OverviewView: View {
         }
         .padding(12)
         .card()
+    }
+
+    private func findOther() {
+        nav.section = .elsewhere
+        Task { await store.findUntracked() }
     }
 
     private func legend(_ s: DiskBreakdown.Segment) -> some View {
@@ -130,6 +135,10 @@ struct OverviewView: View {
                 Button { nav.browse(statuses: filter) } label: { label }
                     .buttonStyle(.plain)
                     .help(s.help + " " + String(localized: "Click to browse."))
+            } else if s.kind == .other {
+                Button(action: findOther) { label }
+                    .buttonStyle(.plain)
+                    .help(s.help + " " + String(localized: "Click to find the biggest folders."))
             } else {
                 label.help(s.help)
             }

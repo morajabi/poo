@@ -250,6 +250,24 @@ final class Store {
         if p != purgeable { purgeable = p }
     }
 
+    /// What "Other files" is made of. Read only when the user asks: it goes through every
+    /// folder Poo doesn't track.
+    private(set) var untracked: Untracked?
+    private(set) var untrackedError: String?
+    private(set) var findingUntracked = false
+
+    func findUntracked() async {
+        guard !findingUntracked else { return }
+        findingUntracked = true
+        untrackedError = nil
+        defer { findingUntracked = false }
+        do {
+            untracked = try await PooCLI.json(Untracked.Answer.self, ["suggest", "--untracked"]).untracked
+        } catch {
+            untrackedError = error.localizedDescription
+        }
+    }
+
     /// Reads free space with `statfs` (a cheap syscall) and updates the numbers if they moved.
     func updateFreeSpace() {
         guard let f = FreeSpace.read() else { return }

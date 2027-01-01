@@ -136,7 +136,10 @@ struct MenuBarView: View {
                 .padding(.top, -4)
         case .disk:
             Divider()
-            DiskBreakdownBar(breakdown: DiskBreakdown(report: r), height: 6, onReview: { openReview() })
+            DiskBreakdownBar(breakdown: DiskBreakdown(report: r), height: 6, onReview: { openReview() }, onFindOther: {
+                open(.elsewhere)
+                Task { await store.findUntracked() }
+            })
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
                 .zIndex(2)
