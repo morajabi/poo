@@ -178,6 +178,12 @@ fn the_recheck_never_takes_a_partial_look_as_unused() {
     keeps.meta.insert("inner".into(), serde_json::json!([dir.join("a/b").to_string_lossy()]));
     assert!(admit_(&keeps, &opts(RiskLevel::Standard, Tier::Warm)).is_err(), "what it keeps was chosen at scan time");
     std::fs::remove_file(dir.join("a/b/c/now")).unwrap();
+    // Every file in it is older than that scan now, but the folder itself was put here after it
+    // (a package unpacked just now is all from 1985).
+    assert_eq!(newer_than(&dir, baseline, i64::MIN, &[], Duration::from_secs(20)), Found::Nothing);
+    let why = admit_(&temp, &opts(RiskLevel::Standard, Tier::Warm)).unwrap_err();
+    assert!(why.contains("changed") && why.contains("since the scan"), "{}", why);
+    temp.last_used = poo::fsutil::changed_at(&dir);
     assert!(admit_(&temp, &opts(RiskLevel::Standard, Tier::Warm)).is_ok(), "nothing changed since the scan");
 
     let _ = std::fs::remove_dir_all(&dir);

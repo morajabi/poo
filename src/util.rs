@@ -779,7 +779,10 @@ pub fn which(bin: &str) -> Option<PathBuf> {
     // Windows finds `git` as git.exe (or a .cmd shim, as npm installs them).
     let names: Vec<String> = if cfg!(windows) { ["", ".exe", ".cmd"].iter().map(|e| format!("{}{}", bin, e)).collect() } else { vec![bin.to_string()] };
     let path = std::env::var_os("PATH").unwrap_or_default();
-    std::env::split_paths(&path).chain(tool_dirs()).flat_map(|d| names.iter().map(move |n| d.join(n))).find(|p| p.is_file())
+    // Avoid probing every tool manager (including nvm's disk layout)
+    // when the command is already on PATH.
+    std::env::split_paths(&path).chain(std::iter::once_with(tool_dirs).flatten())
+        .flat_map(|d| names.iter().map(move |n| d.join(n))).find(|p| p.is_file())
 }
 
 /// PATH for a tool poo runs: the tool's own folder first (a `#!/usr/bin/env node` script

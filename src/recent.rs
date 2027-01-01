@@ -185,7 +185,17 @@ pub fn admit(item: &Item, rule: Option<&crate::catalog::Rule>, opts: &CleanOptio
     // What it keeps inside stays; a change there is not this item's. Junk that keeps things
     // is walked whole: what it keeps may have changed too.
     let skip = if junk { vec![] } else { inner };
-    let found = newer_than(Path::new(&item.path), baseline, stop_at, &skip, WALK_LIMIT);
+    let mut found = newer_than(Path::new(&item.path), baseline, stop_at, &skip, WALK_LIMIT);
+    // Listed for being untouched: put here since the scan counts too, whatever its files say.
+    if rule.is_some_and(|r| r.min_age_days > 0) {
+        if let Some(t) = crate::fsutil::changed_at(Path::new(&item.path)).filter(|t| *t > baseline) {
+            found = match found {
+                Found::Nothing => Found::Newer(t),
+                Found::Newer(n) => Found::Newer(n.max(t)),
+                unknown => unknown,
+            };
+        }
+    }
     let mode = opts.mode;
     match found {
         Found::Nothing => Ok(vec![]),

@@ -141,7 +141,7 @@ struct MenuBarView: View {
                 .padding(.vertical, 10)
                 .zIndex(2)
         case .areas:
-            let areas = config.order(store.areas)
+            let areas = config.order(store.quickAreas)
             if store.menuSession == nil {
                 AreaPicker(areas: areas, limit: max(config.max_areas, 1), disabled: store.busy,
                            onReview: { openReview(areas: $0) },
@@ -154,6 +154,23 @@ struct MenuBarView: View {
                                nav.browse(statuses: [.notInUse])
                                open(.browse)
                            })
+            }
+            if store.menuSession == nil, let held = needsReview {
+                Button {
+                    nav.review(items: held.items)
+                    open(nav.section ?? .overview)
+                } label: {
+                    Label("\(Fmt.bytes(held.bytes)) more after a review…", systemImage: "eye")
+                        .monospacedDigit()
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.borderless)
+                .textStyle(.caption)
+                .foregroundStyle(.secondary)
+                .disabled(store.busy)
+                .padding(.horizontal, 14)
+                .padding(.bottom, 10)
+                .help("Not in use, but worth a look first, such as whole worktrees. Opens a review.")
             }
             if store.menuSession == nil, store.spaceLevel != .ok, let extra = inUseExtra(r) {
                 Button {
@@ -221,10 +238,12 @@ struct MenuBarView: View {
     private func buckets(_ r: Report) -> some View {
         VStack(spacing: 1) {
             ForEach(r.visibleBuckets.sorted { $0.bytes > $1.bytes }) { b in
+                let quick = store.quickItems.reduce(UInt64(0)) { $0 + ($1.bucket == b.id ? $1.freeable : 0) }
                 MenuBucketRow(
                     bucket: b,
+                    cleans: quick,
                     onOpen: { open(.bucket(b.id)) },
-                    onClean: b.notInUseBytes > 0 && store.menuSession == nil && !store.busy ? { quickClean(bucket: b.id) } : nil
+                    onClean: quick > 0 && store.menuSession == nil && !store.busy ? { quickClean(bucket: b.id) } : nil
                 )
             }
         }
@@ -317,21 +336,29 @@ struct MenuBarView: View {
     private func bigDownloadsHint(_ r: Report) -> UInt64? {
         let big = store.bigDownloads.reduce(0) { $0 + $1.total_bytes }
         guard big >= 1_000_000_000 else { return nil }
-        let safe = store.areas.reduce(0) { $0 + $1.reclaim }
+        let safe = store.quickBytes
         // The low-space threshold from Settings (10% by default), even with the tint off.
         let low = store.lowDisk || store.spaceLevel != .ok
             || config.threshold(total: r.disk.total).map { r.disk.free < $0 } == true
         return low || safe < 1_000_000_000 ? big : nil
     }
 
+    /// Not in use, but not something one click should take: whole checkouts whose work has not
+    /// landed, mostly. The button's total leaves them out, so the panel says where they are.
+    private var needsReview: (items: [Item], bytes: UInt64)? {
+        let quick = Set(store.quickItems.map(\.id))
+        let items = store.notInUse.filter { !quick.contains($0.id) }
+        let bytes = items.reduce(0) { $0 + $1.freeable }
+        return bytes >= 100_000_000 ? (items, bytes) : nil
+    }
+
     /// The panel's Clean buttons clean on the spot: only what nothing is using, and only what
     /// needs no review (safe mode). Anything riskier goes through the window's review.
     private func quickClean(bucket: String? = nil, areas: Set<String>? = nil) {
         guard store.menuSession == nil, !store.busy else { return }
-        var items = store.notInUse
+        var items = store.quickItems
         if let bucket { items = items.filter { $0.bucket == bucket } }
         if let areas { items = items.filter { areas.contains(AreaSummary.key($0)) } }
-        items = CleanMode.safe.allowed(in: items)
         guard !items.isEmpty else { return openReview(bucket: bucket, areas: areas) }
         withAnimation(.smooth) { store.menuSession = store.startClean(items, mode: .safe) }
     }
@@ -358,8 +385,35 @@ struct MenuBarView: View {
     }
 }
 
+/// Under the panel's result: what stayed and why, one row per reason.
+private struct StayedList: View {
+    var stayed: [CleanResult.Stayed]
+    private static let limit = 4
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            ForEach(stayed.prefix(Self.limit)) { s in
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(s.names.joined(separator: ", ")).lineLimit(1).truncationMode(.middle)
+                    Text(s.reason).foregroundStyle(.secondary).lineLimit(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .help(s.names.joined(separator: "\n"))
+                .accessibilityElement(children: .combine)
+            }
+            if stayed.count > Self.limit {
+                Text("\(stayed.count - Self.limit) more").foregroundStyle(.secondary)
+            }
+        }
+        .textStyle(.caption)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
 struct MenuBucketRow: View {
     var bucket: BucketSummary
+    /// What the Clean button takes: below what's not in use when some of it needs a review.
+    var cleans: UInt64
     var onOpen: () -> Void
     var onClean: (() -> Void)?
     @State private var hovering = false
@@ -387,7 +441,7 @@ struct MenuBucketRow: View {
             }
             .buttonStyle(.plain)
             if let onClean {
-                Button("Clean \(Fmt.bytes(unused))", action: onClean)
+                Button("Clean \(Fmt.bytes(cleans))", action: onClean)
                     .scaledControlSize(.small)
                     .fixedSize()
                     .help("Clean what's not in use in \(bucket.displayName) now")
@@ -439,29 +493,39 @@ struct MenuCleaningView: View {
             case .finished:
                 let r = session.result
                 let backups = (r?.results ?? []).contains { !($0.notes ?? []).isEmpty }
-                HStack(spacing: 8) {
-                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).textStyle(.title2)
-                        .symbolEffect(.bounce, options: .nonRepeating, value: celebrate)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(session.dryRun ? "Would free \(Fmt.bytes(r?.freed_bytes ?? 0))" : "Freed \(Fmt.bytes(r?.freed_bytes ?? 0))")
-                            .textStyle(.title3, weight: .semibold).monospacedDigit()
-                        Text([r.map { String(localized: "\($0.cleaned) cleaned") }, (r?.skipped ?? 0) > 0 ? String(localized: "\(r!.skipped) skipped") : nil].compactMap { $0 }.joined(separator: " · "))
-                            .textStyle(.caption).foregroundStyle(.secondary)
-                        if session.erasingBytes > 0 {
-                            Text("\(Fmt.bytes(session.erasingBytes)) still erasing")
-                                .textStyle(.caption).foregroundStyle(.tertiary).monospacedDigit()
-                                .contentTransition(.numericText())
-                                .help("Erasing in the background. Free space catches up on its own.")
-                                .transition(.opacity)
+                let nothing = r?.cleanedNothing == true
+                let stayed = r?.stayed ?? []
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        Image(systemName: nothing ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
+                            .foregroundStyle(nothing ? .orange : .green).textStyle(.title2)
+                            .symbolEffect(.bounce, options: .nonRepeating, value: celebrate)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(nothing ? "Nothing was cleaned" : session.dryRun ? "Would free \(Fmt.bytes(r?.freed_bytes ?? 0))" : "Freed \(Fmt.bytes(r?.freed_bytes ?? 0))")
+                                .textStyle(.title3, weight: .semibold).monospacedDigit()
+                            Text([nothing ? nil : r.map { String(localized: "\($0.cleaned) cleaned") },
+                                  (r?.skipped ?? 0) > 0 ? String(localized: "\(r!.skipped) skipped") : nil,
+                                  (r?.failed ?? 0) > 0 ? String(localized: "\(r!.failed) failed") : nil].compactMap { $0 }.joined(separator: " · "))
+                                .textStyle(.caption).foregroundStyle(.secondary)
+                            if session.erasingBytes > 0 {
+                                Text("\(Fmt.bytes(session.erasingBytes)) still erasing")
+                                    .textStyle(.caption).foregroundStyle(.tertiary).monospacedDigit()
+                                    .contentTransition(.numericText())
+                                    .help("Erasing in the background. Free space catches up on its own.")
+                                    .transition(.opacity)
+                            }
                         }
+                        .animation(.smooth, value: session.erasingBytes)
+                        Spacer()
+                        if backups { Button("Backups", action: onShowBackups).scaledControlSize(.small) }
+                        if !stayed.isEmpty { Button("OK") { store.menuSession = nil }.scaledControlSize(.small) }
                     }
-                    .animation(.smooth, value: session.erasingBytes)
-                    Spacer()
-                    if backups { Button("Backups", action: onShowBackups).scaledControlSize(.small) }
+                    if !stayed.isEmpty { StayedList(stayed: stayed) }
                 }
                 .onAppear { celebrate = true }
                 .task {
-                    try? await Task.sleep(for: .seconds(6))
+                    // Reasons take longer to read than a number; OK closes them sooner.
+                    try? await Task.sleep(for: .seconds(stayed.isEmpty ? 6 : 60))
                     if session.erasingBytes > 0 {
                         // Stay until the background erase settles, then show the final number briefly.
                         await session.settled()
@@ -509,7 +573,7 @@ struct HealthLine: View {
 
     var body: some View {
         // The same total the area picker offers, so the numbers agree.
-        let safe = store.areas.reduce(0) { $0 + $1.reclaim }
+        let safe = store.quickBytes
         HStack(spacing: 5) {
             switch store.spaceLevel {
             case .critical: Label("Very low", systemImage: "circle.fill").foregroundStyle(.red)

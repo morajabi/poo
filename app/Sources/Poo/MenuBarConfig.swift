@@ -84,8 +84,8 @@ struct MenubarSettings: Codable, Equatable {
         LowDiskGuard.parseThreshold(warn_below, total: total)
     }
 
-    /// The status item's text, e.g. "124 GB · 25%".
-    func text(for r: Report) -> String {
+    /// The status item's text, e.g. "124 GB · 25%". `toFree` is what the panel's button offers.
+    func text(for r: Report, toFree: UInt64) -> String {
         var out: [String] = []
         for p in parts {
             switch p {
@@ -94,7 +94,7 @@ struct MenubarSettings: Codable, Equatable {
             case .percent_free:
                 let pct = r.disk.total > 0 ? Double(r.disk.free) / Double(r.disk.total) * 100 : 0
                 out.append("\(Int(pct.rounded()))%")
-            case .not_in_use: out.append(r.notInUseBytes > 0 ? String(localized: "\(Fmt.bytes(r.notInUseBytes)) to free") : "")
+            case .not_in_use: out.append(toFree > 0 ? String(localized: "\(Fmt.bytes(toFree)) to free") : "")
             }
         }
         return out.filter { !$0.isEmpty }.joined(separator: " · ")

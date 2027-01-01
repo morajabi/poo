@@ -24,6 +24,7 @@ use crate::procs::Proc;
 use serde::Serialize;
 use serde_json::Value;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub const FOLDER_HINT: &str = ".poo.json";
 pub const CHECKOUT_HINT: &str = "poo.json";
@@ -334,16 +335,20 @@ pub fn alive<'a>(procs: &'a [Proc], pid: i32, process: Option<&str>) -> Option<&
     })
 }
 
+// The disk can ignore case even when Git's index retains the old spelling
+// after a rename. Probe the checkout itself, independent of core.ignoreCase.
+fn literal_magic(checkout: &Path) -> Option<(&'static str, bool)> {
+    let icase = checkout.join(".GIT").try_exists().ok()?;
+    Some((if icase { ":(literal,icase)" } else { ":(literal)" }, icase))
+}
+
 /// Whether git tracks anything at or below `path` in `checkout` (unknown counts as yes).
 /// The path is literal: a folder named `:x` or `*` is not a pathspec.
 pub fn tracked(checkout: &Path, path: &Path) -> bool {
     let (Ok(checkout), Ok(path)) = (std::fs::canonicalize(checkout), std::fs::canonicalize(path)) else { return true };
     let (checkout, path) = (checkout.as_path(), path.as_path());
     let Some(rel) = path.strip_prefix(checkout).ok().and_then(Path::to_str) else { return true };
-    // The disk can ignore case even when Git's index retains the old spelling
-    // after a rename. Probe the checkout itself, independent of core.ignoreCase.
-    let Ok(icase) = checkout.join(".GIT").try_exists() else { return true };
-    let magic = if icase { ":(literal,icase)" } else { ":(literal)" };
+    let Some((magic, icase)) = literal_magic(checkout) else { return true };
     // Git's icase only folds ASCII. For non-ASCII names ask about the nearest
     // ASCII ancestor, then let the filesystem compare each indexed spelling.
     let prefix = Path::new(rel).ancestors().filter_map(Path::to_str).find(|p| !icase || p.is_ascii()).unwrap_or("");
@@ -403,12 +408,93 @@ pub(crate) fn first_below(
     look: &dyn Fn(&Path, bool) -> Look,
     root_dev: Option<u64>,
 ) -> Result<Option<PathBuf>, String> {
+    walk_pending::<true>(&mut vec![dir.to_path_buf()], look, root_dev, &AtomicUsize::new(0), usize::MAX, Pass::All)
+}
+
+/// Directory counts from successful inspections. Zero requests a fresh walk.
+pub(crate) type Branches = std::collections::HashMap<PathBuf, usize>;
+
+#[derive(Clone, Copy)]
+enum Pass<'a> {
+    All,
+    Divide(&'a Branches, &'a std::sync::Mutex<Vec<(PathBuf, usize)>>),
+    Count(&'a AtomicUsize),
+}
+
+fn charge(seen: &AtomicUsize, n: usize) -> Result<(), String> {
+    if n > WALK_LIMIT || seen.fetch_add(n, Ordering::Relaxed) > WALK_LIMIT - n {
+        return Err(format!("more than {} folders to look through", WALK_LIMIT));
+    }
+    Ok(())
+}
+
+/// Broad caches need only directory markers. During a scan share a wide
+/// tree across the existing pool, with the same error handling and a single
+/// walk limit. Outside that pool (including cleanup), walk it synchronously.
+pub(crate) fn first_dir_below(
+    dir: &Path,
+    look: &(dyn Fn(&Path, bool) -> Look + Sync),
+    dev: u64,
+    branches: &mut Branches,
+) -> Result<Option<PathBuf>, String> {
+    use rayon::prelude::*;
+    let seen = AtomicUsize::new(0);
+    if branches.is_empty() {
+        return walk_dirs(dir, look, dev, &seen, Pass::All);
+    }
+    // Visit each branch's entry in its parent, even on a hit. For example,
+    // a new sibling README can make an unchanged "fuzz" directory private.
+    let pending = std::sync::Mutex::new(Vec::new());
+    if let Some(hit) = walk_dirs(dir, look, dev, &seen, Pass::Divide(branches, &pending))? {
+        return Ok(Some(hit));
+    }
+    let mut pending = pending.into_inner().unwrap();
+    let hit = pending.par_iter_mut().map(|(path, count)| -> Result<_, String> {
+        if *count > 0 {
+            charge(&seen, *count)?;
+            return Ok(None);
+        }
+        let local = AtomicUsize::new(0);
+        let hit = walk_dirs(path, look, dev, &seen, Pass::Count(&local))?;
+        *count = local.into_inner();
+        Ok(hit)
+    }).find_any(|result| !matches!(result, Ok(None))).unwrap_or(Ok(None))?;
+    // An excluded or missing path was never reached. Don't certify it.
+    *branches = pending.into_iter().collect();
+    Ok(hit)
+}
+
+fn walk_dirs(
+    dir: &Path, look: &(dyn Fn(&Path, bool) -> Look + Sync), dev: u64, seen: &AtomicUsize, pass: Pass<'_>,
+) -> Result<Option<PathBuf>, String> {
+    use rayon::prelude::*;
     let mut stack = vec![dir.to_path_buf()];
-    let mut seen = 0usize;
+    let split = match rayon::current_thread_index() {
+        Some(_) if rayon::current_num_threads() > 1 => rayon::current_num_threads() * 2,
+        _ => usize::MAX,
+    };
+    let hit = walk_pending::<false>(&mut stack, look, Some(dev), seen, split, pass)?;
+    if hit.is_some() || stack.is_empty() {
+        return Ok(hit);
+    }
+    stack.into_par_iter()
+        .map(|p| walk_pending::<false>(&mut vec![p], look, Some(dev), seen, usize::MAX, pass))
+        .find_any(|result| !matches!(result, Ok(None)))
+        .unwrap_or(Ok(None))
+}
+
+fn walk_pending<const FILES: bool>(
+    stack: &mut Vec<PathBuf>,
+    look: &dyn Fn(&Path, bool) -> Look,
+    root_dev: Option<u64>,
+    seen: &AtomicUsize,
+    split: usize,
+    pass: Pass<'_>,
+) -> Result<Option<PathBuf>, String> {
     while let Some(d) = stack.pop() {
-        seen += 1;
-        if seen > WALK_LIMIT {
-            return Err(format!("more than {} folders to look through", WALK_LIMIT));
+        charge(seen, 1)?;
+        if let Pass::Count(count) = pass {
+            count.fetch_add(1, Ordering::Relaxed);
         }
         let rd =
             std::fs::read_dir(&d).map_err(|e| format!("could not read {}: {}", d.display(), e))?;
@@ -418,8 +504,12 @@ pub(crate) fn first_below(
                 .file_type()
                 .map_err(|e| format!("could not inspect directory entry: {}", e))?
                 .is_dir();
-            match look(&e.path(), is_dir) {
-                Look::Hit => return Ok(Some(e.path())),
+            if !FILES && !is_dir {
+                continue;
+            }
+            let path = e.path();
+            match look(&path, is_dir) {
+                Look::Hit => return Ok(Some(path)),
                 Look::Skip => continue,
                 Look::Go => {}
             }
@@ -427,7 +517,7 @@ pub(crate) fn first_below(
                 #[cfg(unix)]
                 if let Some(root_dev) = root_dev {
                     use std::os::unix::fs::MetadataExt;
-                    let metadata = std::fs::symlink_metadata(e.path())
+                    let metadata = std::fs::symlink_metadata(&path)
                         .map_err(|e| format!("could not inspect directory: {}", e))?;
                     if !metadata.file_type().is_dir() {
                         return Err("directory changed during credential check".into());
@@ -438,8 +528,17 @@ pub(crate) fn first_below(
                 }
                 #[cfg(not(unix))]
                 let _ = root_dev;
-                stack.push(e.path());
+                if let Pass::Divide(branches, pending) = pass {
+                    if let Some(&count) = branches.get(&path) {
+                        pending.lock().unwrap().push((path, count));
+                        continue;
+                    }
+                }
+                stack.push(path);
             }
+        }
+        if stack.len() >= split {
+            break;
         }
     }
     Ok(None)
@@ -460,16 +559,67 @@ pub(crate) fn git_below(dir: &Path) -> Result<Option<PathBuf>, String> {
 /// A nested checkout does not stop an outer repository tracking the same files.
 /// Check every index except a worktree registration confirmed to be missing.
 /// An inaccessible ancestor or a failed Git command counts as tracked.
-pub(crate) fn tracked_in_checkout(path: &Path, orphan: Option<&Path>) -> bool {
+fn any_index<'a>(path: &'a Path, orphan: Option<&Path>, mut check: impl FnMut(&'a Path) -> bool) -> bool {
     for parent in path.ancestors().skip(1) {
         match std::fs::symlink_metadata(parent.join(".git")) {
-            Ok(_) if Some(parent) != orphan && tracked(parent, path) => return true,
+            Ok(_) if Some(parent) != orphan && check(parent) => return true,
             Ok(_) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(_) => return true,
         }
     }
     false
+}
+
+pub(crate) fn tracked_in_checkout(path: &Path, orphan: Option<&Path>) -> bool {
+    any_index(path, orphan, |parent| tracked(parent, path))
+}
+
+/// Group this scan's artifact probes by every enclosing checkout. Only a
+/// successful, empty answer clears a whole group. If Git finds anything,
+/// ask about each path as usual, including its filesystem spelling checks.
+/// Never persist the results: a worktree's index can be outside the scan.
+pub(crate) fn tracked_for_scan<'a>(
+    artifacts: impl Iterator<Item = (&'a Path, Option<&'a Path>)>,
+) -> std::collections::HashSet<&'a Path> {
+    use rayon::prelude::*;
+    use std::collections::{HashMap, HashSet};
+    let mut groups: HashMap<&Path, Vec<&Path>> = HashMap::new();
+    let mut blocked = HashSet::new();
+    for (path, orphan) in artifacts {
+        if any_index(path, orphan, |repo| {
+            groups.entry(repo).or_default().push(path);
+            false
+        }) {
+            blocked.insert(path);
+        }
+    }
+    // Keep argument lists bounded and limit the cost of falling back in
+    // a large checkout containing a mix of tracked and untracked output.
+    let hits: Vec<_> = groups.into_par_iter().map(|(repo, paths)| {
+        paths.par_chunks(16)
+            .filter(|chunk| chunk.len() == 1 || all_untracked(repo, chunk) != Some(true))
+            .flat_map(|chunk| chunk.par_iter().copied())
+            .filter(|p| tracked(repo, p))
+            .collect::<Vec<_>>()
+    }).collect();
+    blocked.extend(hits.into_iter().flatten());
+    blocked
+}
+
+fn all_untracked(repo: &Path, paths: &[&Path]) -> Option<bool> {
+    let repo = std::fs::canonicalize(repo).ok()?;
+    let (magic, icase) = literal_magic(&repo)?;
+    let mut args = vec![String::from("ls-files"), "-z".into(), "--".into()];
+    for path in paths {
+        let real = std::fs::canonicalize(path).ok()?;
+        let rel = real.strip_prefix(&repo).ok()?.to_str()?;
+        if rel.is_empty() || (icase && !rel.is_ascii()) {
+            return None;
+        }
+        args.push(format!("{magic}{rel}"));
+    }
+    Some(crate::providers::git::git_bytes(&repo, &args, 20)?.is_empty())
 }
 
 /// What anything a hint declares must pass before poo deletes it, whatever the hint says:
@@ -555,6 +705,50 @@ pub fn still_declared(path: &Path, project: Option<&Path>) -> Result<(), String>
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[cfg(unix)]
+    #[test]
+    fn directory_search_shares_the_walk_limit_and_never_follows_links() {
+        let base = std::env::temp_dir().join(format!("poo-dir-search-{}", std::process::id()));
+        let dir = base.join("root");
+        let kept = dir.join("kept");
+        let outside = base.join("outside");
+        for i in 0..24 {
+            std::fs::create_dir_all(dir.join(format!("{i}/nested"))).unwrap();
+        }
+        std::fs::create_dir_all(kept.join("marker")).unwrap();
+        std::fs::create_dir_all(outside.join("marker")).unwrap();
+        std::os::unix::fs::symlink(&outside, dir.join("link")).unwrap();
+        std::fs::write(dir.join("marker"), "a file").unwrap();
+        let look = |p: &Path, is_dir: bool| {
+            assert!(is_dir);
+            if p == kept { Look::Skip } else if p.ends_with("marker") { Look::Hit } else { Look::Go }
+        };
+        let dev = crate::fsutil::dev_of(&dir).unwrap();
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
+        pool.install(|| {
+            assert_eq!(first_dir_below(&dir, &look, dev, &mut Branches::new()).unwrap(), None);
+            assert!(first_dir_below(&dir, &look, dev ^ 1, &mut Branches::new()).is_err());
+            let mut branches = Branches::from([(dir.join("19"), 0), (kept.clone(), 0), (dir.join("link"), 0)]);
+            assert_eq!(first_dir_below(&dir, &look, dev, &mut branches).unwrap(), None);
+            assert_eq!(branches, Branches::from([(dir.join("19"), 2)]));
+            let mut too_many = Branches::from([(dir.join("19"), WALK_LIMIT)]);
+            assert!(first_dir_below(&dir, &look, dev, &mut too_many).is_err());
+            let mut boundary = Branches::from([(dir.join("19"), 2)]);
+            let hit = |p: &Path, _: bool| if p.ends_with("19") { Look::Hit } else { Look::Go };
+            assert_eq!(first_dir_below(&dir, &hit, dev, &mut boundary).unwrap(), Some(dir.join("19")));
+            let marker = dir.join("19/nested/marker");
+            std::fs::create_dir(&marker).unwrap();
+            let mut fresh = Branches::from([(dir.join("19"), 0)]);
+            assert_eq!(first_dir_below(&dir, &look, dev, &mut fresh).unwrap(), Some(marker.clone()));
+            assert_eq!(first_dir_below(&dir, &look, dev, &mut Branches::new()).unwrap(), Some(marker));
+        });
+        let seen = AtomicUsize::new(WALK_LIMIT - 1);
+        let mut pending = vec![dir.clone()];
+        walk_pending::<false>(&mut pending, &look, Some(dev), &seen, 2, Pass::All).unwrap();
+        assert!(walk_pending::<false>(&mut pending, &look, Some(dev), &seen, usize::MAX, Pass::All).is_err());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
 
     #[test]
     fn times() {

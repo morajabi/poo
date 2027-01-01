@@ -414,7 +414,7 @@ struct MenuBarLabel: View {
     var body: some View {
         let cfg = store.menubar
         let warn = store.menubarWarns
-        let text = store.report.map { cfg.text(for: $0) } ?? ""
+        let text = store.report.map { cfg.text(for: $0, toFree: store.quickBytes) } ?? ""
         HStack(spacing: 3) {
             if cfg.shows(.icon) || text.isEmpty {
                 Image(systemName: store.busy ? "wind" : warn ? "exclamationmark.triangle.fill" : "internaldrive")

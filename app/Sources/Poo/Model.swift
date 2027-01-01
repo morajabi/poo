@@ -452,6 +452,11 @@ struct CleanItemResult: Codable, Identifiable {
     var reason: String?
     var warnings: [String]?
     var notes: [String]?
+
+    /// The reason without the CLI flag that would override it, which the app has no field for.
+    var plainReason: String {
+        (reason ?? "").replacingOccurrences(of: #" \(needs --[a-z-]+\)|; add --[a-z-]+ to clean it anyway"#, with: "", options: .regularExpression)
+    }
 }
 
 struct CleanResult: Codable {
@@ -468,6 +473,26 @@ struct CleanResult: Codable {
     /// Of `freed_bytes`, what poo's background reaper is still erasing; `disk_free_after`
     /// doesn't include it yet. Absent from older CLIs.
     var erasing_bytes: UInt64?
+
+    /// It ran to the end and everything stayed: not a success, whatever the total says.
+    var cleanedNothing: Bool { !dry_run && cancelled != true && cleaned == 0 && skipped + failed > 0 }
+
+    struct Stayed: Identifiable, Hashable {
+        var reason: String
+        var names: [String]
+        var id: String { reason }
+    }
+
+    /// What was skipped or failed, grouped by reason in the CLI's order.
+    var stayed: [Stayed] {
+        var out: [Stayed] = []
+        for r in results where r.status == "skipped" || r.status == "failed" {
+            let why = r.plainReason
+            if let n = out.firstIndex(where: { $0.reason == why }) { out[n].names.append(r.name) }
+            else { out.append(Stayed(reason: why, names: [r.name])) }
+        }
+        return out
+    }
 }
 
 struct HistoryEntry: Codable {

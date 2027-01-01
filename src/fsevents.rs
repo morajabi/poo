@@ -12,6 +12,10 @@ mod imp {
     type CFRef = *const c_void;
     type FSEventStreamRef = *mut c_void;
 
+    // CFUUID.h defines this as sixteen consecutive UInt8 fields.
+    #[repr(C)]
+    struct CFUUIDBytes([u8; 16]);
+
     #[repr(C)]
     struct FSEventStreamContext {
         version: isize,
@@ -32,6 +36,7 @@ mod imp {
         fn FSEventStreamInvalidate(s: FSEventStreamRef);
         fn FSEventStreamRelease(s: FSEventStreamRef);
         fn FSEventsGetCurrentEventId() -> u64;
+        fn FSEventsCopyUUIDForDevice(dev: libc::dev_t) -> CFRef;
     }
 
     #[link(name = "CoreFoundation", kind = "framework")]
@@ -43,6 +48,7 @@ mod imp {
         fn CFRunLoopGetCurrent() -> CFRef;
         fn CFRunLoopRunInMode(mode: CFRef, seconds: f64, return_after: u8) -> i32;
         fn CFRunLoopStop(rl: CFRef);
+        fn CFUUIDGetUUIDBytes(uuid: CFRef) -> CFUUIDBytes;
         fn CFRelease(cf: CFRef);
     }
 
@@ -55,9 +61,26 @@ mod imp {
     const IDS_WRAPPED: u32 = 0x08;
     const HISTORY_DONE: u32 = 0x10;
     const ROOT_CHANGED: u32 = 0x20;
+    const MOUNT: u32 = 0x40;
+    const UNMOUNT: u32 = 0x80;
 
     pub fn current_id() -> u64 {
         unsafe { FSEventsGetCurrentEventId() }
+    }
+
+    /// Event numbers can be reused after a purge or a counter wrap. The
+    /// device's stream UUID changes then, even if the new ID is higher.
+    pub(crate) fn data_journal() -> Option<[u8; 16]> {
+        let dev = crate::fsutil::dev_of(std::path::Path::new("/System/Volumes/Data"))?;
+        unsafe {
+            let uuid = FSEventsCopyUUIDForDevice(dev as libc::dev_t);
+            if uuid.is_null() {
+                return None;
+            }
+            let bytes = CFUUIDGetUUIDBytes(uuid);
+            CFRelease(uuid);
+            Some(bytes.0)
+        }
     }
 
     struct State {
@@ -89,7 +112,7 @@ mod imp {
             if f & (USER_DROPPED | KERNEL_DROPPED | IDS_WRAPPED | ROOT_CHANGED) != 0 {
                 st.lost = true;
             }
-            if f & MUST_SCAN_SUBDIRS != 0 {
+            if st.sender.is_none() && f & (MUST_SCAN_SUBDIRS | MOUNT | UNMOUNT) != 0 {
                 st.rescan_dirs.push(p.clone());
             }
             batch.push(p);
@@ -176,6 +199,13 @@ mod imp {
 
 #[cfg(target_os = "macos")]
 pub use imp::{changes_since, current_id, watch, Changes};
+#[cfg(target_os = "macos")]
+pub(crate) use imp::data_journal;
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn data_journal() -> Option<[u8; 16]> {
+    None
+}
 
 #[cfg(not(target_os = "macos"))]
 pub struct Changes {

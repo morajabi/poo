@@ -159,7 +159,7 @@ pub fn xcode_derived_data(rule: &Rule) -> Vec<Raw> {
             name: name.split('-').next().unwrap_or(&name).to_string(),
             ..Default::default()
         };
-        let info = e.path().join("info.plist");
+        let info = raw.path.join("info.plist");
         let plist = plist::Value::from_file(&info).ok();
         if plist.is_none() {
             raw.meta.insert("stub".into(), Value::Bool(true));
@@ -168,7 +168,7 @@ pub fn xcode_derived_data(rule: &Rule) -> Vec<Raw> {
             let t: std::time::SystemTime = d.into();
             raw.last_used = Some(crate::util::system_time_secs(t));
         }
-        if let Some(ws_path) = xcode_workspace(&e.path()) {
+        if let Some(ws_path) = workspace_from_info(&raw.path, plist.as_ref()) {
             note_workspace(&mut raw, &ws_path);
             raw.project = Some(ws_path.parent().map(|p| p.to_path_buf()).unwrap_or(ws_path.clone()));
             let file = ws_path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
@@ -183,7 +183,12 @@ pub fn xcode_derived_data(rule: &Rule) -> Vec<Raw> {
 /// `xcodebuild -derivedDataPath` write it to `info.plist` (`WorkspacePath`); without one, the
 /// build system's PIF cache names the workspace it last loaded. None when neither says.
 pub fn xcode_workspace(dir: &Path) -> Option<PathBuf> {
-    let from_plist = plist::Value::from_file(dir.join("info.plist")).ok().and_then(|v| {
+    let plist = plist::Value::from_file(dir.join("info.plist")).ok();
+    workspace_from_info(dir, plist.as_ref())
+}
+
+fn workspace_from_info(dir: &Path, plist: Option<&plist::Value>) -> Option<PathBuf> {
+    let from_plist = plist.and_then(|v| {
         v.as_dictionary()?.get("WorkspacePath")?.as_string().filter(|s| s.starts_with('/')).map(PathBuf::from)
     });
     from_plist.or_else(|| pif_workspace(dir))

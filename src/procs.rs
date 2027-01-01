@@ -82,7 +82,8 @@ impl Proc {
 
     /// Whether the arguments name a path inside `path`.
     pub fn names(&self, path: &Path) -> bool {
-        self.paths.range(path.to_path_buf()..).next().map_or(false, |x| x.starts_with(path))
+        use std::ops::Bound::{Included, Unbounded};
+        self.paths.range::<Path, _>((Included(path), Unbounded)).next().is_some_and(|x| x.starts_with(path))
     }
 
     /// Whether the tool said where items of `rule` go, so one it did not name is not its own.

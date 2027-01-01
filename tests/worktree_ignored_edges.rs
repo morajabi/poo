@@ -262,15 +262,23 @@ fn ignored_data_edges_keep_or_back_up_the_data() {
     git(&repo, &["commit", "-qm", "ignore normal build folders"]);
     let builds = dev.join("builds");
     std::fs::create_dir(&builds).unwrap();
+    // The initial outputs predate checkout activity. If setup crosses a
+    // second boundary, a freshly written nested file could otherwise trip
+    // the recent-use guard before we add the data this test is about.
+    let existing = |path: &Path, bytes| {
+        write(path, bytes);
+        let earlier = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        std::fs::File::open(path).unwrap().set_modified(earlier).unwrap();
+    };
     let [rust, next, checkout, clean_output] = ["rust", "next", "checkout", "output"].map(|name| {
         let wt = builds.join(format!("wt-{name}"));
         worktree(&repo, &wt, name);
-        write(&wt.join("target/debug/bin"), 1000);
-        write(&wt.join(".next/build"), 1000);
-        write(&wt.join("node_modules/dep/test.key"), 100);
+        existing(&wt.join("target/debug/bin"), 1000);
+        existing(&wt.join(".next/build"), 1000);
+        existing(&wt.join("node_modules/dep/test.key"), 100);
         wt
     });
-    write(&clean_output.join("target/debug/Pods/dep/test.key"), 100);
+    existing(&clean_output.join("target/debug/Pods/dep/test.key"), 100);
     on.scan.hot_minutes = 0;
     on.scan.landed_idle_hours = 0;
     let opts = ScanOptions { roots: Some(vec![builds]), ..opts };
@@ -280,7 +288,9 @@ fn ignored_data_edges_keep_or_back_up_the_data() {
         let item = item_at(&before, wt);
         assert!(arts(&item).iter().any(|a| a.ends_with("target")));
         assert!(arts(&item).iter().any(|a| a.ends_with(".next")));
-        assert!(clean::admit(&item, &cat, &safe, &[]).is_ok(), "{:?}", item.risks);
+        if let Err(why) = clean::admit(&item, &cat, &safe, &[]) {
+            panic!("{}: {why}, risks {:?}, last used {:?}", wt.display(), item.risks, item.last_used);
+        }
     }
     write(&rust.join("target/debug/signing.key"), 100);
     std::fs::create_dir_all(next.join(".next/modules/cache/download")).unwrap();

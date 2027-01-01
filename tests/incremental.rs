@@ -434,6 +434,18 @@ fn a_child_that_stops_being_an_item_counts_in_its_parent_again() {
     assert!(was_incremental, "the second scan replays the journal");
     assert_eq!(inc, 5, "the parent counts the folder again");
     assert_eq!(mb(&env, true).0, 5, "full scans agree");
+
+    // The reverse transition can leave an obsolete, large measurement
+    // for lab/ in the index. The old total must not survive the next edit.
+    std::fs::write(cache.join("lab/out/blob"), vec![1; 33_000_000]).unwrap();
+    assert_eq!(mb(&env, true).0, 35);
+    std::fs::write(cache.join("lab/out/.poo.json"), "{\"kind\": \"lab\"}").unwrap();
+    settle();
+    assert_eq!(mb(&env, false), (2, true));
+    std::fs::write(cache.join("build.lock"), "busy").unwrap();
+    settle();
+    assert_eq!(mb(&env, false), (2, true), "the separate child must not be counted twice");
+    assert_eq!(mb(&env, true).0, 2);
 }
 
 #[test]
@@ -550,4 +562,223 @@ fn incremental_scan_drops_a_go_build_cache_that_gained_a_fuzz_corpus() {
     let (after, _) = env.items(false);
     assert!(!after.contains_key("/project/private delete"));
     assert_eq!(after, env.items(true).0);
+}
+
+/// A directory-only edit well below the discovery depth changes neither the
+/// cache root's timestamp nor its byte count, file count or newest file.
+#[test]
+fn container_checks_replay_deep_changes_and_forget_old_scope() {
+    let env = Env::new("container");
+    let cache = env.dir.join("home/.cache/tool");
+    let deep = cache.join("a/b/c/d/cache");
+    std::fs::create_dir_all(deep.join("unused")).unwrap();
+    write_mb(&cache.join("blob"), 4);
+    let output = cache.join("project/target");
+    write_mb(&output.join("debug/bin"), 2);
+    std::fs::write(cache.join("project/Cargo.toml"), "[package]").unwrap();
+    std::fs::create_dir_all(output.join("debug/cache/download")).unwrap();
+    let inspect = |full: bool, expect_protected: bool| {
+        let mut args = vec!["scan", "--progress", "--json"];
+        if full { args.push("--full"); }
+        let (report, trace) = env.poo_with(&args, &[("POO_ISOLATED", "1".into())]);
+        let item = report["items"].as_array().unwrap().iter().find(|i| i["path"] == cache.to_str().unwrap()).unwrap();
+        assert_eq!(item["tier"] == "protected", expect_protected, "{item:?} {trace}");
+        assert_eq!(item.get("report_only").and_then(|v| v.as_bool()).unwrap_or(false), expect_protected);
+        if !full {
+            assert!(trace.contains("ms  replay") && !trace.contains("full walk:"), "{trace}");
+        }
+        trace
+    };
+    settle();
+    inspect(true, false);
+    let trace = inspect(false, false);
+    assert!(trace.contains("container checks: reused 1 of 1"), "{trace}");
+
+    std::fs::rename(deep.join("unused"), deep.join("download")).unwrap();
+    settle();
+    inspect(false, true);
+    // Never persist an incomplete or refused inspection as a clear one.
+    inspect(false, true);
+    std::fs::rename(deep.join("download"), deep.join("unused")).unwrap();
+    settle();
+    inspect(false, false);
+
+    // A changed ancestor can hide an edit under a temporary name, with
+    // no timestamp change on the checked directory itself.
+    let parent = cache.parent().unwrap();
+    let away = parent.with_file_name(".moved");
+    let moved = away.join(deep.strip_prefix(parent).unwrap());
+    std::fs::rename(parent, &away).unwrap();
+    std::fs::rename(moved.join("unused"), moved.join("download")).unwrap();
+    std::fs::rename(&away, parent).unwrap();
+    settle();
+    inspect(false, true);
+    std::fs::rename(deep.join("download"), deep.join("unused")).unwrap();
+    settle();
+    inspect(false, false);
+
+    // This time only the report threshold changes. The small item goes
+    // back into the parent, so its private data must protect the parent.
+    let config = env.dir.join("poo/config/config.toml");
+    let original = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, original.replace("1000000", "3000000")).unwrap();
+    inspect(false, true);
+    inspect(true, true);
+}
+
+/// The index lives outside HOME, TMPDIR and the configured roots. Nothing
+/// inside the worktree has to change for Git to start tracking an output.
+#[test]
+fn batched_index_checks_notice_staging_outside_the_watched_roots() {
+    let env = Env::new("index");
+    let repo = env.root().join("project");
+    let git_dir = env.dir.join("external");
+    std::fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q", "--separate-git-dir", git_dir.to_str().unwrap()]);
+    let outputs = ["one", ":literal[1]", "three"].map(|name| {
+        let project = repo.join(name);
+        write_mb(&project.join("target/debug/bin"), 2);
+        std::fs::write(project.join("Cargo.toml"), "[package]").unwrap();
+        project.join("target")
+    });
+    let check = |full: bool, expected: [bool; 3]| {
+        let mut args = vec!["scan", "--progress", "--json"];
+        if full { args.push("--full"); }
+        let (report, trace) = env.poo_with(&args, &[("POO_ISOLATED", "1".into())]);
+        if !full {
+            assert!(trace.contains("ms  replay") && !trace.contains("full walk:"), "{trace}");
+        }
+        let items = report["items"].as_array().unwrap();
+        for (dir, protected) in outputs.iter().zip(expected) {
+            let item = items.iter().find(|i| i["path"] == dir.to_str().unwrap()).unwrap();
+            assert_eq!(item["tier"] == "protected", protected, "{item}");
+        }
+    };
+    settle();
+    check(true, [false; 3]);
+    check(false, [false; 3]);
+    git(&repo, &["add", "-f", "--", ":(literal):literal[1]/target/debug/bin"]);
+    check(false, [false, true, false]);
+    check(true, [false, true, false]);
+    std::fs::write(git_dir.join("index"), "broken").unwrap();
+    check(false, [true; 3]);
+}
+
+#[test]
+fn a_replaced_or_unknown_journal_forces_a_full_walk() {
+    let env = Env::new("journal");
+    let index = env.dir.join("poo/state/index.json");
+    let scan = || env.poo_with(&["scan", "--json"], &[("POO_ISOLATED", "1".into())]).1;
+    scan();
+    for old in [false, true] {
+        let mut saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&index).unwrap()).unwrap();
+        if old {
+            saved.as_object_mut().unwrap().remove("journal");
+            saved.as_object_mut().unwrap().remove("containers");
+        } else {
+            let first = saved["journal"][0].as_u64().unwrap();
+            saved["journal"][0] = (first ^ 1).into();
+        }
+        std::fs::write(&index, serde_json::to_vec(&saved).unwrap()).unwrap();
+        let trace = scan();
+        assert!(trace.contains("full walk: file-change journal changed or unavailable"), "{trace}");
+        assert!(!trace.contains("ms  replay"), "{trace}");
+    }
+}
+
+/// A package lock can change without disturbing a large sibling. Check the
+/// sibling's entry in its parent, and every changed branch, on every replay.
+#[test]
+fn busy_cache_reuses_only_unaffected_branches() {
+    let env = Env::new("busy-cache");
+    let cache = env.dir.join("home/.cache/tool");
+    let packages = cache.join("packages");
+    let big = packages.join("fuzz");
+    let deep = big.join("a/b/c/d/cache");
+    let locks = cache.join("locks");
+    std::fs::create_dir_all(deep.join("unused")).unwrap();
+    std::fs::create_dir_all(&locks).unwrap();
+    std::fs::write(big.join("blob"), vec![7; 33_000_000]).unwrap();
+    let inspect = |full: bool, protected: bool| {
+        settle();
+        let mut args = vec!["scan", "--progress", "--json"];
+        if full { args.push("--full"); }
+        let (report, trace) = env.poo_with(&args, &[("POO_ISOLATED", "1".into())]);
+        let item = report["items"].as_array().unwrap().iter().find(|i| i["path"] == cache.to_str().unwrap()).unwrap();
+        assert_eq!(item["tier"] == "protected", protected, "{item:?} {trace}");
+        assert_eq!(item["report_only"].as_bool().unwrap_or(false), protected, "{item:?}");
+        if !full {
+            assert!(trace.contains("ms  replay") && !trace.contains("full walk:"), "{trace}");
+        }
+        trace
+    };
+    inspect(true, false);
+    // Churn in the top-level cache directory should keep this tool's
+    // branch records intact when the whole folder is unchanged.
+    std::fs::create_dir(cache.with_file_name("other-tool")).unwrap();
+    let trace = inspect(false, false);
+    assert!(trace.contains("container checks: reused 1 of 1"), "{trace}");
+    for i in 0..2 {
+        std::fs::write(locks.join(format!("{i}.lock")), "lock").unwrap();
+        let trace = inspect(false, false);
+        assert!(trace.contains("branch hits 1"), "{trace}");
+    }
+    // The lock can also be directly in the cache root. Neither the
+    // packages directory nor anything inside it changed.
+    std::fs::write(cache.join("build.lock"), "busy").unwrap();
+    let trace = inspect(false, false);
+    assert!(trace.contains("branch hits 1"), "{trace}");
+    // A marker in the *parent* changes what the unchanged folder means.
+    std::fs::write(packages.join("README"), "private").unwrap();
+    inspect(false, true);
+    std::fs::remove_file(packages.join("README")).unwrap();
+    inspect(false, false);
+    // No byte or file count changes, but a directory inside the branch did.
+    std::fs::rename(deep.join("unused"), deep.join("download")).unwrap();
+    inspect(false, true);
+    inspect(true, true);
+    std::fs::rename(deep.join("download"), deep.join("unused")).unwrap();
+    inspect(false, false);
+    // A rename of the intermediate directory can also present as an
+    // event at the cache root. This time its identity must veto reuse.
+    let away = cache.join(".away");
+    let moved = away.join(deep.strip_prefix(&packages).unwrap());
+    std::fs::rename(&packages, &away).unwrap();
+    std::fs::rename(moved.join("unused"), moved.join("download")).unwrap();
+    std::fs::rename(&away, &packages).unwrap();
+    inspect(false, true);
+    inspect(true, true);
+}
+
+/// Refreshing the list of removed apps and remeasuring a changed cache in
+/// the same scan must not charge its hard links to a discarded measurement.
+#[test]
+fn refreshed_leftover_measures_its_hard_links_once() {
+    let env = Env::new("leftover-links");
+    let cfg = env.dir.join("poo/config/config.toml");
+    let text = std::fs::read_to_string(&cfg).unwrap()
+        .replace("\"leftovers.caches\", ", "").replace(", \"leftovers.caches\"", "");
+    std::fs::write(&cfg, text).unwrap();
+    let cache = env.dir.join("home/Library/Caches/org.poofixture.Uninstalled");
+    let blob = cache.join("blob");
+    write_mb(&blob, 2);
+    std::fs::hard_link(&blob, cache.join("second")).unwrap();
+    let index = env.dir.join("poo/state/index.json");
+    let read = || -> serde_json::Value { serde_json::from_slice(&std::fs::read(&index).unwrap()).unwrap() };
+    let bytes = |idx: &serde_json::Value| {
+        let row = idx["raws"].as_array().unwrap().iter().find(|r| r["path"] == cache.to_str().unwrap()).unwrap();
+        assert_eq!(row["origin"], "slow");
+        row["sized"][0]["bytes"].as_u64().unwrap()
+    };
+    env.poo(&["scan", "--full", "--json"]);
+    let mut before = read();
+    let expected = bytes(&before);
+    assert!((2_000_000..3_000_000).contains(&expected));
+    before["slow_at"] = 0.into();
+    std::fs::write(&index, before.to_string()).unwrap();
+    std::fs::rename(cache.join("second"), cache.join("renamed")).unwrap();
+    settle();
+    let (_, trace) = env.poo(&["scan", "--json"]);
+    assert!(trace.contains("ms  replay") && trace.contains("app leftovers answered"), "{trace}");
+    assert_eq!(bytes(&read()), expected, "{trace}");
 }

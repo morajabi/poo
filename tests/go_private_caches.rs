@@ -248,6 +248,10 @@ echo "$GOMODCACHE" > "$HOME/selected"
     assert!(clean::admit(tool_cache, &cat, &force, &[]).is_ok());
     modules(&xdg.join("another"));
     assert!(clean::admit(tool_cache, &cat, &force, &[]).is_err());
+    // Even an explicit override must not sweep up a private cache that
+    // appeared after the user reviewed the parent.
+    let refusal = clean::admit(tool_cache, &cat, &danger, &[]).unwrap_err();
+    assert!(refusal.contains("private Go cache"), "{refusal}");
     let owner = report.items.iter().find(|i| i.rule == "go.mod-cache").unwrap();
     let selected = ops::resolve_ids(&report, std::slice::from_ref(&owner.id)).unwrap();
     let res = clean::clean(&selected, &cat, &force);

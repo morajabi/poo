@@ -85,6 +85,69 @@ fn bulk_missing_dir_is_none() {
     assert!(read_entries_bulk(Path::new("/definitely/not/here")).is_none());
 }
 
+#[test]
+fn delta_and_full_breakdowns_agree_with_links_and_exclusions() {
+    use poo::fsutil::{SizeCtx, Sized};
+    use std::collections::{HashMap, HashSet};
+    use std::sync::atomic::Ordering;
+
+    let root = std::env::temp_dir().join(format!("poo-delta-{}", std::process::id()));
+    let clean = root.join("unchanged");
+    let changed = root.join("dirty/one/two");
+    let excluded = root.join("excluded");
+    for dir in [&clean, &changed, &excluded] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    fs::write(excluded.join("data"), vec![1; 800_000]).unwrap();
+    fs::write(clean.join("a"), vec![1; 80_000]).unwrap();
+    fs::write(changed.join("b"), vec![2; 30_000]).unwrap();
+    fs::hard_link(changed.join("b"), changed.join("link")).unwrap();
+    std::os::unix::fs::symlink(&excluded, changed.join("symlink")).unwrap();
+    fs::write(root.join("direct"), "file").unwrap();
+    let exclude = HashSet::from([excluded]);
+    let (unchanged, _) = SizeCtx::default().size_path(&clean, &exclude).unwrap();
+    let delta = SizeCtx::recording(HashMap::from([
+        (clean, unchanged),
+        (root.join("dirty"), Sized::of(1, 200, 3)),
+    ]));
+    let (actual, parts) = delta.size_path_delta(&root, &exclude, &[&changed]).unwrap();
+    let (full, expected) = SizeCtx::default().size_path(&root, &exclude).unwrap();
+    assert_eq!(actual.files, 5);
+    assert_eq!(delta.files.load(Ordering::Relaxed), 4, "only the untouched sibling should be reused");
+    assert_eq!((actual.bytes, actual.frees, actual.files, actual.newest), (full.bytes, full.frees, full.files, full.newest));
+    assert_eq!(serde_json::to_value(&parts).unwrap(), serde_json::to_value(expected).unwrap());
+    assert_eq!(parts.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["unchanged", "dirty", "direct"]);
+    use std::os::unix::fs::MetadataExt;
+    let alloc = |path: &Path| fs::symlink_metadata(path).unwrap().blocks() * 512;
+    let folders: u64 = changed.ancestors().take_while(|p| *p != root).map(alloc).sum();
+    assert_eq!(parts[1].bytes, folders + alloc(&changed.join("b")) + alloc(&changed.join("symlink")));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_linked_file_is_not_billed_again_when_only_one_branch_changes() {
+    use poo::fsutil::{SizeCtx, MEMO_MIN_BYTES};
+    use std::collections::{HashMap, HashSet};
+    let root = std::env::temp_dir().join(format!("poo-delta-links-{}", std::process::id()));
+    let a = root.join("a");
+    let b = root.join("b");
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    fs::write(a.join("big"), vec![1; MEMO_MIN_BYTES as usize]).unwrap();
+    fs::hard_link(a.join("big"), b.join("link")).unwrap();
+    let before = SizeCtx::recording(HashMap::new());
+    let exclude = HashSet::new();
+    before.size_path(&root, &exclude).unwrap();
+    // Whichever sibling accounted for the link first is the untouched one.
+    let memo: HashMap<_, _> = before.big.into_inner().unwrap().into_iter().collect();
+    let changed = if memo.contains_key(&a) { b } else { a };
+    fs::write(changed.join("new"), "x").unwrap();
+    let (delta, _) = SizeCtx::recording(memo).size_path_delta(&root, &exclude, &[&changed]).unwrap();
+    let (full, _) = SizeCtx::default().size_path(&root, &exclude).unwrap();
+    fs::remove_dir_all(root).unwrap();
+    assert_eq!((delta.bytes, delta.frees, delta.files), (full.bytes, full.frees, full.files));
+}
+
 /// The lite read (no APFS private sizes, for walking structure) sees the same entries.
 #[test]
 fn lite_read_matches_full_read() {

@@ -494,8 +494,54 @@ fn floor_check_inner(item: &Item, rule_kind: Option<RuleKind>, rule_system: bool
     if cfg!(windows) {
         return Err(NOT_ON_WINDOWS.into());
     }
-    let mut warnings = vec![];
     let only_under = clean_only_under().transpose()?;
+    floor_check_under(item, rule_kind, rule_system, in_bundle_ok, mode, allowed_roots, only_under)
+}
+
+/// Why `clean` refuses an item each time it is asked, whatever is running and whenever.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StandingRefusal {
+    /// Refused below this mode.
+    Below(RiskLevel, String),
+    /// Refused in every mode.
+    Always(String),
+}
+
+/// The floor's answer for a scan: what this item needs before any clean takes it. Only what
+/// is true of the item itself, so a report does not carry one process's
+/// `POO_CLEAN_ONLY_UNDER`, nor Windows' refusal of everything. The clean checks all of it again.
+pub fn standing_refusal(item: &Item, cat: &Catalog, allowed_roots: &[PathBuf]) -> Option<StandingRefusal> {
+    if cfg!(windows) {
+        return None;
+    }
+    let rule = cat.rule(&item.rule);
+    let check = |mode| {
+        floor_check_under(item, rule.map(|r| r.kind), rule.is_some_and(|r| r.system), bundle_exception(item, rule), mode, allowed_roots, None)
+    };
+    let why = check(RiskLevel::Standard).err()?;
+    // Removed while the scan ran: nothing to say about it.
+    if why == "no longer exists" {
+        return None;
+    }
+    for level in [RiskLevel::Force, RiskLevel::Danger] {
+        match check(level) {
+            Ok(_) => {
+                // The clean names the flag itself when it refuses a risk.
+                let flag = format!(" (needs {})", level.flag());
+                return Some(StandingRefusal::Below(level, why.strip_suffix(&flag).unwrap_or(&why).to_string()));
+            }
+            Err(e) if level == RiskLevel::Danger => return Some(StandingRefusal::Always(e)),
+            Err(_) => {}
+        }
+    }
+    None
+}
+
+fn floor_check_under(
+    item: &Item, rule_kind: Option<RuleKind>, rule_system: bool, in_bundle_ok: bool, mode: RiskLevel, allowed_roots: &[PathBuf],
+    only_under: Option<PathBuf>,
+) -> Result<Vec<String>, String> {
+    let mut warnings = vec![];
     if only_under.is_some() && item.path.contains("://") {
         return Err("POO_CLEAN_ONLY_UNDER is set: virtual items are refused".into());
     }
@@ -627,6 +673,14 @@ fn floor_check_inner(item: &Item, rule_kind: Option<RuleKind>, rule_system: bool
 /// A broad cache rule can also cover a private Go cache too deep, too new or too
 /// mixed for its own rule. Only `inner` entries survive cleaning this parent.
 pub(crate) fn check_container(rule: &crate::catalog::Rule, path: &Path, inner: Option<&serde_json::Value>) -> Result<(), String> {
+    // Admission always starts with an empty set. A prior scan cannot
+    // authorize skipping any part of a live cleanup check.
+    inspect_container(rule, path, inner, &mut crate::hints::Branches::new())
+}
+
+pub(crate) fn inspect_container(
+    rule: &crate::catalog::Rule, path: &Path, inner: Option<&serde_json::Value>, branches: &mut crate::hints::Branches,
+) -> Result<(), String> {
     use crate::hints::{first_below, git_marker, Look};
     let collects_artifacts = rule.each && rule.param_u64("artifacts_below").is_some_and(|depth| depth > 0);
     if !rule.ignored && !collects_artifacts {
@@ -638,7 +692,7 @@ pub(crate) fn check_container(rule: &crate::catalog::Rule, path: &Path, inner: O
     }
     let kept: std::collections::HashSet<_> = inner.and_then(|v| v.as_array()).into_iter().flatten()
         .filter_map(|v| v.as_str()).map(Path::new).collect();
-    let hit = first_below(path, &|p, dir| {
+    let look = |p: &Path, dir: bool| {
         if dir && kept.contains(p) {
             Look::Skip
         } else if (rule.ignored && git_marker(p)) || (dir && crate::providers::go::cache_root(p).is_some()) {
@@ -646,7 +700,13 @@ pub(crate) fn check_container(rule: &crate::catalog::Rule, path: &Path, inner: O
         } else {
             Look::Go
         }
-    }, Some(crate::fsutil::dev(&md)))?;
+    };
+    let dev = crate::fsutil::dev(&md);
+    let hit = if rule.ignored {
+        first_below(path, &look, Some(dev))
+    } else {
+        crate::hints::first_dir_below(path, &look, dev, branches)
+    }?;
     match hit {
         Some(p) if git_marker(&p) => Err("the ignored folder contains a Git repository".into()),
         Some(_) => Err("the folder may contain a private Go cache. Check it separately".into()),
@@ -685,14 +745,16 @@ fn check_orphan(item: &Item, cat: &Catalog) -> Result<(), String> {
 /// A build directory can contain tracked fixtures, even in a checkout
 /// where an inner repository ignores the same path. A stale report or a
 /// failed index read never authorizes deleting a tracked edit.
-pub(crate) fn artifact_index_check(rule: &crate::catalog::Rule, path: &Path, orphan: Option<&Path>) -> Result<(), String> {
+pub(crate) fn artifact_index_check(
+    rule: &crate::catalog::Rule, path: &Path, orphan: Option<&Path>, tracked: impl FnOnce() -> bool,
+) -> Result<(), String> {
     if rule.kind != RuleKind::Artifact {
         return Ok(());
     }
     if rule.ignored && !git::is_ignored_dir(path.parent().ok_or("no parent")?, path.file_name().ok_or("no folder name")?) {
         return Err("git does not confirm it is ignored".into());
     }
-    if orphan.is_some_and(|root| !git::still_orphaned(root, path)) || crate::hints::tracked_in_checkout(path, orphan) {
+    if orphan.is_some_and(|root| !git::still_orphaned(root, path)) || tracked() {
         return Err("Git may track files in this folder".into());
     }
     Ok(())
@@ -714,7 +776,7 @@ fn still_matches(item: &Item, cat: &Catalog) -> Result<(), String> {
     if rule.kind == RuleKind::Artifact && !rule.still_matches_artifact(Path::new(&item.path)) {
         return Err("no longer matches its rule".into());
     }
-    check_container(rule, Path::new(&item.path), item.meta.get("inner"))
+    Ok(())
 }
 
 /// An exec guard that has not answered by then counts as "could not tell".
@@ -1815,7 +1877,11 @@ pub fn admit(item: &Item, cat: &Catalog, opts: &CleanOptions, procs_list: &[Proc
         check_orphan(item, cat)?;
         if let Some(rule) = cat.rule(&item.rule) {
             let orphan = item.meta.get("orphan_root").and_then(|v| v.as_str()).map(Path::new);
-            artifact_index_check(rule, Path::new(&item.path), orphan)?;
+            // A container can acquire a private cache after the scan. Always
+            // walk it again here, even when the user accepted all warnings.
+            let path = Path::new(&item.path);
+            check_container(rule, path, item.meta.get("inner"))?;
+            artifact_index_check(rule, path, orphan, || crate::hints::tracked_in_checkout(path, orphan))?;
             if rule.kind == RuleKind::Artifact && item.meta.contains_key("checkout_head") {
                 let wt = Path::new(item.project.as_deref().ok_or("missing checkout path")?);
                 checkout_check(item, wt)?;

@@ -1,6 +1,8 @@
 //! The scanner: expands path rules, runs providers, walks dev roots and agent
 //! worktree homes for artifacts and projects, then classifies everything.
 
+mod containers;
+
 use crate::catalog::{Catalog, Rule};
 use crate::config::{state_dir, Config};
 use crate::fsutil::{expand_glob, has_glob, names, read_entries, read_entries_lite, Entry, SizeCtx, Sized};
@@ -15,6 +17,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
+
+mod offer;
 
 pub(crate) const ORPHAN_TIP: &str =
     "Copy any work you need elsewhere before deleting this folder. With the repository missing, this may be the only copy.";
@@ -400,8 +404,12 @@ impl<'a> PathIndex<'a> {
 
     /// Paths strictly inside `p`.
     pub(crate) fn below<'s>(&'s self, p: &'s Path) -> impl Iterator<Item = &'a Path> + 's {
+        self.entries_below(p).map(|(q, _)| q)
+    }
+
+    fn entries_below<'s>(&'s self, p: &'s Path) -> impl Iterator<Item = (&'a Path, usize)> + 's {
         let start = self.sorted.partition_point(|(q, _)| *q <= p);
-        self.sorted[start..].iter().take_while(move |(q, _)| q.starts_with(p)).map(|(q, _)| *q)
+        self.sorted[start..].iter().copied().take_while(move |(q, _)| q.starts_with(p))
     }
 }
 
@@ -423,16 +431,30 @@ fn sorted(set: HashSet<PathBuf>) -> Vec<PathBuf> {
     v
 }
 
+/// Both the report and the index use only the largest children. Drop the
+/// unused names before copying the scan into the index, including on refresh.
+fn trim_breakdowns(rows: &mut [Raw]) {
+    for row in rows {
+        if let Some((_, children)) = &mut row.sized {
+            children.truncate(providers::SHOWN_CHILDREN);
+        }
+    }
+}
+
+type Candidate<'a> = (PathBuf, &'a Rule, bool);
+
 /// Expands every enabled path rule into candidate paths. Exact paths beat `each` children.
-fn path_candidates(cat: &Catalog) -> Vec<(PathBuf, &Rule, bool)> {
-    let rules: Vec<&Rule> = cat.enabled_rules().filter(|r| r.kind == RuleKind::Path).collect();
-    // Rules expand in parallel; collecting keeps catalog order, which the dedupe below relies on.
-    let per_rule: Vec<Vec<(PathBuf, &Rule, bool)>> = rules.par_iter().map(|rule| rule_candidates(rule)).collect();
-    let mut found: Vec<(PathBuf, &Rule, bool)> = per_rule.into_iter().flatten().collect();
-    // Children of `each` rules that opt in: what an artifact rule recognises below one becomes
-    // its own item, and the child keeps the rest (a tool cache holding DerivedData per worktree).
-    // A child that is itself one (an agent's `-derivedDataPath $TMPDIR/x`) takes that rule.
-    let artifacts: Vec<&Rule> = cat.enabled_rules().filter(|r| r.kind == RuleKind::Artifact && !r.ignored).collect();
+fn path_candidates(cat: &Catalog) -> Vec<Candidate<'_>> {
+    let rules: Vec<_> = cat.enabled_rules().filter(|r| r.kind == RuleKind::Path).collect();
+    let artifacts: Vec<_> = cat.enabled_rules().filter(|r| r.kind == RuleKind::Artifact && !r.ignored).collect();
+    // Preserve catalog order, then hints, then nested matches for deduplication.
+    let per_rule: Vec<_> = rules.par_iter().map(|rule| rule_candidates(rule, &artifacts)).collect();
+    let mut found = vec![];
+    let mut nested = vec![];
+    for (paths, below) in per_rule {
+        found.extend(paths);
+        nested.extend(below);
+    }
     // Output agents registered in the hint registry, wherever it is: the artifact rule that
     // recognises it, else the hint rule. Checkouts are never taken.
     if let Some(declared) = rule_with_provider(cat, "hints").into_iter().next() {
@@ -447,41 +469,7 @@ fn path_candidates(cat: &Catalog) -> Vec<(PathBuf, &Rule, bool)> {
             found.push((p, rule, false));
         }
     }
-    let opted: Vec<usize> = (0..found.len()).filter(|&i| found[i].2 && depth_of(found[i].1) > 0).collect();
-    if opted.is_empty() || artifacts.is_empty() {
-        return dedupe_candidates(found);
-    }
-    let parents: HashSet<PathBuf> = opted.iter().filter_map(|&i| found[i].0.parent().map(Path::to_path_buf)).collect();
-    let parent_names: HashMap<PathBuf, Vec<String>> = parents.into_par_iter().map(|p| {
-        let n = names(&read_entries_lite(&p));
-        (p, n)
-    }).collect();
-    let looked: Vec<(usize, Option<&Rule>, Vec<(PathBuf, &Rule, bool)>)> = opted
-        .par_iter()
-        .map(|&i| {
-            let (p, r, _) = &found[i];
-            let Some(dev) = std::fs::symlink_metadata(p).ok().filter(|m| m.is_dir()).map(|m| crate::fsutil::dev(&m)) else {
-                return (i, None, vec![]);
-            };
-            let entries = read_entries_lite(p);
-            let here = names(&entries);
-            if here.iter().any(|n| n == ".git") {
-                return (i, None, vec![]);
-            }
-            let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-            let siblings = p.parent().and_then(|d| parent_names.get(d)).map(Vec::as_slice).unwrap_or(&[]);
-            if let Some(own) = artifacts.iter().find(|a| a.matches_artifact(&name, p, siblings, &here)) {
-                return (i, Some(*own), vec![]);
-            }
-            (i, None, artifacts_below(&entries, &nested_rules(r, &artifacts), depth_of(r), dev))
-        })
-        .collect();
-    for (i, own, below) in looked {
-        if let Some(own) = own {
-            found[i].1 = own;
-        }
-        found.extend(below);
-    }
+    found.extend(nested);
     dedupe_candidates(found)
 }
 
@@ -500,10 +488,10 @@ fn depth_of(r: &Rule) -> u64 { r.param_u64("artifacts_below").unwrap_or(0).min(M
 /// alone, as the walk of dev roots does.
 fn artifacts_below<'a>(entries: &[Entry], rules: &[&'a Rule], depth: u64, dev: u64) -> Vec<(PathBuf, &'a Rule, bool)> {
     let mut out = vec![];
-    let here = names(entries);
-    if depth == 0 || here.iter().any(|n| n == ".git") {
+    if depth == 0 || rules.is_empty() || entries.iter().any(|e| e.name == ".git") {
         return out;
     }
+    let here = names(entries);
     for e in entries {
         if !e.is_dir || e.is_symlink || e.dev != dev || e.name == ".git" {
             continue;
@@ -515,14 +503,38 @@ fn artifacts_below<'a>(entries: &[Entry], rules: &[&'a Rule], depth: u64, dev: u
         }
         match rules.iter().find(|r| r.matches_artifact(&e.name, &e.path, &here, &child_names)) {
             Some(r) => out.push((e.path.clone(), *r, false)),
-            None => out.extend(artifacts_below(&child, rules, depth - 1, dev)),
+            None if depth > 1 => out.extend(artifacts_below(&child, rules, depth - 1, dev)),
+            None => {}
         }
     }
     out
 }
 
-fn rule_candidates(rule: &Rule) -> Vec<(PathBuf, &Rule, bool)> {
-    let mut found: Vec<(PathBuf, &Rule, bool)> = vec![];
+/// A child of an `each` rule can itself be build output or contain
+/// separately matched artifacts. Recheck type and device before descending.
+fn child_artifacts<'a>(
+    child: &Entry, siblings: &[String], artifacts: &[&'a Rule], nested: &[&'a Rule], depth: u64,
+) -> (Option<&'a Rule>, Vec<Candidate<'a>>) {
+    let Some(md) = std::fs::symlink_metadata(&child.path).ok().filter(|m| m.is_dir()) else {
+        return (None, vec![]);
+    };
+    let entries = read_entries_lite(&child.path);
+    let here = names(&entries);
+    if here.iter().any(|n| n == ".git") {
+        return (None, vec![]);
+    }
+    if let Some(own) = artifacts.iter().find(|r| r.matches_artifact(&child.name, &child.path, siblings, &here)) {
+        return (Some(*own), vec![]);
+    }
+    (None, artifacts_below(&entries, nested, depth, crate::fsutil::dev(&md)))
+}
+
+fn rule_candidates<'a>(rule: &'a Rule, artifacts: &[&'a Rule]) -> (Vec<Candidate<'a>>, Vec<Candidate<'a>>) {
+    let mut found = vec![];
+    let mut below = vec![];
+    let depth = depth_of(rule);
+    let inspect = rule.each && depth > 0 && !artifacts.is_empty();
+    let nested = if inspect { nested_rules(rule, artifacts) } else { vec![] };
     {
         for p in &rule.paths {
             let pattern = expand(p);
@@ -550,25 +562,33 @@ fn rule_candidates(rule: &Rule) -> Vec<(PathBuf, &Rule, bool)> {
             };
             for m in matches {
                 if rule.each {
-                    for e in read_entries_lite(&m) {
+                    let entries = read_entries_lite(&m);
+                    // Match against the complete sibling listing we just read, including
+                    // names excluded from this rule. A temp folder can have 25k siblings.
+                    let siblings = if inspect { names(&entries) } else { vec![] };
+                    let matches: Vec<_> = entries.into_par_iter().filter_map(|e| {
                         if e.is_symlink || rule.exclude.matches(&e.name) || rule.path_excluded(&e.path) || e.name == ".DS_Store" {
-                            continue;
+                            return None;
                         }
                         if !e.is_dir {
                             if !rule.files {
-                                continue;
+                                return None;
                             }
                             if !rule.extensions.is_empty() {
-                                let ext = Path::new(&e.name)
-                                    .extension()
-                                    .map(|x| x.to_string_lossy().to_lowercase())
-                                    .unwrap_or_default();
+                                let ext = Path::new(&e.name).extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
                                 if !rule.extensions.iter().any(|x| x.eq_ignore_ascii_case(&ext)) {
-                                    continue;
+                                    return None;
                                 }
                             }
+                        } else if inspect {
+                            let (own, inner) = child_artifacts(&e, &siblings, artifacts, &nested, depth);
+                            return Some(((e.path, own.unwrap_or(rule), true), inner));
                         }
-                        found.push((e.path, rule, true));
+                        Some(((e.path, rule, true), vec![]))
+                    }).collect();
+                    for (child, inner) in matches {
+                        found.push(child);
+                        below.extend(inner);
                     }
                 } else {
                     let name = m.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
@@ -580,22 +600,26 @@ fn rule_candidates(rule: &Rule) -> Vec<(PathBuf, &Rule, bool)> {
             }
         }
     }
-    found
+    (found, below)
 }
 
-fn dedupe_candidates<'a>(found: Vec<(PathBuf, &'a Rule, bool)>) -> Vec<(PathBuf, &'a Rule, bool)> {
+fn dedupe_candidates(found: Vec<Candidate<'_>>) -> Vec<Candidate<'_>> {
     // Same path claimed twice: an exact rule wins over a generic `each` expansion.
-    let mut best: HashMap<PathBuf, usize> = HashMap::new();
+    let mut best: HashMap<&Path, usize> = HashMap::with_capacity(found.len());
     for (i, (p, _, each)) in found.iter().enumerate() {
-        match best.get(p) {
-            Some(&j) if !(found[j].2 && !each) => {}
-            _ => {
-                best.insert(p.clone(), i);
-            }
+        let j = best.entry(p).or_insert(i);
+        if found[*j].2 && !each {
+            *j = i;
         }
     }
-    let keep: HashSet<usize> = best.values().copied().collect();
-    found.into_iter().enumerate().filter(|(i, _)| keep.contains(i)).map(|(_, x)| x).collect()
+    if best.len() == found.len() {
+        return found;
+    }
+    let mut keep = vec![false; found.len()];
+    for i in best.into_values() {
+        keep[i] = true;
+    }
+    found.into_iter().zip(keep).filter_map(|(row, keep)| keep.then_some(row)).collect()
 }
 
 fn rule_with_provider<'a>(cat: &'a Catalog, provider: &str) -> Vec<&'a Rule> {
@@ -693,12 +717,12 @@ fn scan_walk(cfg: &Config, cat: &Catalog, opts: &ScanOptions) -> Report {
         roots.into_iter().filter_map(|r| crate::util::canonicalize(&r).ok()).collect(),
     );
 
-    let done = std::sync::atomic::AtomicBool::new(false);
     let procs_list: Vec<Proc> = procs::list();
     // Journal position before walking: changes during the walk replay next time.
+    let journal = crate::fsevents::data_journal();
     let event_id = crate::fsevents::current_id();
 
-    let report_progress = |final_tick: bool| {
+    let report_progress = || {
         if let Some(cb) = &opts.on_progress {
             // Read under the locks, call outside them: a callback that panics (stderr closed
             // by a reader that went away) must not poison the locks the walk still needs.
@@ -712,19 +736,24 @@ fn scan_walk(cfg: &Config, cat: &Catalog, opts: &ScanOptions) -> Report {
             };
             cb(&p);
         }
-        let _ = final_tick;
     };
 
     let mut raws: Vec<Raw> = vec![];
     let mut found_projects: Vec<FoundProject> = vec![];
+    let mut index = None;
 
     std::thread::scope(|scope| {
-        // Progress ticker.
-        scope.spawn(|| {
-            while !done.load(Ordering::Relaxed) {
-                std::thread::sleep(std::time::Duration::from_millis(250));
-                report_progress(false);
-            }
+        // Dropping the sender wakes the ticker immediately, including on
+        // unwind. Small walks should not have to wait for the next tick.
+        let _ticker = opts.on_progress.as_ref().map(|_| {
+            let (stop, rx) = std::sync::mpsc::channel::<()>();
+            let tick = &report_progress;
+            scope.spawn(move || {
+                while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = rx.recv_timeout(std::time::Duration::from_millis(250)) {
+                    tick();
+                }
+            });
+            stop
         });
 
         // Phase A: cheap discovery so roots never double count global items.
@@ -737,10 +766,11 @@ fn scan_walk(cfg: &Config, cat: &Catalog, opts: &ScanOptions) -> Report {
                 providers::simctl_devices()
             }
         });
-        let candidates = if opts.roots_only { vec![] } else { path_candidates(cat) };
+        let (candidates, leftovers) = rayon::join(
+            || if opts.roots_only { vec![] } else { path_candidates(cat) },
+            || if opts.no_providers { vec![] } else { app_leftover_items(cat) },
+        );
         trace(&started, "path candidates");
-        let leftovers = if opts.no_providers { vec![] } else { app_leftover_items(cat) };
-        trace(&started, "app leftovers");
         let devices_json = simctl.join().unwrap_or(None);
         trace(&started, "simctl devices");
         let mut provider_items: Vec<Raw> = vec![];
@@ -877,16 +907,19 @@ fn scan_walk(cfg: &Config, cat: &Catalog, opts: &ScanOptions) -> Report {
             next
         });
         trace(&started, "worktree items");
+        trim_breakdowns(&mut raws);
         // Save what this scan saw, so the next one only re-measures what changed.
         if opts.roots.is_none() && !opts.no_providers && !opts.roots_only {
             let parts = fingerprint_parts(cfg, cat, &roots);
-            save_index(&Index {
+            index = Some(Index {
                 version: INDEX_VERSION,
+                containers: containers::Checks::default(),
                 fingerprint: fingerprint_of(&parts),
                 parts,
                 gated_on: gated_on(cat),
                 full_reason: FULL_REASON.lock().unwrap().take().unwrap_or_else(|| "full scan asked for".into()),
                 brew_sig,
+                journal,
                 event_id,
                 full_at: now(),
                 updated_at: now(),
@@ -899,15 +932,23 @@ fn scan_walk(cfg: &Config, cat: &Catalog, opts: &ScanOptions) -> Report {
                 dirs: std::mem::take(&mut *ctx.big.lock().unwrap()),
             });
         }
-        trace(&started, "index saved");
-        done.store(true, Ordering::Relaxed);
     });
 
     *phase.lock().unwrap_or_else(|e| e.into_inner()) = "classifying".into();
     warnings.extend(blocked_warnings());
-    let report = build_report(cfg, cat, raws, found_projects, &procs_list, roots, warnings, started, opts);
+    let mut checks = containers::Checks::default();
+    let dirs = index.as_ref().map_or(&[][..], |idx| idx.dirs.as_slice());
+    let mut report = build_report(cfg, cat, raws, found_projects, &procs_list, roots, warnings, started, opts, &mut checks, dirs);
     trace(&started, "report built");
-    report_progress(true);
+    // The final list of excluded child items is only known at report time.
+    // Save checks atomically with the journal position from before the walk.
+    if let Some(mut index) = index {
+        index.containers = checks;
+        save_index(&index);
+        trace(&started, "index saved");
+    }
+    report.duration_ms = started.elapsed().as_millis() as u64;
+    report_progress();
     report
 }
 
@@ -1017,7 +1058,7 @@ fn worktree_items(rule: &Rule, cat: &Catalog, projects: &[FoundProject], raws: &
 
 fn worktree_items_with(rule: &Rule, cat: &Catalog, projects: &[FoundProject], raws: &[Raw], ctx: &SizeCtx, cfg: &Config, prs: &providers::prs::PrCache) -> Vec<Raw> {
     let defaults: RepoDefaults = Mutex::new(HashMap::new());
-    let real: Vec<&Raw> = raws.iter().filter(|r| !r.is_virtual).collect();
+    let real: Vec<&Raw> = raws.iter().filter(|r| !r.is_virtual && r.origin != "worktree").collect();
     let real_index = PathIndex::new(real.iter().map(|r| r.path.as_path()));
     let explainer = crate::ignored::Explainer::new(cat);
     projects
@@ -1029,13 +1070,16 @@ fn worktree_items_with(rule: &Rule, cat: &Catalog, projects: &[FoundProject], ra
             let nested_bytes: u64 = nested.iter().map(|r| r.sized.as_ref().map_or(0, |s| s.0.bytes)).sum();
             // Never skip an unexplained ignored folder. Even with ignored-data backups
             // off, an independent checkout inside it needs its own protection.
-            let artifacts: Vec<PathBuf> = nested.iter()
+            let mut artifacts: Vec<PathBuf> = nested.iter()
                 .filter(|r| cat.rule(&r.rule).is_some_and(|rule| {
                     (crate::ignored::Explainer::can_skip(rule)
                         && (!rule.id.starts_with("hint.") || crate::hints::deletable(&r.path).is_ok()))
                         || (r.origin == "hint" && rule.provider.as_deref() == Some("hints"))
                 }))
                 .map(|r| r.path.clone()).collect();
+            // The order in which parallel walks finish must not change the
+            // worktree's recorded list of build outputs.
+            artifacts.sort_unstable();
             // git status and ls-files walk the checkout too: ask git while measuring it.
             let (sized, git) = rayon::join(|| ctx.size_path(&p.path, &exclude), || worktree_git(p, &explainer, &defaults, &artifacts, cfg, prs));
             let (s, children) = sized?;
@@ -1225,15 +1269,20 @@ fn worktree_git(p: &FoundProject, explainer: &crate::ignored::Explainer, default
     let b = &cfg.backup;
     // Same count the clean makes. Only walked when backup.ignored_data needs the size;
     // otherwise the data is only named, for the note on what removal erases.
-    let listing = git::ignored_listing(&p.path);
-    let nested = listing.as_deref().ok_or_else(|| "could not list ignored files".to_string())
-        .and_then(|l| git::worktree_contents(&p.path, artifacts, l));
+    let ((listing, nested), dirty) = rayon::join(
+        || {
+            let listing = git::ignored_listing(&p.path);
+            let nested = listing.as_deref().ok_or_else(|| "could not list ignored files".to_string())
+                .and_then(|l| git::worktree_contents(&p.path, artifacts, l));
+            (listing, nested)
+        },
+        || git::dirty_state(&p.path, artifacts),
+    );
     let counted = listing.as_deref().and_then(|l| {
         crate::ignored::worktree(&p.path, l, b, b.ignored_data, &|d| explainer.after_inspection(d, nested.as_ref().ok())).ok()
     });
     let config_files = counted.as_ref().filter(|_| b.config_files).map(|(small, _)| small.len());
     let data = counted.map(|(_, d)| d);
-    let dirty = git::dirty_state(&p.path, artifacts);
     // Only asked when it decides something: not merged and not on a branch.
     let reachable = !merged && p.branch.is_none() && head_ref.is_some_and(|head| git::reachable(&repo, head));
     Some(WorktreeGit { default, destination, landed, config_files, data, dirty, reachable, nested: Some(nested) })
@@ -1394,7 +1443,7 @@ fn tier_risks(tier: Tier, risks: &mut Vec<Risk>) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn classify(raw: &Raw, rule: &Rule, cat: &Catalog, cfg: &Config, safety: &crate::safety::Safety, info: Option<&CheckoutInfo>, procs_list: &[Proc], extra_tools: &[String]) -> Verdict {
+fn classify(raw: &Raw, rule: &Rule, cat: &Catalog, cfg: &Config, safety: &crate::safety::Safety, info: Option<&CheckoutInfo>, procs_list: &[Proc], build_tools: &[&Proc]) -> Verdict {
     let mut v = Verdict { tier: Tier::Warm, reasons: raw.reasons.clone(), risks: raw.risks.clone() };
     let cost = raw.cost.unwrap_or(rule.cost);
     let orphan = raw.meta.get("orphan_root").and_then(Value::as_str).map(Path::new);
@@ -1428,16 +1477,14 @@ fn classify(raw: &Raw, rule: &Rule, cat: &Catalog, cfg: &Config, safety: &crate:
     }
     // Builds in this checkout that may use this item, plus any build anywhere that runs
     // inside it or names a path inside it.
-    let builds: Vec<String> = if raw.is_virtual {
-        info.map(|i| i.builds.iter().map(|p| p.tool.clone()).collect()).unwrap_or_default()
-    } else {
-        let mut v: Vec<String> = info
-            .map(|i| i.builds.iter().filter(|p| cat.build_touches(p, &raw.path, Some(rule), Some(&i.path))).map(|p| p.tool.clone()).collect())
-            .unwrap_or_default();
-        v.extend(procs::builds_inside(procs_list, &raw.path, extra_tools).iter().map(|p| p.tool.clone()));
-        v
-    };
-    if let Some(b) = builds.first() {
+    let build = info.and_then(|i| {
+        i.builds.iter().copied().find(|p| raw.is_virtual || cat.build_touches(p, &raw.path, Some(rule), Some(&i.path)))
+    }).or_else(|| {
+        if raw.is_virtual { return None }
+        build_tools.iter().copied().find(|p| p.works_in(&raw.path) || p.names(&raw.path))
+    });
+    if let Some(p) = build {
+        let b = &p.tool;
         v.reasons.push(format!("{} is building here right now", b));
         v.risks.push(Risk::new("build-running", RiskLevel::Danger, format!("{} is running in this checkout; cleaning now can break that build", b)));
         return finish(v, Tier::Hot);
@@ -1686,6 +1733,8 @@ fn build_report(
     warnings: Vec<String>,
     started: Instant,
     opts: &ScanOptions,
+    checks: &mut containers::Checks,
+    dirs: &[(PathBuf, Sized)],
 ) -> Report {
     // Projects by path, for activity lookups (longest prefix wins).
     // The deepest project folder above a path is its longest prefix; on duplicates the first wins.
@@ -1705,6 +1754,7 @@ fn build_report(
             raws.extend(pack_garbage_items(rule, &found, opts.roots.as_deref()));
         }
     }
+    offer::drop_symlinked_copies(&mut raws);
     raws.sort_by(|a, b| a.path.cmp(&b.path));
     let mut kept: Vec<Raw> = Vec::with_capacity(raws.len());
     let mut orphan: Option<PathBuf> = None;
@@ -1838,7 +1888,13 @@ fn build_report(
         };
         let mut inner: Vec<Value> = vec![];
         let mut unlisted = Sized::default();
+        // Whatever is inside counts as use of an item its rule lists only once untouched for a
+        // while, or that has nothing to rebuild: the clean walks all of it (`recent::admit`).
+        let mut newest_inside = 0;
         for k in kept[i + 1..].iter().take_while(|k| k.path.starts_with(&kept[i].path)) {
+            if let Some((s, _)) = k.sized.as_ref().filter(|_| !k.is_virtual) {
+                newest_inside = newest_inside.max(s.newest);
+            }
             if k.is_virtual || k.path == kept[i].path || !(opted || k.hint.is_some() || crate::hints::declared(&k.rule, &k.meta)) {
                 continue;
             }
@@ -1848,13 +1904,22 @@ fn build_report(
                 unlisted.bytes += s.bytes;
                 unlisted.files += s.files;
                 unlisted.frees += s.frees;
+                unlisted.newest = unlisted.newest.max(s.newest);
             }
         }
-        if kept[i].disjoint && unlisted.bytes > 0 {
+        // By files, not bytes: a folder holding only a symlink has no size, but has a date.
+        if kept[i].disjoint && unlisted.files > 0 {
             if let Some((s, _)) = kept[i].sized.as_mut() {
                 s.bytes += unlisted.bytes;
                 s.files += unlisted.files;
                 s.frees += unlisted.frees;
+                s.newest = s.newest.max(unlisted.newest);
+            }
+        }
+        if newest_inside > 0 {
+            let whole = cat.rule(&kept[i].rule).is_some_and(|r| r.min_age_days > 0 || kept[i].cost.unwrap_or(r.cost) == Cost::None);
+            if whole {
+                kept[i].last_used = kept[i].last_used.max(Some(newest_inside));
             }
         }
         if !inner.is_empty() {
@@ -1919,8 +1984,10 @@ fn build_report(
     // `-C`, `--manifest-path`, `-project`...), and everything else to the one it runs in.
     let mut presence: HashMap<PathBuf, Vec<String>> = HashMap::new();
     let mut builds: HashMap<PathBuf, Vec<&Proc>> = HashMap::new();
+    let mut build_tools = Vec::new();
     for p in procs_list {
         if procs::is_build_tool(&p.tool, &extra_tools) {
+            build_tools.push(p);
             for d in &p.dirs {
                 if let Some(fp) = find_project(d) {
                     let e = builds.entry(fp.path.clone()).or_default();
@@ -1955,19 +2022,22 @@ fn build_report(
         if let Some(s) = size.filter(|s| s.newest > 0) {
             raw.last_used = raw.last_used.max(Some(s.newest));
         }
+        // File dates say when the content was written, wherever that was: an npm package
+        // unpacked a minute ago is all from 1985. Untouched here since then takes both.
+        if rule.min_age_days > 0 && !raw.is_virtual {
+            raw.last_used = raw.last_used.max(crate::fsutil::changed_at(&raw.path));
+        }
         rule.min_age_days == 0 || raw.last_used.is_none_or(|t| crate::util::days_since(t) >= rule.min_age_days as i64)
     });
 
     // These checks can walk folders or query Git. Run them in the scan
     // pool and repeat them for cached items, whose indexes may have changed.
-    let protected_contents: HashMap<_, _> = kept.par_iter().filter_map(|raw| {
-        let rule = cat.rule(&raw.rule)?;
-        let orphan = raw.meta.get("orphan_root").and_then(Value::as_str).map(Path::new);
-        crate::clean::check_container(rule, &raw.path, raw.meta.get("inner"))
-            .and_then(|_| crate::clean::artifact_index_check(rule, &raw.path, orphan))
-            .err().map(|reason| (raw.path.clone(), reason))
-    }).collect();
-    let credential_checks = crate::credentials::checks(&kept, cat);
+    let (mut protected_contents, (folders, credential_checks)) = rayon::join(
+        || containers::git_checks(&kept, cat),
+        || rayon::join(|| checks.inspect(&kept, cat, dirs), || crate::credentials::checks(&kept, cat)),
+    );
+    protected_contents.extend(folders);
+    trace(&started, "inspected contents");
     let safety = crate::safety::Safety::new(&cfg.safety);
     let mut items: Vec<Item> = vec![];
     for mut raw in kept {
@@ -2024,7 +2094,7 @@ fn build_report(
             }
             i
         });
-        let verdict = classify(&raw, rule, cat, cfg, &safety, info.as_ref(), procs_list, &extra_tools);
+        let verdict = classify(&raw, rule, cat, cfg, &safety, info.as_ref(), procs_list, &build_tools);
         let (mut tier, mut reasons, mut risks) = (verdict.tier, verdict.reasons, verdict.risks);
         if let Some(k) = tool_kept.get(raw.path.to_string_lossy().as_ref()) {
             tool_keeps(k, sized.bytes, now(), &mut tier, &mut reasons, &mut risks);
@@ -2142,6 +2212,8 @@ fn build_report(
             recommend,
         });
     }
+    let allowed_roots = crate::clean::safe_configured_roots(&cfg.roots);
+    offer::settle(&mut items, cat, &allowed_roots);
     items.sort_by(|a, b| b.bytes.cmp(&a.bytes));
 
     // Buckets.
@@ -2261,7 +2333,7 @@ fn build_report(
         report_only_bytes: items_report_only_bytes,
         growth: None,
     };
-    report.plans = crate::plan::summaries(cat, &report, &crate::clean::safe_configured_roots(&cfg.roots));
+    report.plans = crate::plan::summaries(cat, &report, &allowed_roots);
     report
 }
 
@@ -2655,8 +2727,12 @@ pub struct Index {
     pub version: u32,
     pub fingerprint: String,
     pub event_id: u64,
+    #[serde(default)]
+    journal: Option<[u8; 16]>,
     pub full_at: i64,
     pub updated_at: i64,
+    #[serde(default)]
+    containers: containers::Checks,
     pub roots: Vec<PathBuf>,
     pub raws: Vec<Raw>,
     pub projects: Vec<FoundProject>,
@@ -2868,25 +2944,36 @@ fn scan_incremental_in(cfg: &Config, cat: &Catalog, opts: &ScanOptions) -> Optio
         return full_walk_because(&started, format!("settings changed: {}", what));
     }
     trace(&started, "load");
+    let journal = crate::fsevents::data_journal();
+    if journal.is_none() || journal != idx.journal {
+        return full_walk_because(&started, "file-change journal changed or unavailable".into());
+    }
     let new_id = crate::fsevents::current_id();
     // The journal replay mostly waits on fseventsd: meanwhile, do the work that does not
     // depend on what changed.
     let since = idx.event_id;
+    if since == 0 || since > new_id {
+        return full_walk_because(&started, "invalid file-change journal position".into());
+    }
     let wroots = watch_roots(&roots);
     let (changes, all_candidates, cheap_base, procs_list) = std::thread::scope(|s| {
         let replay = s.spawn(|| crate::fsevents::changes_since(&wroots, since, new_id, std::time::Duration::from_secs(20)));
-        let candidates = path_candidates(cat);
-        let cheap = cheap_providers_except_simulators(cat);
-        let procs_list = procs::list();
+        let (candidates, (cheap, procs_list)) = rayon::join(
+            || path_candidates(cat),
+            || rayon::join(|| cheap_providers_except_simulators(cat), procs::list),
+        );
         (replay.join().ok().flatten(), candidates, cheap, procs_list)
     });
     let Some(changes) = changes else {
         return full_walk_because(&started, "file-change journal did not answer in time".into());
     };
-    if changes.lost {
+    if changes.lost || crate::fsevents::data_journal() != journal {
         return full_walk_because(&started, "file-change journal lost events".into());
     }
     trace(&started, "replay");
+    let gated = gated_on(cat);
+    let mut checks = if gated == idx.gated_on { idx.containers } else { containers::Checks::default() };
+    checks.invalidate(&changes);
     let state = state_dir();
     let changed: Vec<PathBuf> = changes.paths.into_iter().filter(|p| !p.starts_with(&state)).collect();
     if let Some(d) = changes.rescan_dirs.iter().find(|d| roots.iter().any(|r| d.starts_with(r) || r.starts_with(d))) {
@@ -2901,7 +2988,6 @@ fn scan_incremental_in(cfg: &Config, cat: &Catalog, opts: &ScanOptions) -> Optio
     let mut raws = idx.raws;
     // A process without Full Disk Access drops what a process with it found, and one that
     // gained rules asks the slow providers (app leftovers) again.
-    let gated = gated_on(cat);
     let off: HashSet<&str> = cat.rules.iter().filter(|r| !r.enabled).map(|r| r.id.as_str()).collect();
     raws.retain(|r| !off.contains(r.rule.as_str()));
     let gained_access = gated.iter().any(|g| !idx.gated_on.contains(g));
@@ -3008,21 +3094,34 @@ fn scan_incremental_in(cfg: &Config, cat: &Catalog, opts: &ScanOptions) -> Optio
             changed_in.entry(k).or_default().push(form);
         }
     }
-    raws.par_iter_mut().for_each(|r| {
-        if r.is_virtual || !dirty.contains(&r.path) || r.origin == "worktree" {
-            return;
-        }
-        let below: Vec<&Path> = changed_in.get(&r.path).map(|v| v.iter().map(|p| p.as_path()).collect()).unwrap_or_default();
+    let resize = |path: &Path, exclude: &HashSet<PathBuf>| {
+        let below: Vec<&Path> = changed_in.get(path).map(|v| v.iter().map(|p| p.as_path()).collect()).unwrap_or_default();
         let t = Instant::now();
-        let sized = if fresh.contains(&r.path) {
-            ctx.size_path(&r.path, &descendants(&r.path))
+        let sized = if fresh.contains(path) {
+            ctx.size_path(path, exclude)
         } else {
-            ctx.size_path_delta(&r.path, &descendants(&r.path), &below)
+            ctx.size_path_delta(path, exclude, &below)
         };
         if std::env::var_os("POO_TRACE").is_some() {
-            eprintln!("resized {:>5} ms  {} changed  {}", t.elapsed().as_millis(), below.len(), r.path.display());
+            eprintln!("resized {:>5} ms  {} changed  {}", t.elapsed().as_millis(), below.len(), path.display());
         }
-        if let Some(s) = sized {
+        sized
+    };
+    raws.par_iter_mut().for_each(|r| {
+        // Global exclusions aren't final until providers and path rules agree.
+        // A provisional measurement would pollute the memo and consume hard links.
+        if r.is_virtual || !dirty.contains(&r.path) || matches!(r.origin.as_str(), "worktree" | "global") {
+            return;
+        }
+        if refresh_slow && r.origin == "slow" {
+            // The provider may drop this item or hand it to a path rule.
+            // Even if it times out and keeps the old row, size the final
+            // owner once so a discarded walk never consumes its hard links.
+            r.sized = None;
+            r.last_used = None;
+            return;
+        }
+        if let Some(s) = resize(&r.path, &descendants(&r.path)) {
             r.sized = Some(s);
             r.last_used = None;
         }
@@ -3160,7 +3259,7 @@ fn scan_incremental_in(cfg: &Config, cat: &Catalog, opts: &ScanOptions) -> Optio
     raws.retain(|r| r.origin != "global" && r.origin != "provider");
     let all_claimed = PathIndex::new(claimed.iter().map(|p| p.as_path()));
     trace(&started, "candidates");
-    let globals: Vec<Raw> = candidates
+    let globals: Vec<_> = candidates
         .par_iter()
         .filter_map(|(path, rule, _)| {
             // Reuse the old size unless an item appeared inside it since: that one is counted
@@ -3168,16 +3267,29 @@ fn scan_incremental_in(cfg: &Config, cat: &Catalog, opts: &ScanOptions) -> Optio
             let excl: HashSet<PathBuf> = all_claimed.below(path).map(|p| p.to_path_buf()).collect();
             // The same children left out as last time, too: one that is no longer an item
             // counts here again.
-            if let Some(old) = old_global.get(path) {
-                if old.rule == rule.id && excl.iter().all(|p| known.contains(p)) && old.sized_without.len() == excl.len() && old.sized_without.iter().all(|p| excl.contains(p)) {
-                    return Some(old.clone());
+            if let Some(old) = old_global.get(path).filter(|old| {
+                old.rule == rule.id && excl.iter().all(|p| known.contains(p)) && old.sized_without.len() == excl.len()
+                    && old.sized_without.iter().all(|p| excl.contains(p))
+            }) {
+                let mut raw = old.clone();
+                if dirty.contains(path) {
+                    raw.sized = Some(resize(path, &excl)?);
+                    raw.last_used = None;
                 }
+                return Some((raw, false));
             }
-            let (s, children) = ctx.size_path(path, &excl)?;
-            Some(Raw { path: path.clone(), name: path_label(path, rule), rule: rule.id.clone(), sized: Some((s, children)), sized_without: sorted(excl), disjoint: true, origin: "global".into(), ..Default::default() })
+            let sized = ctx.size_path(path, &excl)?;
+            let raw = Raw { path: path.clone(), name: path_label(path, rule), rule: rule.id.clone(), sized: Some(sized),
+                sized_without: sorted(excl), disjoint: true, origin: "global".into(), ..Default::default() };
+            Some((raw, true))
         })
         .collect();
-    raws.extend(globals);
+    for (raw, new_scope) in globals {
+        if new_scope {
+            dirty.insert(raw.path.clone());
+        }
+        raws.push(raw);
+    }
     let providers_now: Vec<Raw> = cheap
         .into_par_iter()
         .map(|mut r| {
@@ -3236,24 +3348,23 @@ fn scan_incremental_in(cfg: &Config, cat: &Catalog, opts: &ScanOptions) -> Optio
         .cloned()
         .collect();
     if let Some(rule) = wt_rule {
-        let need_paths: HashSet<PathBuf> = need.iter().map(|p| p.path.clone()).collect();
-        raws.retain(|r| !(r.origin == "worktree" && need_paths.contains(&r.path)));
-        let non_wt: Vec<Raw> = raws.iter().filter(|r| r.origin != "worktree").cloned().collect();
-        let (fresh, next) = worktree_items(rule, cat, &need, &non_wt, &ctx, cfg);
-        next_pr_check = next_pr_check.into_iter().chain(next).min();
-        raws.extend(fresh);
-        let nested_sizes: HashMap<PathBuf, u64> = raws.iter().filter(|r| r.origin != "worktree" && !r.is_virtual).fold(HashMap::new(), |mut m, r| {
-            *m.entry(r.path.clone()).or_default() += r.sized.as_ref().map_or(0, |s| s.0.bytes);
-            m
-        });
-        let nested_index = PathIndex::new(nested_sizes.keys().map(|p| p.as_path()));
-        let nested_bytes: Vec<u64> = raws
-            .iter()
-            .filter(|r| r.origin == "worktree")
-            .map(|r| nested_index.below(&r.path).map(|p| nested_sizes[p]).sum())
-            .collect();
-        for (r, b) in raws.iter_mut().filter(|r| r.origin == "worktree").zip(nested_bytes) {
-            r.nested_bytes = b;
+        if !need.is_empty() {
+            let need_paths: HashSet<&Path> = need.iter().map(|p| p.path.as_path()).collect();
+            raws.retain(|r| !(r.origin == "worktree" && need_paths.contains(r.path.as_path())));
+            let (fresh, next) = worktree_items(rule, cat, &need, &raws, &ctx, cfg);
+            next_pr_check = next_pr_check.into_iter().chain(next).min();
+            raws.extend(fresh);
+        }
+        if raws.iter().any(|r| r.origin == "worktree") {
+            let index = PathIndex::new(raws.iter().map(|r| r.path.as_path()));
+            let nested_bytes: Vec<u64> = raws.iter().filter(|r| r.origin == "worktree").map(|r| {
+                index.entries_below(&r.path).map(|(_, i)| &raws[i])
+                    .filter(|child| child.origin != "worktree" && !child.is_virtual)
+                    .filter_map(|child| child.sized.as_ref().map(|s| s.0.bytes)).sum()
+            }).collect();
+            for (r, b) in raws.iter_mut().filter(|r| r.origin == "worktree").zip(nested_bytes) {
+                r.nested_bytes = b;
+            }
         }
     }
     // Worktrees that are gone.
@@ -3265,31 +3376,38 @@ fn scan_incremental_in(cfg: &Config, cat: &Catalog, opts: &ScanOptions) -> Optio
     if detected {
         warnings.push(cfg.detected_roots_note());
     }
-    let remeasured: HashSet<PathBuf> = dirty.iter().cloned().collect();
-    let live: HashSet<PathBuf> = raws.iter().filter(|r| !r.is_virtual).map(|r| r.path.clone()).collect();
-    let mut dirs: Vec<(PathBuf, Sized)> = old_dirs
+    let live: HashSet<&Path> = raws.iter().filter(|r| !r.is_virtual).map(|r| r.path.as_path()).collect();
+    // Keep the measurements under a reused branch. Otherwise a single
+    // sibling edit erases finer-grained measurements for the next scan.
+    // New measurements take precedence if an item was subsequently rebuilt.
+    let reused = std::mem::take(&mut *ctx.reused.lock().unwrap());
+    let mut dirs = std::mem::take(&mut *ctx.big.lock().unwrap());
+    dirs.extend(old_dirs
         .into_iter()
         .filter(|(p, _)| {
-            let mut under_live = false;
+            let mut in_reused = false;
             for a in p.ancestors() {
-                if remeasured.contains(a) {
-                    return false;
+                let was_owner = known.contains(a);
+                let is_owner = live.contains(a);
+                if was_owner || is_owner {
+                    return was_owner && is_owner && (!dirty.contains(a) || in_reused);
                 }
-                under_live |= live.contains(a);
+                in_reused |= reused.contains(a);
             }
-            under_live
-        })
-        .collect();
-    dirs.extend(std::mem::take(&mut *ctx.big.lock().unwrap()));
+            false
+        }));
     dirs.sort_by(|a, b| a.0.cmp(&b.0));
     dirs.dedup_by(|a, b| a.0 == b.0);
-    save_index(&Index {
+    trim_breakdowns(&mut raws);
+    let mut index = Index {
         version: INDEX_VERSION,
+        containers: checks,
         fingerprint: idx.fingerprint,
         parts: idx.parts,
         gated_on: gated,
         full_reason: idx.full_reason,
         brew_sig: brew_sig_now,
+        journal,
         event_id: new_id,
         full_at: idx.full_at,
         updated_at: now(),
@@ -3300,11 +3418,13 @@ fn scan_incremental_in(cfg: &Config, cat: &Catalog, opts: &ScanOptions) -> Optio
         next_pr_check,
         slow_at,
         dirs,
-    });
-    trace(&started, "index");
+    };
     warnings.extend(blocked_warnings());
-    let mut report = build_report(cfg, cat, raws, projects, &procs_list, roots, warnings, started, opts);
+    let mut report = build_report(cfg, cat, raws, projects, &procs_list, roots, warnings, started, opts, &mut index.containers, &index.dirs);
     trace(&started, "report");
+    save_index(&index);
+    trace(&started, "index");
+    report.duration_ms = started.elapsed().as_millis() as u64;
     report.warnings.retain(|w| !w.is_empty());
     Some(report)
 }

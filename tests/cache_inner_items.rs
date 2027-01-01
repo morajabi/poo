@@ -52,13 +52,10 @@ fn cache_items_add_up_and_keep_whats_listed() {
     std::fs::write(t.join("proj/target/CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55\n").unwrap();
     std::fs::write(t.join("proj/target/debug/bin"), vec![2u8; 400_000]).unwrap();
     std::fs::write(t.join("scratch.bin"), vec![3u8; 100_000]).unwrap();
-    // Make the temp entry old so junk.temp reports it.
-    let old = "202001010000";
-    for p in [&t, &t.join("proj"), &t.join("proj/src"), &t.join("scratch.bin"), &t.join("proj/Cargo.toml")] {
-        std::process::Command::new("touch").args(["-h", "-t", old]).arg(p).status().unwrap();
-    }
-
-    std::fs::write(base.join("poo/config/config.toml"), "[scan]\nmin_item_bytes = 100000\n").unwrap();
+    // This is about sizes, not age: nothing made just now counts as untouched, whatever its
+    // dates say, so list temp entries of any age.
+    let config = "[scan]\nmin_item_bytes = 100000\n\n[rule_overrides.\"junk.temp\"]\nmin_age_days = 0\n";
+    std::fs::write(base.join("poo/config/config.toml"), config).unwrap();
     std::env::set_var("HOME", &home);
     std::env::set_var("TMPDIR", &tmp);
     std::env::set_var("POO_HOME", base.join("poo"));

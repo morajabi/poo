@@ -168,6 +168,9 @@ pub fn readable_many(paths: &[PathBuf]) -> Vec<bool> {
 /// someone answers a prompt. Probed once per folder per run, off-thread; a folder that
 /// does not answer is skipped and reported, never waited on.
 pub fn answers(dir: &Path) -> bool {
+    if let Some(ok) = probe_cache().lock().unwrap().get(dir) {
+        return *ok;
+    }
     probe_many(std::slice::from_ref(&dir.to_path_buf()));
     probe_cache().lock().unwrap().get(dir).copied().unwrap_or(true)
 }
@@ -323,6 +326,9 @@ pub struct SizeCtx {
     pub big: Mutex<Vec<(PathBuf, Sized)>>,
     /// Sizes of big folders from the last scan (incremental scans).
     pub memo: HashMap<PathBuf, Sized>,
+    /// Roots actually reused while sizing a changed item. Their children
+    /// are still valid even though the item itself was dirty.
+    pub(crate) reused: Mutex<HashSet<PathBuf>>,
 }
 
 #[derive(Debug, Default, Clone, Copy, serde::Serialize, serde::Deserialize)]
@@ -351,6 +357,20 @@ impl Sized {
     }
 }
 
+/// A folder containing hard links cannot be memoized independently of its
+/// siblings. Its total depends on which inodes this walk has already counted.
+#[derive(Default, Clone, Copy)]
+struct Subtree {
+    size: Sized,
+    linked: bool,
+}
+
+impl Subtree {
+    fn add(self, other: Self) -> Self {
+        Self { size: self.size.add(other.size), linked: self.linked || other.linked }
+    }
+}
+
 impl SizeCtx {
     /// A context that records big folders and reuses `memo` for untouched branches.
     pub fn recording(memo: HashMap<PathBuf, Sized>) -> Self {
@@ -369,67 +389,31 @@ impl SizeCtx {
 
     /// Sizes a directory tree without following symlinks or crossing devices.
     pub fn size_dir(&self, path: &Path, dev: u64, exclude: &HashSet<PathBuf>) -> Sized {
+        self.subtree(path, dev, exclude, None).size
+    }
+
+    fn subtree(&self, path: &Path, dev: u64, exclude: &HashSet<PathBuf>, changed: Option<&[&Path]>) -> Subtree {
         if self.cancel.load(Ordering::Relaxed) {
-            return Sized::default();
+            return Subtree::default();
         }
-        let entries = read_entries(path);
-        self.size_entries(&entries, dev, exclude).0
+        self.measure::<false>(&read_entries(path), dev, exclude, changed).0
     }
 
     /// Sizes already-read entries and returns per-child sizes for breakdowns.
     pub fn size_entries(&self, entries: &[Entry], dev: u64, exclude: &HashSet<PathBuf>) -> (Sized, Vec<Child>) {
-        let mut total = Sized::default();
-        let mut children = Vec::with_capacity(entries.len());
-        let mut dirs = vec![];
-        for e in entries {
-            if !exclude.is_empty() && exclude.contains(&e.path) {
-                continue;
-            }
-            if e.is_dir && !e.is_symlink {
-                if e.dev != dev {
-                    continue;
-                }
-                dirs.push(e);
-                continue;
-            }
-            let b = self.file_bytes(e);
-            total.bytes += b;
-            total.frees += if b == 0 { 0 } else { e.private.min(b) };
-            total.files += 1;
-            total.newest = total.newest.max(e.mtime);
-            children.push(Child { name: e.name.clone(), bytes: b });
-        }
-        self.files.fetch_add(total.files, Ordering::Relaxed);
-        self.bytes.fetch_add(total.bytes, Ordering::Relaxed);
-        let sub: Vec<(String, Sized)> = dirs
-            .par_iter()
-            .map(|d| {
-                let mut s = self.size_dir(&d.path, dev, exclude);
-                s.bytes += d.alloc;
-                s.frees += d.alloc;
-                self.remember(&d.path, s);
-                (d.name.clone(), s)
-            })
-            .collect();
-        for (name, s) in sub {
-            children.push(Child { name, bytes: s.bytes });
-            total = total.add(s);
-        }
-        children.sort_by(|a, b| b.bytes.cmp(&a.bytes));
-        (total, children)
+        let (tree, children) = self.measure::<true>(entries, dev, exclude, None);
+        (tree.size, children)
     }
 
-    fn remember(&self, path: &Path, s: Sized) {
-        if self.record && s.bytes >= MEMO_MIN_BYTES {
-            self.big.lock().unwrap().push((path.to_path_buf(), s));
-        }
-    }
-
-    /// Like `size_entries`, but subfolders with no change below them reuse their size from
-    /// `memo`. `changed` lists folders whose contents changed, all inside the folder.
-    fn size_entries_delta(&self, entries: &[Entry], dev: u64, exclude: &HashSet<PathBuf>, changed: &[&Path]) -> (Sized, Vec<Child>) {
+    /// Only the root of an item needs a sorted breakdown. At every deeper
+    /// level, accumulate the same sizes without cloning or sorting names.
+    /// Only a journal-backed measurement (Some) can reuse unchanged branches.
+    fn measure<const BREAKDOWN: bool>(
+        &self, entries: &[Entry], dev: u64, exclude: &HashSet<PathBuf>, changed: Option<&[&Path]>,
+    ) -> (Subtree, Vec<Child>) {
         let mut total = Sized::default();
-        let mut children = Vec::with_capacity(entries.len());
+        let mut linked = false;
+        let mut children = if BREAKDOWN { Vec::with_capacity(entries.len()) } else { Vec::new() };
         let mut dirs = vec![];
         for e in entries {
             if !exclude.is_empty() && exclude.contains(&e.path) {
@@ -441,40 +425,65 @@ impl SizeCtx {
                 }
                 continue;
             }
+            linked |= e.nlink > 1;
             let b = self.file_bytes(e);
             total.bytes += b;
             total.frees += if b == 0 { 0 } else { e.private.min(b) };
             total.files += 1;
             total.newest = total.newest.max(e.mtime);
-            children.push(Child { name: e.name.clone(), bytes: b });
+            if BREAKDOWN {
+                children.push(Child { name: e.name.clone(), bytes: b });
+            }
         }
-        let sub: Vec<(String, Sized)> = dirs
-            .par_iter()
-            .map(|d| {
-                let below: Vec<&Path> = changed.iter().copied().filter(|c| c.starts_with(&d.path)).collect();
-                let s = match self.memo.get(&d.path) {
-                    Some(m) if below.is_empty() => *m,
-                    _ => {
-                        let mut s = if below.is_empty() {
-                            self.size_dir(&d.path, dev, exclude)
-                        } else {
-                            self.size_entries_delta(&read_entries(&d.path), dev, exclude, &below).0
-                        };
-                        s.bytes += d.alloc;
-                        s.frees += d.alloc;
-                        s
+        if total.files > 0 {
+            self.files.fetch_add(total.files, Ordering::Relaxed);
+            self.bytes.fetch_add(total.bytes, Ordering::Relaxed);
+        }
+        let mut tree = Subtree { size: total, linked };
+        let measure_dir = |d: &Entry| {
+            let below: Vec<&Path> = changed.unwrap_or_default().iter().copied().filter(|c| c.starts_with(&d.path)).collect();
+            let cached = changed.filter(|_| below.is_empty()).and_then(|_| self.memo.get(&d.path));
+            let sub = match cached {
+                Some(m) => {
+                    if self.record {
+                        self.reused.lock().unwrap().insert(d.path.clone());
                     }
-                };
-                self.remember(&d.path, s);
-                (d.name.clone(), s)
-            })
-            .collect();
-        for (name, s) in sub {
-            children.push(Child { name, bytes: s.bytes });
-            total = total.add(s);
+                    Subtree { size: *m, linked: false }
+                }
+                None => {
+                    let changes = (!below.is_empty()).then_some(below.as_slice());
+                    let mut s = self.subtree(&d.path, dev, exclude, changes);
+                    s.size.bytes += d.alloc;
+                    s.size.frees += d.alloc;
+                    s
+                }
+            };
+            if self.record && !sub.linked && sub.size.bytes >= MEMO_MIN_BYTES {
+                self.big.lock().unwrap().push((d.path.clone(), sub.size));
+            }
+            sub
+        };
+        if let [dir] = dirs.as_slice() {
+            let sub = measure_dir(dir);
+            tree = tree.add(sub);
+            if BREAKDOWN {
+                children.push(Child { name: dir.name.clone(), bytes: sub.size.bytes });
+            }
+        } else if dirs.len() > 1 {
+            let sub = dirs.par_iter().copied().map(measure_dir);
+            if BREAKDOWN {
+                for (dir, s) in dirs.iter().zip(sub.collect::<Vec<_>>()) {
+                    children.push(Child { name: dir.name.clone(), bytes: s.size.bytes });
+                    tree = tree.add(s);
+                }
+            } else {
+                tree = tree.add(sub.reduce(Subtree::default, Subtree::add));
+            }
         }
-        children.sort_by(|a, b| b.bytes.cmp(&a.bytes));
-        (total, children)
+        if BREAKDOWN {
+            children.sort_by_key(|child| std::cmp::Reverse(child.bytes));
+        }
+        (tree, children)
     }
 
     /// Re-measures a folder after `changed` folders inside it changed, reusing remembered
@@ -485,7 +494,8 @@ impl SizeCtx {
             return self.size_path(path, exclude);
         }
         let entries = read_entries(path);
-        let (mut s, children) = self.size_entries_delta(&entries, md.dev(), exclude, changed);
+        let (tree, children) = self.measure::<true>(&entries, md.dev(), exclude, Some(changed));
+        let mut s = tree.size;
         s.bytes += md.blocks() * 512;
         s.frees += md.blocks() * 512;
         Some((s, children))
@@ -617,6 +627,17 @@ pub fn mtime(path: &Path) -> Option<i64> {
         .ok()
         .and_then(|m| m.modified().ok())
         .map(system_time_secs)
+}
+
+/// When this file or folder was last put here or changed here: its status change time, which
+/// unpacking, copying and `touch` cannot backdate (they can set `mtime`). For a folder that
+/// covers what was added to or removed from it, not changes deeper down.
+pub fn changed_at(path: &Path) -> Option<i64> {
+    let md = std::fs::symlink_metadata(path).ok()?;
+    #[cfg(unix)]
+    return Some(md.ctime());
+    #[cfg(windows)]
+    return md.created().ok().map(system_time_secs);
 }
 
 pub fn dev_of(path: &Path) -> Option<u64> {

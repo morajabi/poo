@@ -46,8 +46,8 @@ struct AreaSummary: Identifiable, Hashable {
     static func key(bucket: String, group: String) -> String { bucket + "/" + group }
     static func key(_ i: Item) -> String { key(bucket: i.bucket, group: i.group) }
 
-    /// Areas with something not in use, biggest first.
-    static func notInUse(_ r: Report) -> [AreaSummary] {
+    /// Areas with something not in use, biggest first; `only` counts just these items.
+    static func notInUse(_ r: Report, only ids: Set<String>? = nil) -> [AreaSummary] {
         let visible = Dictionary(uniqueKeysWithValues: r.visibleBuckets.map { ($0.id, $0) })
         var totals: [String: UInt64] = [:]
         var unused: [String: [Item]] = [:]
@@ -57,7 +57,7 @@ struct AreaSummary: Identifiable, Hashable {
             let k = key(i)
             buckets[k] = b
             totals[k, default: 0] += i.bytes
-            if i.status == .notInUse { unused[k, default: []].append(i) }
+            if i.status == .notInUse, ids?.contains(i.id) ?? true { unused[k, default: []].append(i) }
         }
         return unused.compactMap { k, items -> AreaSummary? in
             guard let b = buckets[k], let first = items.first else { return nil }

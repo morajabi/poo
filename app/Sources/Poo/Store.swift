@@ -78,6 +78,11 @@ final class Store {
     private(set) var areas: [AreaSummary] = []
     /// Cleanable items nothing is using, biggest first.
     private(set) var notInUse: [Item] = []
+    /// What the panel's Clean buttons take on the spot: not in use, and safe without a review.
+    private(set) var quickItems: [Item] = []
+    /// `quickItems` by area, for the panel: its totals are what a click cleans, nothing more.
+    private(set) var quickAreas: [AreaSummary] = []
+    var quickBytes: UInt64 { quickAreas.reduce(0) { $0 + $1.reclaim } }
     /// The biggest items Poo can act on, for the overview.
     private(set) var largest: [Item] = []
     /// Report-only items (Elsewhere on This Mac), biggest first.
@@ -99,13 +104,15 @@ final class Store {
         reportOnly = (report?.items ?? []).filter(\.isReportOnly).sorted { $0.total_bytes > $1.total_bytes }
         if !reportOnly.isEmpty { report?.separateReportOnlyItems(reportOnly) }
         guard let r = report else {
-            areas = []; notInUse = []; bigDownloads = []; largest = []; itemIndex = [:]
+            areas = []; notInUse = []; quickItems = []; quickAreas = []; bigDownloads = []; largest = []; itemIndex = [:]
             return
         }
         largest = Array(r.items.filter { !$0.isReportOnly }.sorted { $0.total_bytes > $1.total_bytes }.prefix(12))
         bigDownloads = r.items.filter(\.isBigDownload).sorted { $0.total_bytes > $1.total_bytes }
         areas = AreaSummary.notInUse(r)
         notInUse = r.items.filter { $0.status == .notInUse && $0.isCleanable }.sorted { $0.total_bytes > $1.total_bytes }
+        quickItems = CleanMode.safe.allowed(in: notInUse)
+        quickAreas = AreaSummary.notInUse(r, only: Set(quickItems.map(\.id)))
         var idx: [String: Int] = [:]
         idx.reserveCapacity(r.items.count)
         for (n, i) in r.items.enumerated() { idx[i.id] = n }

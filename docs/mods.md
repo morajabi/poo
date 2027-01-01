@@ -100,7 +100,8 @@ action = "delete"          # delete | trash | command
   (every folder in `~/Library/Caches`). `files = true` includes files among those
   children, `extensions` restricts them, `exclude` skips names (globs), `path_excludes` skips
   full paths containing any of these texts, `min_age_days`
-  keeps only entries untouched for a while, `min_bytes` drops small ones,
+  keeps only entries untouched for a while (since they were put there, too: files unpacked
+  today keep their old dates), `min_bytes` drops small ones,
   `contents = true` cleans what is inside but keeps the folder, `system = true` allows a
   location outside your home folder.
   An exact path in one rule beats the same path produced by another rule's `each`, and a
@@ -187,7 +188,12 @@ Every item carries `risks`. Each risk names the mode that may clean it anyway:
 |---|---|---|
 | `safe` | (default) | items without risks; plans and schedules only ever use this |
 | `in-use` | `--include-in-use` | `recent`, `agent-active`, `review`, `whole-checkout`, `dirty` (poo stashes the real changes first, never build output), `credential` and `credential-check-incomplete` (a build folder holding a file named like a key or `.env`, or one poo could not finish checking) |
-| `dangerous` | `--dangerously-include-protected` | `build-running`, `app-running` (also a running program started from inside the item, such as a Claude Code version a session still runs), `data`, `protected`, `unreachable-commits` (saved to a `poo/<name>` branch first), `git-operation` (a bisect, rebase, merge, cherry-pick or revert paused in a worktree, which removal loses), paths outside your home folder except system trees (your own `roots` on an external drive need no flag) |
+| `dangerous` | `--dangerously-include-protected` | `build-running`, `app-running` (also a running program started from inside the item, such as a Claude Code version a session still runs), `data`, `protected`, `unreachable-commits` (saved to a `poo/<name>` branch first), `git-operation` (a bisect, rebase, merge, cherry-pick or revert paused in a worktree, which removal loses), `safety-floor` (paths outside your home and temp folders except system trees; your own `roots` on an external drive need no flag) |
+
+A scan asks the same safety floor the clean does, so what counts as not in use is what a
+plain clean takes. An item below the floor is kept, and one no mode can clean (reached through
+a symlink) is shown with the reason and no clean. A folder that is also listed at its real path
+is listed once, there.
 
 Status labels people see: junk, unused (cold), idle, in use (warm), active now (hot), check
 first (review), kept (protected).

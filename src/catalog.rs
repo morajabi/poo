@@ -66,6 +66,11 @@ pub struct NameSet {
 
 impl NameSet {
     fn new(patterns: &[String]) -> Result<NameSet, String> {
+        // Most artifact names are one or two literal components, tested
+        // against every folder. Leave separators and escapes to globset.
+        if patterns.iter().all(|p| !p.contains(['*', '?', '[', ']', '{', '}', '/', '\\'])) {
+            return Ok(NameSet { raw: patterns.to_vec(), ..Default::default() });
+        }
         let mut b = GlobSetBuilder::new();
         let mut globs = vec![];
         for p in patterns {
@@ -83,12 +88,18 @@ impl NameSet {
         self.raw.is_empty()
     }
     pub fn matches(&self, name: &str) -> bool {
-        self.set.as_ref().map(|s| s.is_match(name)).unwrap_or(false)
+        if self.globs.is_empty() {
+            return self.raw.iter().any(|s| s == name);
+        }
+        self.set.as_ref().is_some_and(|s| s.is_match(name))
     }
     pub fn any(&self, names: &[String]) -> bool {
         names.iter().any(|n| self.matches(n))
     }
     pub fn all(&self, names: &[String]) -> bool {
+        if self.globs.is_empty() {
+            return self.raw.iter().all(|p| names.contains(p));
+        }
         self.globs.iter().all(|g| names.iter().any(|n| g.is_match(n)))
     }
 }
@@ -170,7 +181,7 @@ impl Rule {
                 std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
             }).and_then(Path::parent).is_some_and(|p| p.join(file).is_file())
         });
-        self.matches_artifact_with_context(name, path, parent, children, context)
+        context && self.matches_layout(name, path, parent, children)
     }
 
     /// `params.parent_name`: the folder it sits in has this name (output inside another
@@ -180,12 +191,11 @@ impl Rule {
     }
 
     pub(crate) fn matches_artifact_with_context(&self, name: &str, path: &Path, parent: &[String], children: &[String], context: bool) -> bool {
-        if !context || !self.parent_name_matches(path) {
-            return false;
-        }
-        if self.kind != RuleKind::Artifact || !self.names.matches(name) {
-            return false;
-        }
+        context && self.artifact_name_matches(name) && self.parent_name_matches(path)
+            && self.matches_layout(name, path, parent, children)
+    }
+
+    fn matches_layout(&self, name: &str, path: &Path, parent: &[String], children: &[String]) -> bool {
         if !self.parent_any.is_empty() && !self.parent_any.any(parent) {
             return false;
         }
@@ -204,10 +214,12 @@ impl Rule {
             });
             if !matches { return false; }
         }
-        if !self.children_any.is_empty() && !self.children_any.any(children) {
+        // A missing required marker is enough to reject a broad name
+        // pattern, without testing each child against optional globs.
+        if !self.children_all.is_empty() && !self.children_all.all(children) {
             return false;
         }
-        if !self.children_all.is_empty() && !self.children_all.all(children) {
+        if !self.children_any.is_empty() && !self.children_any.any(children) {
             return false;
         }
         if !self.children_none.is_empty() && self.children_none.any(children) {
@@ -987,4 +999,30 @@ fn file_starts_with(path: &Path, prefix: &str) -> bool {
         return false;
     }
     buf == prefix.as_bytes()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fast_names_agree_with_globs() {
+        let names = ["target", "TARGET", "foo", "a.txt", "foo/bar", "{}", ".cache", "é", "x1", "*", "x?", ""].map(String::from);
+        for patterns in [
+            vec![], vec!["target"], vec!["target", "foo", ".cache", "é"], vec!["*.txt", "foo"],
+            vec!["x[12]"], vec!["{foo,x}"], vec![r"\*"], vec![r"x\?"], vec!["foo/bar"], vec![""],
+        ] {
+            let patterns: Vec<_> = patterns.into_iter().map(String::from).collect();
+            let set = NameSet::new(&patterns).unwrap();
+            let globs: Vec<_> = patterns.iter().map(|p| Glob::new(p).unwrap().compile_matcher()).collect();
+            for name in &names {
+                assert_eq!(set.matches(name), globs.iter().any(|g| g.is_match(name)), "{patterns:?} {name:?}");
+            }
+            for n in 0..=names.len() {
+                let part = &names[..n];
+                assert_eq!(set.all(part), globs.iter().all(|g| part.iter().any(|s| g.is_match(s))), "{patterns:?} {part:?}");
+            }
+        }
+        assert!(NameSet::new(&["bad[".into()]).is_err());
+    }
 }

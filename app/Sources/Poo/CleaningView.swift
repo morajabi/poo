@@ -72,20 +72,21 @@ struct CleaningView: View {
     private var finished: some View {
         let r = session.result
         let results = r?.results ?? []
+        let nothing = r?.cleanedNothing == true
         let skipped = results.filter { $0.status == "skipped" }
         let failed = results.filter { $0.status == "failed" }
         let notes = results.flatMap { $0.notes ?? [] }.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
         VStack(spacing: 14) {
             ZStack {
-                SuccessBurst()
-                Image(systemName: (r?.cancelled == true) ? "stop.circle.fill" : "checkmark.circle.fill")
+                if !nothing { SuccessBurst() }
+                Image(systemName: (r?.cancelled == true) ? "stop.circle.fill" : nothing ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
                     .font(.system(size: 44))
-                    .foregroundStyle((r?.cancelled == true) ? Color.secondary : Color.green)
+                    .foregroundStyle((r?.cancelled == true) ? Color.secondary : nothing ? Color.orange : Color.green)
                     .symbolEffect(.bounce, value: session.phase)
             }
             .frame(height: 80)
             VStack(spacing: 4) {
-                Text(session.dryRun ? "Would free \(Fmt.bytes(r?.freed_bytes ?? session.freedBytes))" : "Freed \(Fmt.bytes(r?.freed_bytes ?? session.freedBytes))")
+                Text(nothing ? "Nothing was cleaned" : session.dryRun ? "Would free \(Fmt.bytes(r?.freed_bytes ?? session.freedBytes))" : "Freed \(Fmt.bytes(r?.freed_bytes ?? session.freedBytes))")
                     .textStyle(.title2, weight: .semibold)
                     .monospacedDigit()
                 if let before = session.freeBefore, let after = session.freeAfter, !session.dryRun {
