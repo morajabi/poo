@@ -188,6 +188,17 @@ struct ItemRow: View {
     }
 }
 
+/// Under a clean's size when much of it was APFS clones: only this part is sure to come back.
+struct SharedSpaceNote: View {
+    let frees: UInt64
+
+    var body: some View {
+        Text("At least \(Fmt.bytes(frees)) becomes free space. The rest is shared with files that stay.")
+            .foregroundStyle(.secondary).monospacedDigit()
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 /// An item's size, with "frees X" under it when APFS sharing makes a clean return less.
 struct SizeLabel: View {
     var item: Item

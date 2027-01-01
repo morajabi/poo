@@ -150,6 +150,37 @@ tags = ["ai", "models", "llama-cpp"]
 stacks = ["ai", "llama-cpp"]
 description = "GGUF files llama.cpp tools fetched with -hf or --model-url."
 
+# QMD keeps its models and its search index in one cache folder. It only reads the models after
+# the download, so their dates say nothing about use, and system.xdg-cache skips the folder.
+[[rule]]
+id = "qmd.models"
+name = "QMD models"
+bucket = "ai"
+group = "Model weights"
+kind = "path"
+paths = ["~/.cache/qmd/models"]
+cost = "redownload"
+tier = "review"
+rebuild = "qmd downloads them again when it next needs them"
+tags = ["ai", "models", "qmd"]
+stacks = ["ai"]
+description = "GGUF models QMD runs for local search: embedding, reranking and query expansion."
+
+[[rule]]
+id = "qmd.index"
+name = "QMD search index"
+bucket = "elsewhere"
+group = "Search indexes"
+kind = "path"
+paths = ["~/.cache/qmd/*.sqlite", "~/.cache/qmd/*.sqlite-wal", "~/.cache/qmd/*.sqlite-shm"]
+cost = "data"
+action = "none"
+report_only = true
+tags = ["ai", "qmd", "index"]
+stacks = ["ai"]
+description = "QMD's index of your notes and docs, with their embeddings. Rebuilding it embeds every document again."
+recommend = "Keep each database and its write-ahead log together. `qmd cleanup` drops cached answers and orphaned entries and keeps the index."
+
 [[rule]]
 id = "models.misc"
 name = "Jan, GPT4All and DiffusionBee models"

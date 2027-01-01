@@ -152,6 +152,9 @@ While a scan is still running, a tool answers from the last report and the first
 `warnings` says how old that is. `clean` with ids picked from it does not wait: it checks
 each item again (used since the scan, a running build...) and skips what no longer holds.
 `clean` by plan, or with an id that report lacks, answers `busy` and cleans nothing.
+`bytes` and `freed_bytes` are sizes. `frees` (on items `total_frees`) is how much of that is
+sure to become free space: files shared with APFS clones that stay give nothing back. Tell
+the user `frees` when it is lower. `poo free` and plan `emergency` count it toward the target.
 A clean returns as soon as folders are moved aside; `erasing_bytes` in its result is
 what a background erase is still freeing, so `disk_free_after` catches up seconds later.
 

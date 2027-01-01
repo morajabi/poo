@@ -51,6 +51,12 @@ final class ModelTests: XCTestCase {
         XCTAssertNil(old.erasing_bytes)
         let new = try JSONDecoder().decode(CleanResult.self, from: Data((base + #","erasing_bytes":400}"#).utf8))
         XCTAssertEqual(new.erasing_bytes, 400)
+        XCTAssertNil(new.sharedFrees)
+        // `frees` is worth a line only when clones share enough of the size.
+        for (size, frees, shown) in [(600_000_000, 0, true), (600_000_000, 560_000_000, false), (40_000_000, 0, false), (600_000_000, 600_000_000, false)] as [(UInt64, UInt64, Bool)] {
+            let r = CleanResult(dry_run: false, freed_bytes: size, cleaned: 1, skipped: 0, failed: 0, disk_free_after: 0, results: [], frees: frees)
+            XCTAssertEqual(r.sharedFrees, shown ? frees : nil)
+        }
 
         let s = CleanSession(items: [], freeBefore: 4000)
         s.finish(new)

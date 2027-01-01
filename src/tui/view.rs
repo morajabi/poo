@@ -880,7 +880,7 @@ fn plans(f: &mut Frame, area: Rect, app: &mut App, th: &Theme) {
     f.render_widget(block, d);
     let w = inner.width as usize;
     let mut lines = vec![Line::from(Span::styled(p.description.clone(), th.dim())), Line::raw("")];
-    lines.push(Line::from(vec![Span::styled(bytes(p.bytes), th.good().add_modifier(Modifier::BOLD)), Span::styled(format!(" in {}", crate::util::plural(p.count as u64, "item")), th.dim())]));
+    lines.push(Line::from(vec![Span::styled(crate::util::to_free(p.bytes, p.frees), th.good().add_modifier(Modifier::BOLD)), Span::styled(format!(" in {}", crate::util::plural(p.count as u64, "item")), th.dim())]));
     if let Some(t) = p.target_bytes {
         lines.push(Line::from(Span::styled(format!("aims to free {}", bytes(t)), th.dim())));
     }
@@ -1100,11 +1100,11 @@ fn summary(f: &mut Frame, area: Rect, app: &mut App, th: &Theme) {
     let w = inner.width as usize;
     let mut lines = vec![];
     if res.dry_run {
-        lines.push(Line::from(vec![Span::styled("Would free ", th.text()), Span::styled(bytes(res.freed_bytes), th.good().add_modifier(Modifier::BOLD)), Span::styled("  ·  nothing was removed", th.dim())]));
+        lines.push(Line::from(vec![Span::styled("Would free ", th.text()), Span::styled(crate::util::freed(res.freed_bytes, res.frees), th.good().add_modifier(Modifier::BOLD)), Span::styled("  ·  nothing was removed", th.dim())]));
     } else {
         lines.push(Line::from(vec![
             Span::styled("Freed ", th.bold()),
-            Span::styled(bytes(res.freed_bytes), th.good().add_modifier(Modifier::BOLD)),
+            Span::styled(crate::util::freed(res.freed_bytes, res.frees), th.good().add_modifier(Modifier::BOLD)),
             Span::styled("  ·  free ", th.dim()),
             Span::raw(bytes(res.disk_free_before)),
             Span::styled(" → ", th.dim()),
@@ -1140,7 +1140,7 @@ fn summary(f: &mut Frame, area: Rect, app: &mut App, th: &Theme) {
             body.push(Line::from(vec![Span::raw("             "), Span::styled("↺ ", th.good()), Span::styled(n.clone(), th.dim())]));
         }
     }
-    if res.background_delete {
+    if res.background_delete && res.erasing_bytes > 0 {
         body.push(Line::raw(""));
         body.push(Line::from(Span::styled(format!("Erasing {} in the background; free space catches up as it finishes.", bytes(res.erasing_bytes)), th.dim())));
     }

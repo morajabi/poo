@@ -545,7 +545,7 @@ pub fn setup_brief(cfg: &Config, cat: &Catalog, r: &Report) -> String {
     push(&mut s, String::new());
     push(&mut s, "Plans right now:".into());
     for p in &r.plans {
-        push(&mut s, format!("- `{}` {}: {} in {}. {}", p.id, p.name, bytes(p.bytes), crate::util::plural(p.count as u64, "item"), p.description));
+        push(&mut s, format!("- `{}` {}: {} in {}. {}", p.id, p.name, crate::util::to_free(p.bytes, p.frees.unwrap_or(p.bytes)), crate::util::plural(p.count as u64, "item"), p.description));
     }
     push(&mut s, String::new());
 

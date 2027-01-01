@@ -13,7 +13,7 @@ fn item(path: &str) -> Item {
         group: "G".into(), tags: vec![], bytes: 1, total_bytes: 1, files: 1, last_used: None, tier: Tier::Cold,
         cost: Cost::None, reasons: vec![], rebuild: None, project: None, repo: None, agent: None,
         action: Action { kind: ActionKind::Delete, command: None }, risks: vec![], safeguards: vec![], children: vec![],
-        meta: BTreeMap::new(), frees: 0, report_only: false, recommend: None,
+        meta: BTreeMap::new(), frees: 0, total_frees: None, report_only: false, recommend: None,
     }
 }
 

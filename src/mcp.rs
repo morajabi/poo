@@ -313,17 +313,17 @@ fn call_tool(ctx: &mut Ctx, name: &str, a: &Value) -> Result<Value> {
             let filter = filter_from(ctx, a)?;
             let mode = mode_from(a);
             let p = ops::make_plan(ctx, &r, &id, target, &filter, Admission::mode(mode))?;
-            let mut v = json!({"plan": p.plan, "name": p.name, "bytes": p.bytes, "count": p.count, "target_bytes": p.target_bytes,
+            let mut v = json!({"plan": p.plan, "name": p.name, "bytes": p.bytes, "frees": p.frees, "count": p.count, "target_bytes": p.target_bytes,
                       "items": lean(&p.items)});
             approval_summary(ctx, &mut v, &p.items);
-            if let Some(t) = target.filter(|t| p.bytes < *t) {
+            if let Some(t) = target.filter(|t| p.frees < *t) {
                 v["reached"] = json!(false);
-                v["short_by_bytes"] = json!(t - p.bytes);
-                let mut next = format!("Only {} of {} can be freed in this mode.", crate::util::bytes(p.bytes), crate::util::bytes(t));
+                v["short_by_bytes"] = json!(t - p.frees);
+                let mut next = format!("Only {} of {} can be freed in this mode.", crate::util::bytes(p.frees), crate::util::bytes(t));
                 if mode == RiskLevel::Standard {
                     if let Ok(more) = ops::make_plan(ctx, &r, &id, target, &filter, Admission::mode(RiskLevel::Force)) {
-                        if more.bytes > p.bytes {
-                            next.push_str(&format!(" mode \"in-use\" would free {}; ask the user before using it.", crate::util::bytes(more.bytes)));
+                        if more.frees > p.frees {
+                            next.push_str(&format!(" mode \"in-use\" would free {}; ask the user before using it.", crate::util::bytes(more.frees)));
                         }
                     }
                 }
@@ -656,8 +656,8 @@ pub fn schedule_preview(ctx: &mut Ctx, x: &crate::config::Schedule) -> Result<Va
         // The cached report can predate a change in free space.
         r.disk = disk;
         let (p, _, _) = crate::schedule::selection(ctx, x, &r)?;
-        let summary = format!("{} in {}", crate::util::bytes(p.bytes), crate::util::plural(p.count as u64, "item"));
-        (json!({"plan": p.plan, "bytes": p.bytes, "count": p.count, "items": lean(p.items.iter().take(15))}), summary)
+        let summary = format!("{} in {}", crate::util::to_free(p.bytes, p.frees), crate::util::plural(p.count as u64, "item"));
+        (json!({"plan": p.plan, "bytes": p.bytes, "frees": p.frees, "count": p.count, "items": lean(p.items.iter().take(15))}), summary)
     };
     Ok(json!({
         "status": "needs_approval",

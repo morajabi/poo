@@ -8,7 +8,7 @@ use crate::model::{ActionKind, RiskLevel};
 use crate::ops::Ctx;
 use crate::scan::ScanOptions;
 use crate::providers::{git, prs::PrCache};
-use crate::util::{bytes, home, now, tilde, which};
+use crate::util::{home, now, tilde, which};
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -583,12 +583,13 @@ fn clean_if_landed(ctx: &mut Ctx, agent: &str, pending: &Pending, recheck: bool)
     let risk = if recheck || (remove && landed) { RiskLevel::Standard } else { RiskLevel::Force };
     let opts = CleanOptions::from_config(&ctx.cfg, risk, false, &format!("hook:{}", agent));
     let res = clean::clean(&items, &ctx.cat, &opts);
+    let freed = crate::util::freed(res.freed_bytes, res.frees);
     if res.dry_run {
-        log(&format!("{} {}: dry run would free {} ({} eligible, {} skipped)", agent, tilde(wt), bytes(res.freed_bytes), res.cleaned, res.skipped));
+        log(&format!("{} {}: dry run would free {} ({} eligible, {} skipped)", agent, tilde(wt), freed, res.cleaned, res.skipped));
         return Ok(false);
     }
     if !recheck || res.cleaned > 0 || res.failed > 0 {
-        log(&format!("{} {}: freed {} ({} cleaned, {} skipped)", agent, tilde(wt), bytes(res.freed_bytes), res.cleaned, res.skipped));
+        log(&format!("{} {}: freed {} ({} cleaned, {} skipped)", agent, tilde(wt), freed, res.cleaned, res.skipped));
     }
     if let Some(mut cached) = crate::scan::load_report() {
         crate::ops::forget_cleaned(ctx, &mut cached, &res);
@@ -596,7 +597,7 @@ fn clean_if_landed(ctx: &mut Ctx, agent: &str, pending: &Pending, recheck: bool)
     if ctx.cfg.hooks.notify && res.freed_bytes > 0 {
         let label = wt.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         let why = if landed { "its work landed".to_string() } else { "the agent session ended".to_string() };
-        crate::schedule::notify("poo", &format!("Freed {} of build output in {} ({}).", bytes(res.freed_bytes), label, why));
+        crate::schedule::notify("poo", &format!("Freed {} of build output in {} ({}).", freed, label, why));
     }
     Ok(res.skipped == 0 && res.failed == 0 && !removal_pending())
 }

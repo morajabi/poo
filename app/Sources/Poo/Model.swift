@@ -465,9 +465,19 @@ struct CleanResult: Codable {
     var snapshot_note: String?
     var cancelled: Bool?
     var disk_free_before: UInt64?
-    /// Of `freed_bytes`, what poo's background reaper is still erasing; `disk_free_after`
+    /// Of `frees`, what poo's background reaper is still erasing; `disk_free_after`
     /// doesn't include it yet. Absent from older CLIs.
     var erasing_bytes: UInt64?
+    /// At least this much of `freed_bytes` becomes free space; files that stay share the rest
+    /// (APFS clones). Absent from older CLIs.
+    var frees: UInt64?
+
+    /// The sure part, when sharing makes it differ by 10% and 50 MB, as for `Item.freesDiffers`.
+    var sharedFrees: UInt64? {
+        guard let f = frees, f < freed_bytes else { return nil }
+        let held = freed_bytes - f
+        return held >= 50_000_000 && Double(held) >= Double(freed_bytes) * 0.1 ? f : nil
+    }
 }
 
 struct HistoryEntry: Codable {

@@ -88,6 +88,7 @@ struct CleaningView: View {
                 Text(session.dryRun ? "Would free \(Fmt.bytes(r?.freed_bytes ?? session.freedBytes))" : "Freed \(Fmt.bytes(r?.freed_bytes ?? session.freedBytes))")
                     .textStyle(.title2, weight: .semibold)
                     .monospacedDigit()
+                if let sure = r?.sharedFrees { SharedSpaceNote(frees: sure).textStyle(.callout) }
                 if let before = session.freeBefore, let after = session.freeAfter, !session.dryRun {
                     Text("\(Fmt.bytes(before)) → \(Fmt.bytes(after)) free").foregroundStyle(.secondary).monospacedDigit()
                         .contentTransition(.numericText())

@@ -76,6 +76,8 @@ pub struct PlanResult {
     pub name: String,
     pub description: String,
     pub bytes: u64,
+    /// At least this much of `bytes` becomes free space (see `model::PlanSummary::frees`).
+    pub frees: u64,
     pub count: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target_bytes: Option<u64>,
@@ -117,6 +119,14 @@ pub fn eligible(plan: &Plan, i: &Item) -> bool {
         && !i.report_only
 }
 
+/// Whether losing it helps when space is what is needed. An APFS clone of files that stay gives
+/// back next to nothing, and less than the smallest item poo lists is not worth an install.
+/// Items without a size (a tool's own prune) are left to the plan, as before.
+fn gives_space(i: &Item) -> bool {
+    let frees = i.frees_total();
+    frees >= 1_000_000 || frees.saturating_mul(10) >= i.total_bytes
+}
+
 /// Bytes a greedy plan should free to reach its free-space target.
 pub fn default_target(plan: &Plan, report: &Report) -> Option<u64> {
     let pct = plan.target_free_percent?;
@@ -133,6 +143,7 @@ pub fn evaluate(plan: &Plan, report: &Report, filter: &Filter, target: Option<u6
         .collect();
     let mut target_bytes = None;
     if plan.greedy {
+        items.retain(gives_space);
         let t = target.or_else(|| default_target(plan, report)).unwrap_or(0);
         target_bytes = Some(t);
         // Least regret first: safest tier, cheapest to recreate, longest unused.
@@ -147,7 +158,7 @@ pub fn evaluate(plan: &Plan, report: &Report, filter: &Filter, target: Option<u6
             if sum >= t {
                 break;
             }
-            sum += i.total_bytes;
+            sum += i.frees_total();
             picked.push(i);
         }
         // Trim overshoot: drop the most regrettable picks that are not needed to reach the target.
@@ -157,8 +168,8 @@ pub fn evaluate(plan: &Plan, report: &Report, filter: &Filter, target: Option<u6
             let mut drop = std::collections::HashSet::new();
             for k in idx {
                 // Junk costs nothing to lose, so it always stays in.
-                if picked[k].tier != Tier::Junk && sum - picked[k].total_bytes >= t {
-                    sum -= picked[k].total_bytes;
+                if picked[k].tier != Tier::Junk && sum - picked[k].frees_total() >= t {
+                    sum -= picked[k].frees_total();
                     drop.insert(k);
                 }
             }
@@ -174,22 +185,33 @@ pub fn evaluate(plan: &Plan, report: &Report, filter: &Filter, target: Option<u6
         name: plan.name.clone(),
         description: plan.description.clone(),
         bytes: items.iter().map(|i| i.total_bytes).sum(),
+        frees: items.iter().map(|i| i.frees_total()).sum(),
         count: items.len(),
         target_bytes,
         items,
     }
 }
 
-/// What cleaning all of these frees, counting nested items once: an item inside another
-/// listed item (a build folder in a listed worktree) is already in that item's total_bytes.
+/// The size of all of these, counting nested items once: an item inside another listed item
+/// (a build folder in a listed worktree) is already in that item's total_bytes.
 pub fn freed_total(items: &[&Item]) -> u64 {
+    outermost(items).map(|i| i.total_bytes).sum()
+}
+
+/// What cleaning all of these frees at least, counted the same way.
+pub fn frees_total(items: &[&Item]) -> u64 {
+    outermost(items).map(|i| i.frees_total()).sum()
+}
+
+fn outermost<'a>(items: &'a [&'a Item]) -> impl Iterator<Item = &'a Item> {
     let by_path: std::collections::HashMap<&std::path::Path, &Item> = items
         .iter()
         .map(|i| (std::path::Path::new(&i.path), *i))
         .collect();
     items
         .iter()
-        .filter(|item| {
+        .copied()
+        .filter(move |item| {
             let path = std::path::Path::new(&item.path);
             !path
                 .ancestors()
@@ -208,8 +230,6 @@ pub fn freed_total(items: &[&Item]) -> u64 {
                         })
                 })
         })
-        .map(|item| item.total_bytes)
-        .sum()
 }
 
 /// When a worktree is removed (an orphaned one is deleted), its nested artifacts go with
@@ -241,6 +261,7 @@ pub fn summaries(cat: &Catalog, report: &Report, allowed_roots: &[std::path::Pat
                 name: p.name.clone(),
                 description: p.description.clone(),
                 bytes: r.bytes,
+                frees: Some(r.frees),
                 count: r.count,
                 target_bytes: r.target_bytes,
             }

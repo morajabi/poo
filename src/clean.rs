@@ -90,6 +90,8 @@ pub struct ItemResult {
     /// cleaned | skipped | failed | would-clean
     pub status: String,
     pub bytes: u64,
+    /// At least this much of `bytes` becomes free space; APFS clones share the rest.
+    pub frees: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     /// Risks accepted for this item (force or danger mode).
@@ -131,12 +133,16 @@ pub struct CleanResult {
     pub cancelled: bool,
     /// Deleted folders were moved aside; a background `poo gc` erases them.
     pub background_delete: bool,
-    /// Of `freed_bytes`, what the background erase is still working through: free space
+    /// Of `frees`, what the background erase is still working through: free space
     /// catches up when it finishes (seconds for most cleans).
     pub erasing_bytes: u64,
     pub dry_run: bool,
     pub mode: RiskLevel,
+    /// The full size of what was cleaned.
     pub freed_bytes: u64,
+    /// At least this much of `freed_bytes` becomes free space, going by the last scan. Space
+    /// shared with APFS clones comes back only when no clone of the same files stays.
+    pub frees: u64,
     pub cleaned: usize,
     pub skipped: usize,
     pub failed: usize,
@@ -1877,6 +1883,7 @@ pub fn not_started(opts: &CleanOptions) -> CleanResult {
         dry_run: opts.dry_run,
         mode: opts.mode,
         freed_bytes: 0,
+        frees: 0,
         cleaned: 0,
         skipped: 0,
         failed: 0,
@@ -1904,6 +1911,7 @@ pub fn clean_with(items: &[Item], cat: &Catalog, opts: &CleanOptions, progress: 
                 name: i.name.clone(),
                 status: "skipped".into(),
                 bytes: i.total_bytes,
+                frees: i.frees_total(),
                 reason: Some(NOT_ON_WINDOWS.into()),
                 warnings: vec![],
                 notes: vec![],
@@ -1942,6 +1950,7 @@ pub fn clean_with(items: &[Item], cat: &Catalog, opts: &CleanOptions, progress: 
     let mut procs_at = Instant::now();
     let mut results: Vec<ItemResult> = vec![];
     let mut freed = 0u64;
+    let mut frees = 0u64;
     let mut erasing_bytes = 0u64;
     // Always see the result for a selected child before considering an
     // enclosing worktree, including an orphan removed as a plain folder.
@@ -1961,6 +1970,7 @@ pub fn clean_with(items: &[Item], cat: &Catalog, opts: &CleanOptions, progress: 
             name: item.name.clone(),
             status: "skipped".into(),
             bytes: item.total_bytes,
+            frees: item.frees_total(),
             reason: None,
             warnings: vec![],
             notes: vec![],
@@ -1970,6 +1980,7 @@ pub fn clean_with(items: &[Item], cat: &Catalog, opts: &CleanOptions, progress: 
             for child in results.iter().filter(|r| r.path.starts_with(&prefix)) {
                 if matches!(child.status.as_str(), "cleaned" | "would-clean") {
                     res.bytes = res.bytes.saturating_sub(child.bytes);
+                    res.frees = res.frees.saturating_sub(child.frees);
                 } else {
                     res.reason = Some(format!("kept because the selected item inside it was not cleaned: {}", child.name));
                     break;
@@ -2021,6 +2032,7 @@ pub fn clean_with(items: &[Item], cat: &Catalog, opts: &CleanOptions, progress: 
         if opts.dry_run {
             res.status = "would-clean".into();
             freed += res.bytes;
+            frees += res.frees;
             results.push(res);
             continue;
         }
@@ -2035,22 +2047,25 @@ pub fn clean_with(items: &[Item], cat: &Catalog, opts: &CleanOptions, progress: 
                 let why = format!("`{}` ran but removed nothing; what is left is what the tool keeps for now", cmd);
                 // Until the folder grows, scans stop offering what the tool will not let go.
                 remember_kept(&item.path, item.total_bytes, &cmd);
-                res.bytes = 0;
+                (res.bytes, res.frees) = (0, 0);
                 res.reason = Some(why);
             }
             Ok(measured) => {
                 if let Some(m) = measured {
+                    // Measured by size: what clones share may be all in what went.
+                    res.frees = m.saturating_sub(res.bytes.saturating_sub(res.frees));
                     res.bytes = m;
                 }
                 res.status = "cleaned".into();
                 forget_kept(&item.path);
                 freed += res.bytes;
+                frees += res.frees;
                 if erasing {
-                    erasing_bytes += res.bytes;
+                    erasing_bytes += res.frees;
                 }
             }
             Err(e) if e == GONE => {
-                res.bytes = 0;
+                (res.bytes, res.frees) = (0, 0);
                 res.reason = Some(e);
             }
             Err(e) => {
@@ -2079,9 +2094,8 @@ pub fn clean_with(items: &[Item], cat: &Catalog, opts: &CleanOptions, progress: 
         crate::delete::spawn_reaper();
     }
     let after = crate::fsutil::disk_info(&home()).free;
-    let cleaned_bytes: u64 = results.iter().filter(|r| r.status == "cleaned").map(|r| r.bytes).sum();
-    // Bytes the reaper is still erasing cannot show up as free space yet.
-    let erased_bytes = cleaned_bytes.saturating_sub(erasing_bytes);
+    // Bytes the reaper is still erasing cannot show up as free space yet, and shared ones never do.
+    let erased_bytes = frees.saturating_sub(erasing_bytes);
     let snapshot_note = (!opts.dry_run && erased_bytes > 2_000_000_000 && after < before + erased_bytes / 4)
         .then(snapshot_hint)
         .flatten();
@@ -2092,6 +2106,7 @@ pub fn clean_with(items: &[Item], cat: &Catalog, opts: &CleanOptions, progress: 
         dry_run: opts.dry_run,
         mode: opts.mode,
         freed_bytes: freed,
+        frees,
         cleaned: results.iter().filter(|r| r.status == "cleaned" || r.status == "would-clean").count(),
         skipped: results.iter().filter(|r| r.status == "skipped").count(),
         failed: results.iter().filter(|r| r.status == "failed").count(),
@@ -2286,6 +2301,8 @@ fn log_result(item: &Item, res: &mut ItemResult, opts: &CleanOptions) {
     };
     if !cleaned {
         add("status", json!(res.status));
+    } else if crate::util::shares(res.bytes, res.frees) {
+        add("frees", json!(res.frees));
     }
     add("reason", json!(res.reason));
     add("last_used", json!(item.last_used));
