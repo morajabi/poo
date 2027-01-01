@@ -272,6 +272,8 @@ of the user's own (`~/.config/poo/mods/<name>/`), so their space becomes somethi
 tier and clean:
 
 - Look where poo is blind: `poo ls other` and `poo suggest` (big folders no rule explains),
+  `poo suggest --untracked` when much of the disk is unexplained (the biggest folders anywhere,
+  media, documents and apps included: report them, never clean them; takes minutes),
   then the user's repos: `.gitignore` entries, `Makefile`/`package.json`/`Cargo.toml`/CI
   scripts that write output, `-derivedDataPath`, `CARGO_TARGET_DIR`, `--cache-dir` flags,
   and dotfolders in `~` that grow.

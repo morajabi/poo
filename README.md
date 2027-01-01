@@ -231,6 +231,10 @@ Go, JVM, Docker, local models, agent tools and macOS caches. Settings live in
 `poo suggest` drafts rules for big folders nothing explains yet, and `poo mods submit`
 shares one as a pull request after showing you what is sent.
 
+Wondering what fills the rest of the disk? `poo suggest --untracked` (or "Other files" in the
+app) lists the biggest folders poo doesn't track, and says what it could not read. It only
+looks: none of it becomes cleanable.
+
 ## Development
 
 ```sh

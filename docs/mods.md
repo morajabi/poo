@@ -528,7 +528,8 @@ Rules that help you probably help others. The loop:
 1. `poo suggest` lists big folders no specific rule explains: git-ignored folders in projects,
    `~/Library/Caches` and `~/.cache` folders only the catch-all rules cover, and big dot or
    Application Support folders. `poo suggest --write mine` drafts a disabled rule for each
-   into the mod `mine`.
+   into the mod `mine`. `poo suggest --untracked` looks at the whole disk instead, home folders
+   and apps included, to show where space poo doesn't track is; it drafts nothing.
 2. Fill in the TODOs, check with `poo rules explain <path>`, set `enabled = true`.
 3. `poo mods lint` runs the safety lint (paths under `~` or `$TMPDIR`, nothing on the never
    list, generic names with markers, descriptions and stacks set).
